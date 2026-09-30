@@ -8,27 +8,52 @@ import { getCollection } from 'astro:content';
 import MobileMenuFooter from './MobileMenuFooter.astro';
 import SidebarPersister from '@astrojs/starlight/components/SidebarPersister.astro';
 import SidebarListe from './SidebarListe.astro';
-import { parties } from '../parties.mjs';
 import { numerosDExercices } from '../verifierExercices.ts';
+import { avecBase } from '../base.ts';
 
 const { sidebar } = Astro.locals.starlightRoute;
 const t = Astro.locals.t;
+const en = Astro.currentLocale === 'en';
 
 const totaux: Record<number, number> = {};
 const numerosBonus: string[] = [];
+// Identifiants (sans préfixe de langue) des pages bonus, pour que SidebarListe les
+// marque d'un badge « Bonus » quelle que soit la langue affichée.
+const idsBonus: string[] = [];
+// Exercices requis (hors bonus) dans l'ordre du cours. Toujours calculé sur les pages
+// françaises (source unique), quelle que soit la langue lue. Sert au lien « prochain
+// exercice » de la sidebar : le premier de la liste qui n'est pas encore fait.
+const carteExercices: { numero: string; href: string }[] = [];
 for (const page of await getCollection('docs')) {
 	const m = /^partie-(\d+)\//.exec(page.id);
 	if (!m) continue;
-	if (page.data.bonus) numerosBonus.push(...numerosDExercices(page.body ?? ''));
-	else totaux[Number(m[1])] = (totaux[Number(m[1])] ?? 0) + (page.data.exercices ?? 0);
+	const numeros = numerosDExercices(page.body ?? '');
+	if (page.data.bonus) {
+		numerosBonus.push(...numeros);
+		idsBonus.push(page.id);
+		continue;
+	}
+	totaux[Number(m[1])] = (totaux[Number(m[1])] ?? 0) + (page.data.exercices ?? 0);
+	const href = avecBase(`/${en ? 'en/' : ''}${page.id}/`);
+	carteExercices.push(...numeros.map((numero) => ({ numero, href })));
 }
-const nbParties = parties.length;
+// Chaque numéro est « partie.section » (ex. « 7.10 ») : trier en texte mettrait 7.10 avant
+// 7.9. On sépare partie et section pour comparer les deux comme des nombres.
+carteExercices.sort((x, y) => {
+	const [xp = 0, xs = 0] = x.numero.split('.').map(Number);
+	const [yp = 0, ys = 0] = y.numero.split('.').map(Number);
+	return xp - yp || xs - ys;
+});
+// Une partie « non notée » (aucun exercice, ex. la partie 12) ne peut jamais être décomptée
+// comme terminée : elle sort du dénominateur, sinon la progression plafonnerait sous 100%.
+const nbPartiesNotees = Object.values(totaux).filter((total) => total > 0).length;
 // Gabarits des phrases, complétés côté client (__N__ = nombre calculé).
 const gabarits = {
-	partiesOne: t('progression.parties', { count: 1, n: '__N__', total: nbParties }),
-	partiesOther: t('progression.parties', { count: 2, n: '__N__', total: nbParties }),
+	partiesOne: t('progression.parties', { count: 1, n: '__N__', total: nbPartiesNotees }),
+	partiesOther: t('progression.parties', { count: 2, n: '__N__', total: nbPartiesNotees }),
 	exercicesOne: t('progression.exercices', { count: 1, n: '__N__' }),
 	exercicesOther: t('progression.exercices', { count: 2, n: '__N__' }),
+	prochainExercice: t('progression.prochainExercice', { numero: '__NUM__' }),
 };
 const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarits.exercicesOther.replace('__N__', '0')}`;
 ---
@@ -37,7 +62,8 @@ const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarit
 	class="progression"
 	data-totaux={JSON.stringify(totaux)}
 	data-bonus={JSON.stringify(numerosBonus)}
-	data-nb-parties={nbParties}
+	data-exercices={JSON.stringify(carteExercices)}
+	data-nb-parties-notees={nbPartiesNotees}
 	data-gabarits={JSON.stringify(gabarits)}
 >
 	<span class="progression-titre" id="nj-progression-titre">{t('progression.titre')}</span>
@@ -46,17 +72,18 @@ const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarit
 		role="progressbar"
 		aria-labelledby="nj-progression-titre"
 		aria-valuemin="0"
-		aria-valuemax={nbParties}
+		aria-valuemax={nbPartiesNotees}
 		aria-valuenow="0"
 	>
 		<div class="jauge-remplie"></div>
 	</div>
 	<span class="progression-resume" aria-live="polite">{resumeInitial}</span>
+	<a class="prochain" id="nj-prochain" hidden></a>
 </nj-progression>
 
 <SidebarPersister>
 	<nav aria-label={t('progression.nav')}>
-		<SidebarListe sublist={sidebar} />
+		<SidebarListe sublist={sidebar} totaux={totaux} idsBonus={idsBonus} />
 	</nav>
 </SidebarPersister>
 
@@ -77,10 +104,12 @@ const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarit
 
 		maj() {
 			const totaux: Record<string, number> = JSON.parse(this.dataset.totaux ?? '{}');
-			const nbParties = Number(this.dataset.nbParties ?? 0);
+			const nbPartiesNotees = Number(this.dataset.nbPartiesNotees ?? 0);
 			const g = JSON.parse(this.dataset.gabarits ?? '{}');
 			const bonus = new Set<string>(JSON.parse(this.dataset.bonus ?? '[]'));
+			const exercices: { numero: string; href: string }[] = JSON.parse(this.dataset.exercices ?? '[]');
 			const faits = faitsParPartie(bonus);
+			const faitsSet = new Set(exercicesFaits());
 
 			let terminees = 0;
 			// Les exercices bonus cochés comptent comme validés, sans jamais servir à terminer une partie.
@@ -91,6 +120,14 @@ const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarit
 				const nbFaits = Math.min(faits.get(partie) ?? 0, total);
 				const terminee = total > 0 && nbFaits >= total;
 				pastille.classList.toggle('terminee', terminee);
+				pastille.classList.toggle('non-notee', total === 0);
+			});
+			document.querySelectorAll<HTMLElement>('.compte[data-partie]').forEach((compte) => {
+				const partie = Number(compte.dataset.partie);
+				const total = totaux[partie] ?? 0;
+				if (total === 0) return; // Reste au texte statique (« non notée »), déjà dans le HTML.
+				const nbFaits = Math.min(faits.get(partie) ?? 0, total);
+				compte.textContent = `${nbFaits}/${total}`;
 			});
 			for (const [partie, total] of Object.entries(totaux)) {
 				const nbFaits = Math.min(faits.get(Number(partie)) ?? 0, total);
@@ -109,7 +146,20 @@ const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarit
 			jauge?.setAttribute('aria-valuenow', String(terminees));
 			jauge?.setAttribute('aria-valuetext', resume?.textContent ?? '');
 			const remplie = this.querySelector<HTMLElement>('.jauge-remplie');
-			if (remplie) remplie.style.width = `${nbParties ? (terminees / nbParties) * 100 : 0}%`;
+			if (remplie) remplie.style.transform = `scaleX(${nbPartiesNotees ? terminees / nbPartiesNotees : 0})`;
+
+			// Prochain exercice non bonus non coché, dans l'ordre du cours.
+			const prochain = this.querySelector<HTMLAnchorElement>('.prochain');
+			const cible = exercices.find((e) => !faitsSet.has(e.numero));
+			if (prochain) {
+				if (cible) {
+					prochain.href = cible.href;
+					prochain.textContent = (g.prochainExercice ?? '').replace('__NUM__', cible.numero);
+					prochain.hidden = false;
+				} else {
+					prochain.hidden = true;
+				}
+			}
 		}
 	}
 	if (!customElements.get('nj-progression')) customElements.define('nj-progression', NjProgression);
@@ -135,15 +185,35 @@ const resumeInitial = `${gabarits.partiesOther.replace('__N__', '0')}, ${gabarit
 		overflow: hidden;
 	}
 	.jauge-remplie {
-		width: 0;
+		width: 100%;
 		height: 100%;
 		background: var(--sl-color-accent);
-		transition: width 0.3s ease;
+		transform-origin: left;
+		transform: scaleX(0);
+		transition: transform 0.3s ease;
+	}
+	:global([dir='rtl']) .jauge-remplie {
+		transform-origin: right;
 	}
 	.progression-resume {
 		font-size: 0.875rem;
 		line-height: 1.4;
 		color: var(--nj-text);
+	}
+	.prochain {
+		display: flex;
+		align-items: center;
+		gap: 0.375rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		color: var(--sl-color-text-accent);
+		text-decoration: none;
+	}
+	.prochain:hover {
+		text-decoration: underline;
+	}
+	.prochain[hidden] {
+		display: none;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.jauge-remplie {

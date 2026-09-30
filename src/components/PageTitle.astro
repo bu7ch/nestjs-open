@@ -10,7 +10,15 @@ const t = Astro.locals.t;
 const aDesBadges = Boolean(projet || duree || exercices);
 // Fil d'Ariane sur les sections (pas sur l'introduction d'une partie).
 const situation = situer(Astro.locals.starlightRoute.entry.id, Astro.currentLocale);
+const libelleReprise = situation?.lettre
+	? t('progression.contextePage', { n: situation.partie, titre: data.title, interpolation: { escapeValue: false } })
+	: undefined;
 ---
+
+{
+	// Mémorise cette page comme « dernière vue » (pour le CTA de reprise sur l'accueil).
+	libelleReprise && <nj-derniere-vue data-libelle={libelleReprise} hidden />
+}
 
 {
 	situation?.lettre && (
@@ -43,6 +51,18 @@ const situation = situer(Astro.locals.starlightRoute.entry.id, Astro.currentLoca
 	)
 }
 {Astro.locals.starlightRoute.hasSidebar && <LectureProgression />}
+
+<script>
+	import { enregistrerDerniereVue } from '../scripts/progression';
+
+	class NjDerniereVue extends HTMLElement {
+		connectedCallback() {
+			const libelle = this.dataset.libelle;
+			if (libelle) enregistrerDerniereVue(location.pathname, libelle);
+		}
+	}
+	if (!customElements.get('nj-derniere-vue')) customElements.define('nj-derniere-vue', NjDerniereVue);
+</script>
 
 <style>
 	.fil-ariane {

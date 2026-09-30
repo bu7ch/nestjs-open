@@ -53,3 +53,34 @@ export function faitsParPartie(exclure: ReadonlySet<string> = new Set()): Map<nu
 	}
 	return compte;
 }
+
+const CLE_DERNIERE_VUE = 'nestjs-open:derniere-page';
+
+export interface DerniereVue {
+	/** Chemin de la page (`location.pathname`, base et langue comprises). */
+	href: string;
+	/** Repère affichable, par exemple « Partie 7 · c Protéger les routes ». */
+	libelle: string;
+}
+
+/** Mémorise la page de leçon consultée, pour proposer une reprise sur l'accueil. */
+export function enregistrerDerniereVue(href: string, libelle: string): void {
+	try {
+		localStorage.setItem(CLE_DERNIERE_VUE, JSON.stringify({ href, libelle }));
+	} catch {
+		// Stockage indisponible : la reprise ne sera simplement pas proposée.
+	}
+}
+
+/** Dernière page de leçon consultée, si elle a pu être mémorisée. */
+export function derniereVue(): DerniereVue | null {
+	try {
+		const brut = localStorage.getItem(CLE_DERNIERE_VUE);
+		if (!brut) return null;
+		const { href, libelle } = JSON.parse(brut);
+		if (typeof href === 'string' && typeof libelle === 'string') return { href, libelle };
+		return null;
+	} catch {
+		return null;
+	}
+}

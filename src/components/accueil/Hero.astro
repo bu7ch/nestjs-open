@@ -7,6 +7,10 @@ import { avecBase } from '../../base.ts';
 
 const { data } = Astro.locals.starlightRoute.entry;
 const { title = data.title, tagline, actions = [] } = data.hero || {};
+const t = Astro.locals.t;
+// Gabarit complété côté client si une page de leçon a déjà été visitée (voir le script
+// plus bas) : __CONTEXTE__ devient « Partie 7 · c Protéger les routes ».
+const gabaritReprise = t('accueil.reprendre', { contexte: '__CONTEXTE__', interpolation: { escapeValue: false } });
 ---
 
 <div class="accueil-hero not-content">
@@ -16,8 +20,13 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
 		{
 			actions.length > 0 && (
 				<div class="actions">
-					{actions.map(({ link, text, variant }) => (
-						<a href={avecBase(link)} class:list={['action', variant === 'minimal' ? 'secondaire' : 'principale']}>
+					{actions.map(({ link, text, variant }, i) => (
+						<a
+							href={avecBase(link)}
+							class:list={['action', variant === 'minimal' ? 'secondaire' : 'principale']}
+							id={i === 0 && variant !== 'minimal' ? 'nj-cta-principale' : undefined}
+							data-gabarit-reprise={i === 0 && variant !== 'minimal' ? gabaritReprise : undefined}
+						>
 							{text}
 						</a>
 					))}
@@ -28,6 +37,18 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
 	</div>
 	<PanneauApi />
 </div>
+
+<script>
+	import { derniereVue } from '../../scripts/progression';
+
+	const cta = document.getElementById('nj-cta-principale');
+	const gabarit = cta?.dataset.gabaritReprise;
+	const derniere = gabarit ? derniereVue() : null;
+	if (cta instanceof HTMLAnchorElement && gabarit && derniere) {
+		cta.href = derniere.href;
+		cta.textContent = gabarit.replace('__CONTEXTE__', derniere.libelle);
+	}
+</script>
 
 <style>
 	.accueil-hero {

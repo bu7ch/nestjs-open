@@ -1,9 +1,28 @@
 ---
 // Liens Précédent / Suivant (surcharge de Pagination).
 // Ordinateur : deux cartes sous la leçon. Mobile (≤ 50rem) : barre fixée en bas, 52 px.
-const { dir, pagination } = Astro.locals.starlightRoute;
+import { situer } from '../lecon';
+import { parties } from '../parties.mjs';
+
+const { dir, pagination, entry } = Astro.locals.starlightRoute;
 const { prev, next } = pagination;
 const t = Astro.locals.t;
+const en = Astro.currentLocale === 'en';
+
+// Quand le lien mène à une autre partie (ex. fin de partie 7 → intro de la partie 8), le
+// titre générique de la page cible (« Introduction ») ne dit pas laquelle : on le remplace.
+const partieCourante = situer(entry.id, Astro.currentLocale)?.partie;
+const libellePourCible = (cible: typeof prev) => {
+	if (!cible) return undefined;
+	const m = /\/partie-(\d+)\//.exec(cible.href);
+	const partieCible = m ? Number(m[1]) : undefined;
+	if (partieCible === undefined || partieCible === partieCourante) return cible.label;
+	const infos = parties[partieCible];
+	if (!infos) return cible.label;
+	return t('pagination.partieSuivante', { n: partieCible, titre: en ? infos[2] : infos[1], interpolation: { escapeValue: false } });
+};
+const titrePrev = libellePourCible(prev);
+const titreNext = libellePourCible(next);
 ---
 
 {
@@ -12,7 +31,7 @@ const t = Astro.locals.t;
 			{prev ? (
 				<a href={prev.href} rel="prev" class="prev">
 					<span class="sens">{t('page.previousLink')}</span>
-					<span class="titre">{prev.label}</span>
+					<span class="titre">{titrePrev}</span>
 				</a>
 			) : (
 				<span class="vide" />
@@ -23,7 +42,7 @@ const t = Astro.locals.t;
 						<span class="ecran-large">{t('page.nextLink')}</span>
 						<span class="ecran-mobile">{t('pagination.sectionSuivante')}</span>
 					</span>
-					<span class="titre">{next.label}</span>
+					<span class="titre">{titreNext}</span>
 				</a>
 			)}
 		</nav>
@@ -93,10 +112,12 @@ const t = Astro.locals.t;
 			display: none;
 		}
 		a {
-			height: 3.25rem;
-			padding: 0 0.75rem;
-			align-items: center;
+			height: auto;
+			min-height: 3.25rem;
+			padding: 0.4rem 0.75rem;
+			flex-direction: column;
 			justify-content: center;
+			gap: 0.125rem;
 			text-align: center;
 			border-color: var(--nj-control-border);
 			border-radius: 10px;
@@ -115,14 +136,20 @@ const t = Astro.locals.t;
 			font-size: 1rem;
 			color: inherit;
 		}
-		/* Le titre de la section reste lu par les lecteurs d'écran. */
+		/* Titre de la page cible, tronqué sur une ligne (visible, pas seulement pour les
+		   lecteurs d'écran) : sinon « suivant » ne dit que « Section suivante ». */
 		.titre {
-			position: absolute;
-			width: 1px;
-			height: 1px;
+			max-width: 100%;
 			overflow: hidden;
-			clip: rect(0 0 0 0);
 			white-space: nowrap;
+			text-overflow: ellipsis;
+			font-size: 0.75rem;
+			font-weight: 400;
+			color: var(--nj-text-muted);
+		}
+		.next .titre {
+			color: inherit;
+			opacity: 0.85;
 		}
 		.ecran-large {
 			display: none;

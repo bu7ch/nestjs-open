@@ -1,6 +1,7 @@
 ---
 // Liste de la sidebar, reprise de SidebarSublist de Starlight, avec une pastille
-// numérotée devant chaque partie (groupe dont les pages sont sous /partie-N/).
+// numérotée devant chaque partie (groupe dont les pages sont sous /partie-N/), un
+// compte d'exercices par partie, et un badge sur les sections bonus.
 import type { StarlightRouteData } from '@astrojs/starlight/route-data';
 import SidebarRestorePoint from '@astrojs/starlight/components/SidebarRestorePoint.astro';
 
@@ -8,8 +9,12 @@ type Entree = StarlightRouteData['sidebar'][number];
 interface Props {
 	sublist: Entree[];
 	nested?: boolean;
+	/** Total d'exercices requis (hors bonus) par numéro de partie, pour le compte « n/total ». */
+	totaux?: Record<number, number>;
+	/** Identifiants de pages (« partie-7/g-… »), sans préfixe de langue, marquées `bonus: true`. */
+	idsBonus?: string[];
 }
-const { sublist, nested } = Astro.props;
+const { sublist, nested, totaux = {}, idsBonus = [] } = Astro.props;
 const t = Astro.locals.t;
 
 const liens = (entrees: Entree[]): Extract<Entree, { type: 'link' }>[] =>
@@ -21,28 +26,38 @@ const numeroDePartie = (entrees: Entree[]) => {
 	}
 	return undefined;
 };
+// Un lien de sidebar pointe vers « …/partie-7/g-aller-plus-loin-passport/ » (FR) ou
+// « …/en/partie-7/g-aller-plus-loin-passport/ » (EN) : on compare la partie commune aux deux.
+const estBonus = (href: string) => {
+	const m = /(partie-\d+\/[a-z0-9-]+)\/?(?:[?#].*)?$/.exec(href);
+	return m ? idsBonus.includes(m[1]) : false;
+};
 ---
 
 <ul class:list={{ 'top-level': !nested, nested }}>
 	{
 		sublist.map((entry) => {
 			if (entry.type === 'link') {
+				const bonus = estBonus(entry.href);
 				return (
 					<li>
 						<a href={entry.href} aria-current={entry.isCurrent ? 'page' : undefined} {...entry.attrs}>
-							{entry.label}
+							<span class="libelle">{entry.label}</span>
+							{bonus && <span class="etiquette-bonus">{t('progression.bonus')}</span>}
 						</a>
 					</li>
 				);
 			}
 			const courante = liens(entry.entries).some((l) => l.isCurrent);
 			const partie = numeroDePartie(entry.entries);
+			const total = partie !== undefined ? (totaux[partie] ?? 0) : undefined;
+			const nonNotee = total === 0;
 			return (
 				<li>
 					<details open={courante || !entry.collapsed}>
 						<summary class:list={{ courante }}>
 							{partie !== undefined && (
-								<span class="pastille" data-partie={partie}>
+								<span class:list={['pastille', { 'non-notee': nonNotee }]} data-partie={partie}>
 									<span class="numero" aria-hidden="true">{partie}</span>
 									<svg class="coche" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
 								</span>
@@ -52,10 +67,17 @@ const numeroDePartie = (entrees: Entree[]) => {
 								{entry.label}
 								{partie !== undefined && <span class="sr-only etat-terminee">, {t('progression.terminee')}</span>}
 							</span>
+							{partie !== undefined && total !== undefined && (
+								nonNotee ? (
+									<span class="compte non-notee" title={t('progression.nonNotee')}>—</span>
+								) : (
+									<span class="compte" data-partie={partie}>{`0/${total}`}</span>
+								)
+							)}
 							<svg class="caret" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6" /></svg>
 						</summary>
 						<SidebarRestorePoint />
-						<Astro.self sublist={entry.entries} nested />
+						<Astro.self sublist={entry.entries} nested totaux={totaux} idsBonus={idsBonus} />
 					</details>
 				</li>
 			);
@@ -100,6 +122,12 @@ const numeroDePartie = (entrees: Entree[]) => {
 	}
 	.libelle {
 		flex-grow: 1;
+	}
+	.compte {
+		flex-shrink: 0;
+		font-family: var(--sl-font-mono);
+		font-size: 0.75rem;
+		color: var(--nj-text-muted);
 	}
 	.caret {
 		flex-shrink: 0;
@@ -155,6 +183,13 @@ const numeroDePartie = (entrees: Entree[]) => {
 	summary:has(.pastille:global(.terminee)) .etat-terminee {
 		display: inline;
 	}
+	/* Partie sans exercice (ex. partie 12) : contour pointillé, jamais « terminée ». */
+	.pastille.non-notee {
+		border-style: dashed;
+	}
+	.compte.non-notee {
+		font-family: inherit;
+	}
 
 	/* Sections d'une partie. */
 	.nested {
@@ -166,11 +201,25 @@ const numeroDePartie = (entrees: Entree[]) => {
 		min-height: 2.25rem;
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
+		gap: 0.625rem;
 		padding-block: 0.25rem;
 		font-size: 0.875rem;
 		line-height: 1.3;
 		color: var(--nj-text-2);
 		text-decoration: none;
+	}
+	.etiquette-bonus {
+		flex-shrink: 0;
+		padding: 0.0625rem 0.5rem;
+		border: 1px solid var(--nj-control-border);
+		border-radius: 999px;
+		background: var(--nj-surface);
+		color: var(--nj-text-muted);
+		font-size: 0.6875rem;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.02em;
 	}
 	.nested a:hover {
 		color: var(--sl-color-text-accent);

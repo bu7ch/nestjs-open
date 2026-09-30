@@ -20,13 +20,26 @@ const test = Astro.props.test ?? (PARTIES_AVEC_TESTS.includes(partie) ? `npm run
 const t = Astro.locals.t;
 const titre = t('exercices.titre', { count: a - de + 1, de: `${partie}.${de}`, a: `${partie}.${a}` });
 const id = `exercices-${partie}-${de}`;
+// Une section marquée `bonus: true` en frontmatter (voir CLAUDE.md) : ses exercices ne
+// comptent pas pour terminer la partie, on le rappelle ici plutôt que dans chaque page.
+const bonus = Boolean(Astro.locals.starlightRoute.entry.data.bonus);
+const nombre = a - de + 1;
+const gabaritCompte = {
+	un: t('exercices.faitCompte', { count: 1, n: '__N__', total: nombre }),
+	plusieurs: t('exercices.faitCompte', { count: 2, n: '__N__', total: nombre }),
+	termine: t('exercices.sectionValidee'),
+};
 ---
 
-<section class="exercices" aria-labelledby={id}>
+<nj-exercices class="exercices" aria-labelledby={id} data-total={nombre} data-gabarit-compte={JSON.stringify(gabaritCompte)}>
 	<div class="entete">
 		<h2 id={id}>{titre}</h2>
-		{projet && <span class:list={['badge', projet]}>{t(`lecon.projet.${projet}`)}</span>}
+		<div class="etiquettes">
+			<span class="compte-fait">{gabaritCompte.plusieurs.replace('__N__', '0')}</span>
+			{projet && <span class:list={['badge', projet]}>{t(`lecon.projet.${projet}`)}</span>}
+		</div>
 	</div>
+	{bonus && <p class="note-bonus">{t('exercices.bonusNote')}</p>}
 	<div class="liste">
 		<slot />
 	</div>
@@ -37,7 +50,40 @@ const id = `exercices-${partie}-${de}`;
 			</p>
 		)
 	}
-</section>
+</nj-exercices>
+
+<script>
+	import { estFait, EVENEMENT } from '../scripts/progression';
+
+	class NjExercices extends HTMLElement {
+		connectedCallback() {
+			this.maj();
+			window.addEventListener(EVENEMENT, () => this.maj());
+			window.addEventListener('storage', () => this.maj());
+			window.addEventListener('pageshow', () => this.maj());
+		}
+
+		maj() {
+			const total = Number(this.dataset.total ?? 0);
+			const g = JSON.parse(this.dataset.gabaritCompte ?? '{}');
+			const cases = this.querySelectorAll<HTMLInputElement>('input[data-exercice]');
+			const faits = [...cases].filter((c) => estFait(c.dataset.exercice ?? '')).length;
+			const complete = total > 0 && faits >= total;
+			const compte = this.querySelector('.compte-fait');
+			if (compte) {
+				if (complete) {
+					compte.textContent = g.termine ?? '';
+				} else {
+					const regles = new Intl.PluralRules(document.documentElement.lang || 'fr');
+					const gabarit = regles.select(faits) === 'one' ? g.un : g.plusieurs;
+					if (gabarit) compte.textContent = gabarit.replace('__N__', String(faits));
+				}
+			}
+			this.classList.toggle('complete', complete);
+		}
+	}
+	if (!customElements.get('nj-exercices')) customElements.define('nj-exercices', NjExercices);
+</script>
 
 <style>
 	.exercices {
@@ -69,6 +115,31 @@ const id = `exercices-${partie}-${de}`;
 		letter-spacing: -0.02em;
 		line-height: 1.2;
 		color: var(--nj-text);
+	}
+	.etiquettes {
+		display: flex;
+		align-items: center;
+		gap: 0.625rem;
+	}
+	.compte-fait {
+		font-family: var(--sl-font-mono);
+		font-size: 0.875rem;
+		font-weight: 600;
+		color: var(--nj-text-muted);
+	}
+	.exercices:global(.complete) {
+		border-color: var(--nj-valide);
+	}
+	.exercices:global(.complete) .compte-fait {
+		color: var(--nj-valide);
+	}
+	.note-bonus {
+		margin: 0;
+		padding: 0.625rem 0.875rem;
+		border: 1px dashed var(--nj-control-border);
+		border-radius: 10px;
+		color: var(--nj-text-muted);
+		font-size: 0.875rem;
 	}
 	.badge {
 		padding: 0.3125rem 0.75rem;
