@@ -1,0 +1,137 @@
+---
+title: "a · Hashing passwords"
+description: "Never store a password: only its hash, computed with argon2."
+projet: loup-garou
+duree: 45
+prerequis: Part 6 completed (especially sections a and b).
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+For a player to log back in, your server must be able to check their password. The solution that comes to mind first, storing it in the database and comparing it, is the worst one: the day the database leaks (a poorly protected backup, a vulnerability, a dishonest employee), **every** password is readable. And since many people reuse the same one everywhere, the leak spreads well beyond your application.
+
+So you never store the password, but its **hash**: the result of a **hash function**, which turns any input into a fixed-length string and only works in one direction. You can't recover the password from the hash. All you can do, at login, is hash what the player types and compare the two hashes.
+
+Don't confuse hashing with **encryption**: encrypted text can be decrypted with the right key, but a hash can't be "unhashed".
+
+## A hash made for passwords
+
+Not just any hash function. The ones used to check a file's integrity (SHA-256, for example) are designed to be **fast**, which is exactly what an attacker wants: with a stolen database, they can try millions of passwords per second. A **password** hash function is deliberately slow and memory-hungry, and adds a random **salt** to each password, so that two accounts with the same password don't end up with the same hash.
+
+The recommended choice today is **argon2** (in its `argon2id` variant):
+
+```bash
+npm install argon2
+```
+
+:::note[An npm warning]
+When you install it, npm may show a warning about `argon2`'s install scripts (`allow-scripts`). The package works anyway: the script below proves it.
+:::
+
+Try it in an isolated file, outside your project:
+
+```js title="hachage.mjs"
+import argon2 from 'argon2';
+
+const h1 = await argon2.hash('MotDePasse!42');
+const h2 = await argon2.hash('MotDePasse!42');
+
+console.log(h1);
+console.log(h1 === h2);
+console.log(await argon2.verify(h1, 'MotDePasse!42'));
+console.log(await argon2.verify(h1, 'autre'));
+```
+
+```text
+$argon2id$v=19$m=65536,p=4,t=3$/QW9H+KJ3RF7ugyyvcPYrA$3Av2QFyS8OeN9Ay2OagG7O2NEMtGGGpXfxgF9XrjvHI
+false
+true
+false
+```
+
+- The **same** password, hashed twice, gives **two different hashes** (`false`): that's the random salt.
+- `verify(hash, password)` returns `true` or `false`. You don't need to keep the salt separately: it is part of the hash.
+- The hash is a single string that holds everything needed: `argon2id` (the variant), `m=65536` (the memory used, in kilobytes, so 64 MB), `t=3` (the number of passes), `p=4` (the parallelism), then the salt, then the hash proper. Since the parameters are in the string, you can make them stricter later without breaking the old hashes.
+- Hashing takes about thirty milliseconds: invisible to a player logging in, but a huge cost for someone who wants to try millions of passwords.
+
+`bcrypt` is the other common choice, older, with the same idea. It has a limit you should know about: it **ignores everything beyond 72 bytes**. Two passwords that only differ after the 72nd character give the same hash: we checked that a 72-character password followed by `DIFFERENT` is accepted in place of the original password. Argon2 doesn't have this flaw.
+
+## In the entity
+
+The hash goes in a column of the `Utilisateur` entity (the user) from part 5, which also gains a role:
+
+```ts title="src/utilisateurs/utilisateur.entity.ts" {10,13}
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+export type Role = 'joueur' | 'admin';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	pseudo: string;
+
+	@Column({ select: false })
+	motDePasseHache: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: Role;
+}
+```
+
+- `unique: true` (line 10): two accounts can't have the same `pseudo` (the player's nickname). The database guarantees it, not your code. We come back to this in section b.
+- `select: false` (line 13): by default, TypeORM **doesn't load** this column. A `find()` or a `findOneBy()` returns the user without its hash, so the hash can't end up by mistake in a JSON response. To read it, you have to ask for it explicitly, which we'll only do at login. The `motDePasseHache` property is the hashed password.
+- `type: 'varchar'` on the role: TypeORM can't work out a column type from a TypeScript union type like `Role`, and refuses to start with `Data type "Object" in "Utilisateur.role" is not supported by "postgres" database`. So we tell it it's text.
+
+The service exposes one method that **asks for** the hash, and one that doesn't:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {14-19}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	creer(pseudo: string, motDePasseHache: string) {
+		return this.utilisateurs.save(this.utilisateurs.create({ pseudo, motDePasseHache }));
+	}
+
+	trouverAvecMotDePasse(pseudo: string) {
+		return this.utilisateurs.findOne({
+			where: { pseudo },
+			select: { id: true, pseudo: true, role: true, motDePasseHache: true },
+		});
+	}
+
+	trouverParId(id: number) {
+		return this.utilisateurs.findOneBy({ id });
+	}
+}
+```
+
+Adding a column to a table that already contains rows calls for caution (part 5, section d). Your `utilisateurs` table may have some: a required column like `motDePasseHache` makes the migration fail with `column "motDePasseHache" of relation "utilisateurs" contains null values`, because the old rows have no password to put in it. In development, the simplest fix is to empty the table with your test-data script. In production, you would add the column as optional, fill in the rows, then make it required.
+
+<Exercices partie={7} de={1} a={3}>
+
+<Exercice numero="7.1" titre="Hash, twice">
+Install `argon2` and write the `hachage.mjs` script from the section. Check that two hashes of the same password differ, and that `verify` answers `true` then `false`. Then change a single character of the hash: what does `verify` return? And if you give it `'pas-un-hachage'`? Also note the average time of one hash.
+</Exercice>
+
+<Exercice numero="7.2" titre="Accounts for the marketplace">
+Create the `Compte` entity (the account), with `id`, a unique `email`, `motDePasseHache` with `select: false`, and a `role` with the values `acheteur` (buyer, the default), `vendeur` (vendor) and `admin`, as `type: 'varchar'`. Generate and run the migration (part 5, section d). Check with `\d comptes` that the column exists, and that a `find()` on the repository doesn't return the hash.
+</Exercice>
+
+<Exercice numero="7.3" titre="Stricter hashing">
+Hash a password with `argon2.hash('x', { memoryCost: 2 ** 17, timeCost: 4 })` and compare the resulting hash, its parameters and its computation time with those of the default settings. Check that an old hash is still accepted by `verify`, then look at what `argon2.needsRehash(ancienneEmpreinte, { memoryCost: 2 ** 17, timeCost: 4 })` returns: how would that help you the next time a player logs in?
+</Exercice>
+
+</Exercices>

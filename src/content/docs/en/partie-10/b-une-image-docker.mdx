@@ -1,0 +1,179 @@
+---
+title: "b · A Docker image"
+description: "A multi-stage Dockerfile: a lightweight image, without root, fast to rebuild, and migrations that run without nest."
+projet: loup-garou
+duree: 60
+prerequis: Section a; part 5, sections a and d (Docker, migrations).
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Since part 5, you have been launching PostgreSQL with `docker compose`: you use an **image** (`postgres:16`), a package that contains a minimal system, the program and everything it needs, and Docker turns it into a **container**, a running copy. This section does the same for your API: a `loupgarou-api` image that starts identically on your machine, in CI and on a server, without anyone having to install Node on it.
+
+An image is described in a `Dockerfile`, at the root of the project: a series of instructions, run from top to bottom.
+
+## The naive version
+
+```dockerfile title="Dockerfile"
+FROM node:24
+WORKDIR /app
+COPY . .
+RUN npm install
+RUN npm run build
+CMD ["npm", "run", "start:prod"]
+```
+
+`FROM` starts from an existing image (Node 24, the active LTS version), `WORKDIR` picks the working directory, `COPY . .` copies the project into it, the two `RUN` lines run commands during the build, and `CMD` says what to launch when the container starts. You build the image with `docker build -t loupgarou-api .` (the dot means the current directory).
+
+It works. But we measured it, and it has four flaws:
+
+- **It is huge: 2.08 GB on disk** (513 MB to download, once compressed). It contains Node, a complete Debian system with its build tools, the development dependencies (TypeScript, Vitest, the NestJS CLI) and all of your source code.
+- **It contains the whole folder.** `docker run --rm loupgarou-api ls -a` lists `src`, `test`, the configuration files… and it would contain your `.env` if it were there.
+- **It runs as administrator.** `docker run --rm loupgarou-api id` prints `uid=0(root)`. If someone finds a flaw in your API, they have full rights inside the container.
+- **Every code change reinstalls all the dependencies**, we will see why below.
+
+## What stays out of the image: .dockerignore
+
+`docker build` starts by sending the project folder to Docker: this is the build **context**. Without any precaution, it contains `node_modules` (installed for your system, macOS or Windows, while the image is Linux), `dist`, `.git` and your `.env`. A `.dockerignore` file, modeled on `.gitignore`, leaves them out:
+
+```text title=".dockerignore"
+node_modules
+dist
+coverage
+.git
+.github
+.env*
+*.md
+Dockerfile*
+docker-compose.yml
+```
+
+We measured the effect on the course project: without this file, `docker build` transferred **206.59 MB** of context; with it, **2.30 kB**. And the `COPY . .` line would copy the host machine's `node_modules` over the one the image had installed for Linux. The `.env*` line is the most important: it guarantees that no secret goes into the image, even through a `COPY . .` instruction.
+
+## A two-stage image
+
+To **build** the application, you need TypeScript, the NestJS CLI and all the dependencies. To **run** it, Node, the compiled JavaScript (`dist`) and the production dependencies are enough. A **multi-stage** Dockerfile separates the two: a first image builds, and a second, brand-new one only picks up the result.
+
+```dockerfile title="Dockerfile" {2,4,5,6,7,10,14,15,16,17,18}
+# Stage 1: build
+FROM docker.io/library/node:24-alpine AS construction
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+# Stage 2: run
+FROM docker.io/library/node:24-alpine
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=construction /app/package.json ./
+COPY --from=construction /app/node_modules ./node_modules
+COPY --from=construction /app/dist ./dist
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+- Line 2: `node:24-alpine` is based on **Alpine**, a tiny Linux distribution, instead of Debian. `AS construction` names the stage (`construction` means "build"), so you can refer to it further down. The full name (`docker.io/library/…`) keeps Podman from asking which registry to search, as in part 5.
+- Lines 4 and 5: we copy **only** `package.json` and `package-lock.json`, then `npm ci` installs exactly the versions in the lock file. `npm ci` is made for automated installs: it refuses to continue if `package.json` and `package-lock.json` disagree, instead of modifying the second one.
+- Lines 6 and 7: the code arrives next, we compile, then `npm prune --omit=dev` removes the development dependencies from `node_modules`.
+- Line 10: the second stage starts again from a **fresh** image. Everything the first one installed or compiled is thrown away, except what we go and fetch.
+- Lines 14 and 15: `COPY --from=construction` copies from the first stage: `node_modules` (production only) and `dist`. The TypeScript source code, the tests and the CLI never enter the final image.
+- Line 16: `USER node` runs the application as the `node` user, which the official image provides for this purpose, without administrator rights.
+- Line 17: `EXPOSE` documents the port the application listens on. It does not publish anything: it is `ports` in Docker Compose (section c) that opens access.
+- Line 18: `CMD` launches `node` **directly**, without going through `npm`. Section d shows what that changes at shutdown.
+
+`ENV NODE_ENV=production` (line 11) is not a secret: it is the only variable you can safely write into the image.
+
+### Checking
+
+```bash
+docker build -t loupgarou-api .
+docker run --rm loupgarou-api id
+docker run --rm loupgarou-api ls -a
+```
+
+```text
+uid=1000(node) gid=1000(node) groups=1000(node),1000(node)
+.
+..
+dist
+node_modules
+package.json
+```
+
+And launched with no variables at all, the image refuses to start, as planned in section a: `docker run --rm loupgarou-api` prints `Variables d'environnement invalides : DB_HOST (isNotEmpty, isString), …` (invalid environment variables) and exits with code `1`.
+
+## What we gained
+
+We built the same project four ways, and noted what `docker images` shows (the size on disk, then the size to download):
+
+| Dockerfile | On disk | To download |
+|---|---|---|
+| Naive (`node:24`, one stage) | 2.08 GB | 513 MB |
+| Two stages, `node:24-slim` (trimmed-down Debian) | 518 MB | 101 MB |
+| Two stages, `node:24-alpine`, without `npm prune` | 566 MB | 117 MB |
+| Two stages, `node:24-alpine`, with `npm prune` | **408 MB** | **82.5 MB** |
+
+Five times smaller on disk, six times lighter to download. Every deployment downloads it, every server stores it: it matters. What remains is mostly `node_modules` (151 MB), of which 29 MB is TypeORM and 23.6 MB is TypeScript. TypeScript in production? `npm ls typescript --omit=dev` answers that `@nestjs/swagger` requires it, even though the documentation is disabled in production.
+
+### A harmless warning
+
+During `npm ci`, the image's npm prints:
+
+```text
+npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   @scarf/scarf@1.4.0 (postinstall: node ./report.js)
+npm warn install-scripts   argon2@0.45.1 (install: cross-env ZERO_AR_DATE=1 node-gyp-build)
+```
+
+Recent versions of npm no longer automatically run the scripts a package asks to launch when it is installed: this protects against malicious packages. For `argon2` (the hashing from part 7), that script would only be needed to compile the module if it were not provided ready-made. But the package already contains versions compiled for Linux, Alpine included. We checked it in the image: `docker run --rm loupgarou-api node -e "require('argon2').hash('x').then(console.log)"` does print an `$argon2id$…` hash.
+
+## Instruction order and the cache
+
+Docker builds an image **layer by layer**: each instruction produces a layer, and Docker keeps it in a cache. On the next build, it reuses each layer as long as what it depends on has not changed; as soon as one layer changes, all the ones after it are rebuilt.
+
+That is why the Dockerfile copies `package.json` **before** the rest. When you modify a file in `src/`, lines 4 and 5 have not changed: `npm ci` is taken from the cache (`CACHED` in the output of `docker build`), and only the compilation and what follows are redone. In the naive version, `COPY . .` comes first: any modification invalidates the copy, so `npm install` starts over from scratch.
+
+Measured after modifying a single file in `src/`: **4.3 seconds** to rebuild the multi-stage image, **15.6 seconds** for the naive version. The gap grows with the number of dependencies, and it happens on every build, CI included.
+
+## Migrations in the image
+
+Part 5 announced it: in production, **only migrations** change the schema, never `synchronize`. Your configuration from part 6 already guarantees it: `synchronize` and `dropSchema` are only `true` if `NODE_ENV` is `test`.
+
+What remains is running the migrations from the image. The reflex would be `npm run migration:run`, but:
+
+```text
+> nest build && typeorm migration:run -d dist/data-source.js
+
+sh: nest: not found
+```
+
+The script first recompiles the project, and the NestJS CLI is a development dependency, removed by `npm prune`. In the image, the code is **already** compiled: we call the TypeORM CLI directly, which is one of the production dependencies.
+
+```bash
+node_modules/.bin/typeorm migration:run -d dist/data-source.js
+```
+
+`data-source.ts` then reads its settings from the environment variables, since there is no `.env` in the image (this is the fix from section a). Section c runs this command automatically, before the API, at every startup: a migration that has already been applied is never replayed, thanks to the `migrations` table (part 5).
+
+<Exercices partie={10} de={4} a={6}>
+
+<Exercice numero="10.4" titre="The marketplace image">
+Write the multi-stage `Dockerfile` and the `.dockerignore` for your marketplace, and build the image with `docker build -t marketplace-api .`. Check that `docker run --rm marketplace-api id` prints `uid=1000(node)`, that `docker run --rm marketplace-api ls -a` only lists `dist`, `node_modules` and `package.json`, and that `docker run --rm marketplace-api` (without variables) stops with exit code `1` and the message from exercise 10.1. Also build the section's naive version under the name `marketplace-naif` (with `docker build -f Dockerfile.naif`), and note the two sizes given by `docker images`.
+</Exercice>
+
+<Exercice numero="10.5" titre="Layer caching">
+Modify one line of a file in `src/` and rebuild `marketplace-api`: note in the output the steps marked `CACHED` and the total time (`time docker build …`). Then move `COPY . .` above `RUN npm ci`, modify `src/` again, and rebuild: what is no longer cached, and how much time did you lose? Finally, temporarily rename `.dockerignore` and note the context size displayed by `docker build` (the `transferring context` line). Put everything back in order.
+</Exercice>
+
+<Exercice numero="10.6" titre="No secrets in the image">
+Write a small two-line `Dockerfile.fuite` (`FROM docker.io/library/node:24-alpine`, then `ENV JWT_SECRET=un-faux-secret-pour-voir`), build it, and find the secret with `docker image inspect --format '{{json .Config.Env}}'` and then with `docker history`. Then check that the same command, on `marketplace-api`, shows only `NODE_ENV=production` in addition to the Node image's variables. Delete the test image (`docker rmi`). Finally, show that `npm run migration:run` fails in your image (`docker run --rm marketplace-api npm run migration:run`) and note why.
+</Exercice>
+
+</Exercices>

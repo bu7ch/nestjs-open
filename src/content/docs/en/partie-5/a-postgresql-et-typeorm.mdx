@@ -1,0 +1,177 @@
+---
+title: "a · PostgreSQL and TypeORM"
+description: "Start a database with Docker, connect to it from NestJS, and write a first entity."
+projet: loup-garou
+duree: 50
+prerequis: Part 4, especially section d (configuration).
+exercices: 4
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+A **database** is a separate program that stores your data on disk and answers your questions: your NestJS server talks to it, the way a client talks to an HTTP server. **PostgreSQL** is one of the most widely used. To avoid installing it on your machine, we run it in a **container**, with Docker or Podman.
+
+:::note[Docker or Podman]
+You need one of the two. **Docker Desktop** is the most common (see `docs.docker.com/get-started/get-docker/`); check with `docker --version`. **Podman** (`podman.io`) is a free, open source alternative that doesn't need a permanent background service: check with `podman --version`. On macOS and Windows, Podman runs a small virtual machine, which you set up once with `podman machine init` and then `podman machine start`; on Linux, it works directly.
+
+Both tools read the same `docker-compose.yml` file. With Podman, simply replace `docker` with `podman` in all the commands of this part (`podman compose up -d`, `podman compose exec db psql …`). `podman compose` relies on a compose tool that you have to install if it is missing (`podman-compose`, or `docker-compose`): Podman tells you the first time you run it. The rest of the course writes `docker compose`.
+:::
+
+At the root of the project, create `docker-compose.yml`:
+
+```yaml title="docker-compose.yml"
+services:
+  db:
+    image: docker.io/library/postgres:16
+    environment:
+      POSTGRES_USER: loupgarou
+      POSTGRES_PASSWORD: loupgarou
+      POSTGRES_DB: loupgarou
+    ports:
+      - "5432:5432"
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+
+volumes:
+  donnees-postgres:
+```
+
+The full image name (`docker.io/library/…`) keeps Podman from asking you which registry to look in; Docker accepts it too. The `volumes` entry keeps the data even if you delete the container: without it, everything would be lost every time you stopped it. Start the database in the background:
+
+```bash
+docker compose up -d
+```
+
+## An ORM to talk to it
+
+Writing SQL by hand for every query quickly gets tedious. An **ORM** (*Object-Relational Mapper*) links the classes in your code to the tables in the database. We use **TypeORM**, which plugs into NestJS through a dedicated package:
+
+```bash
+npm install @nestjs/typeorm typeorm pg
+```
+
+`pg` is the driver that actually talks to PostgreSQL. The connection settings go in `.env`, as in part 4:
+
+```bash title=".env"
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=loupgarou
+DB_PASSWORD=loupgarou
+DB_NAME=loupgarou
+```
+
+And `AppModule` connects to it at startup, reading these variables with `ConfigService`:
+
+```ts title="src/app.module.ts" {2,3,8-20}
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({ isGlobal: true }),
+		TypeOrmModule.forRootAsync({
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => ({
+				type: 'postgres',
+				host: config.get('DB_HOST'),
+				port: config.get('DB_PORT'),
+				username: config.get('DB_USER'),
+				password: config.get('DB_PASSWORD'),
+				database: config.get('DB_NAME'),
+				autoLoadEntities: true,
+				synchronize: true,
+			}),
+		}),
+	],
+})
+export class AppModule {}
+```
+
+`forRootAsync` with `inject` should ring a bell: it's dependency injection, as in part 3. NestJS builds `ConfigService` first, then passes it to `useFactory`. Two options deserve an explanation:
+
+- `autoLoadEntities: true`: every entity declared in a module (see below) is registered automatically.
+- `synchronize: true`: TypeORM creates and alters the tables on its own so that they match your entities. Handy to get started, **dangerous in production**: section d explains why, and what replaces it.
+
+## A first entity
+
+An **entity** is a class that describes a table. Each decorated property becomes a column: decorators again, the same principle as in part 1:
+
+```ts title="src/utilisateurs/utilisateur.entity.ts"
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	pseudo: string;
+}
+```
+
+`@Entity('utilisateurs')` names the table (the `Utilisateur` class is a user, and `pseudo` is the username). `@PrimaryGeneratedColumn()` is the primary key: a unique number that the database assigns itself, on every new row. TypeORM infers the column type from the TypeScript type (`string` becomes `character varying`, `number` becomes `integer`).
+
+To use it, the entity's module declares it with `TypeOrmModule.forFeature`, which makes it available, and registers it with the connection (thanks to `autoLoadEntities`):
+
+```ts title="src/utilisateurs/utilisateurs.module.ts" {2,3,8}
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { UtilisateursService } from './utilisateurs.service.js';
+import { UtilisateursController } from './utilisateurs.controller.js';
+
+@Module({
+	imports: [TypeOrmModule.forFeature([Utilisateur])],
+	controllers: [UtilisateursController],
+	providers: [UtilisateursService],
+})
+export class UtilisateursModule {}
+```
+
+The service receives a **repository**: the object that reads and writes the rows of that table. You inject it with `@InjectRepository`, through the constructor, like any other provider:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {2,3,8,11}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+}
+```
+
+Add a `GET /api/utilisateurs` controller that calls `trouverTous()` (find all), and restart the server. The response is an empty array: that's expected, the table exists but no rows have been added to it. Check that the table was really created, directly in the database:
+
+```bash
+docker compose exec db psql -U loupgarou -d loupgarou -c '\dt'
+```
+
+<Exercices partie={5} de={1} a={4}>
+
+<Exercice numero="5.1" titre="A database for the marketplace">
+Write a `compose.yaml` (or `docker-compose.yml`; the exercises repository provides a ready-made one) with a PostgreSQL 16 service (user, password and database all named `marketplace`) and start it, with Docker or Podman. Install `@nestjs/typeorm`, `typeorm` and `pg`. Add the five `DB_*` variables to your `.env`, and plug `TypeOrmModule.forRootAsync` into `AppModule` (with `autoLoadEntities` and `synchronize`). Check that the server starts without errors.
+</Exercice>
+
+<Exercice numero="5.2" titre="Cut the database, on purpose">
+Stop the database (`docker compose stop`), then restart the NestJS server. Write down the exact error message, and how often it repeats: it's what you will see one day in production, when the database is unreachable. Restart the database (`docker compose start`) so everything works again.
+</Exercice>
+
+<Exercice numero="5.3" titre="The vendors">
+Create a `Vendeur` entity (`id`, `nom`), its module with `TypeOrmModule.forFeature`, and a service that injects its repository. Add `GET /api/vendeurs`, which returns all the vendors. With the `\dt` command from the section, check that the `vendeurs` table was really created.
+</Exercice>
+
+<Exercice numero="5.4" titre="A vendor, for real">
+Add `POST /api/vendeurs`, with a validated DTO (`nom` not empty, section b of part 4). Use `create` then `save` on the repository: `create` builds the object, `save` writes it to the database and returns it to you with its `id`. Create a vendor, **restart the server**, then read `GET /api/vendeurs` again: the vendor is still there. That's the whole difference with in-memory arrays.
+</Exercice>
+
+</Exercices>

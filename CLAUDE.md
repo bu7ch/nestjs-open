@@ -15,7 +15,7 @@ Cours en ligne gratuit pour apprendre NestJS en partant de zéro, sur le modèle
 
 ## Site
 
-- Français par défaut à la racine (`src/content/docs/`), anglais sous `src/content/docs/en/`. Une page absente en anglais retombe sur le français.
+- Français par défaut à la racine (`src/content/docs/`), anglais sous `src/content/docs/en/` (mêmes noms de fichiers, donc mêmes slugs : le bouton de langue `LangueBascule` en dépend). Le cours est traduit en entier ; `npm test` échoue si une page française n'a pas son équivalent anglais ou si les numéros d'exercices diffèrent. En anglais, le code reste identique au français (identifiants, routes, chaînes : les tests du dépôt d'exercices en dépendent), seuls le texte et les commentaires sont traduits ; les renvois s'écrivent « exercise 5.13 », « part 7, section c ».
 - Les parties sont déclarées dans le tableau `parties` de `src/parties.mjs` (partagé par la sidebar et l'accueil, avec le regroupement en étapes).
 - URL du dépôt GitHub (lien d'en-tête, « Modifier cette page ») : `GITHUB` dans `src/site.mjs`.
 - Composant d'exercices : `src/components/Exercices.astro` + `Exercice.astro` (une case à cocher par exercice, état dans `localStorage`, clé `nestjs-open:exercice:<numéro>`) :

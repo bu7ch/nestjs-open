@@ -1,0 +1,306 @@
+---
+title: "c · The complete Docker Compose setup"
+description: "The API, PostgreSQL, Redis and migrations, started in the right order by a single command."
+projet: loup-garou
+duree: 60
+prerequis: Section b; part 7, section f (rate limiting).
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Your `docker-compose.yml` from part 5 only launches one service: the database. The API runs next to it, with `npm run start:dev`. In production, everything must start together, in the right order: the database first, then the migrations, then the API, and only when what it depends on is **ready**. We complete the file with three services: Redis, the migrations and the API itself.
+
+## Why Redis
+
+**Redis** is a database that keeps everything in memory: very fast, handy for short-lived data. Part 7 left one limit hanging: the rate-limiting counters live **in the application's memory**. Two consequences, which we have just made very real with Docker:
+
+- every time the container restarts (a deployment, a crash), the counters go back to zero, and the attacker who was on their fifth attempt gets five tries again;
+- with two instances of the API, each one counts on its own.
+
+Stored in Redis, the counters are **shared** and **survive** restarts. Part 11 will use it again, for phase timers and real time across several instances.
+
+```bash
+npm install ioredis
+```
+
+A module makes the Redis client injectable everywhere, and closes it cleanly when the application shuts down:
+
+```ts title="src/redis/redis.module.ts" {13,16,26}
+import { Global, Inject, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Redis } from 'ioredis';
+
+export const REDIS = 'REDIS';
+
+@Global()
+@Module({
+	providers: [
+		{
+			provide: REDIS,
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => {
+				const redis = new Redis({ host: config.get('REDIS_HOST'), port: config.get('REDIS_PORT'), maxRetriesPerRequest: 1 });
+				const logger = new Logger('Redis');
+				redis.on('error', (erreur: NodeJS.ErrnoException) => logger.warn(`Redis injoignable (${erreur.code ?? erreur.message})`));
+				return redis;
+			},
+		},
+	],
+	exports: [REDIS],
+})
+export class RedisModule implements OnApplicationShutdown {
+	constructor(@Inject(REDIS) private readonly redis: Redis) {}
+
+	async onApplicationShutdown() {
+		await this.redis.quit();
+	}
+}
+```
+
+- Line 13: a **provider built by a function** (`useFactory`), like the TypeORM connection from part 5. The `REDIS` token is used to inject it: `@Inject(REDIS)`. `@Global()` saves you from re-importing the module everywhere. `maxRetriesPerRequest: 1` makes a command fail after a single retry when Redis is unreachable, instead of making it wait a long time.
+- Line 16: without an `'error'` listener, `ioredis` writes `[ioredis] Unhandled error event` straight to the console, outside NestJS's log. It reconnects on its own: we report it, nothing more.
+- Line 26: closing the connection at shutdown. We come back to this in section d.
+
+Add `REDIS_HOST` (required, `@IsString()` and `@IsNotEmpty()`) and `REDIS_PORT` (`@IsNumber()`, `6379` by default) to the validation from section a.
+
+### The counters in Redis
+
+The package you find first for plugging `@nestjs/throttler` into Redis, `@nest-lab/throttler-storage-redis`, does not install with NestJS 12:
+
+```text
+npm error Could not resolve dependency:
+npm error peer @nestjs/common@"^7.0.0 || ^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0" from @nest-lab/throttler-storage-redis@1.2.0
+```
+
+It says it only works with NestJS 7 to 11. Forcing the installation (`--force`) would silence npm without guaranteeing anything. The storage that `@nestjs/throttler` expects boils down to one method: we write it ourselves.
+
+```ts title="src/redis/redis-throttler.storage.ts" {7,9}
+import type { ThrottlerStorage } from '@nestjs/throttler';
+import { Redis } from 'ioredis';
+
+export class RedisThrottlerStorage implements ThrottlerStorage {
+	constructor(private readonly redis: Redis) {}
+
+	async increment(cle: string, ttl: number, limite: number, _blocage: number, nom: string) {
+		const k = `limite:${nom}:${cle}`;
+		const resultats = await this.redis.multi().incr(k).pexpire(k, ttl, 'NX').pttl(k).exec();
+		const total = Number(resultats?.[0]?.[1]);
+		const resteMs = Number(resultats?.[2]?.[1]);
+		const resteS = Math.ceil(resteMs / 1000);
+		const bloque = total > limite;
+		return { totalHits: total, timeToExpire: resteS, isBlocked: bloque, timeToBlockExpire: bloque ? resteS : 0 };
+	}
+}
+```
+
+- Line 7: `cle` (the key) identifies the client and the route (the throttler computes it from the IP address), `nom` (the name) is the name of the limit (`default`).
+- Line 9: three commands sent **together** (`multi`): `INCR` adds 1 to the counter (and creates it at 1 if it does not exist), `PEXPIRE … NX` gives it a lifetime of `ttl` milliseconds **only if it does not have one yet** (on the first call of the window), and `PTTL` reads the time it has left. When the time runs out, Redis deletes the counter by itself: the next window starts from zero.
+
+We plug it into the throttler configuration from part 7:
+
+```ts title="src/app.module.ts" {3,4,7}
+RedisModule,
+ThrottlerModule.forRootAsync({
+	inject: [REDIS],
+	useFactory: (redis: Redis) => ({
+		throttlers: [{ ttl: 60_000, limit: 100 }],
+		skipIf: () => process.env.THROTTLE_ACTIF === 'false',
+		storage: new RedisThrottlerStorage(redis),
+	}),
+}),
+```
+
+The end-to-end tests now need a Redis (`REDIS_HOST=localhost` in `.env.test`), and one precaution: the counters **also** survive from one test run to the next. Run a test that re-enables rate limiting (the abuse test from part 7) twice in a row, less than a minute apart: the second time, it fails with `expected 401 "Unauthorized", got 429 "Too Many Requests"`, because the previous run's attempts still count. Empty Redis before every test that re-enables rate limiting:
+
+```ts
+beforeEach(async () => {
+	await app.get<Redis>(REDIS).flushdb();
+});
+```
+
+## The complete file
+
+```yaml title="docker-compose.yml" {1-6,20,37,41,53-59,61}
+x-connexion-base: &connexion-base
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_USER: ${DB_USER:?DB_USER manquant dans .env}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD manquant dans .env}
+  DB_NAME: ${DB_NAME:?DB_NAME manquant dans .env}
+
+services:
+  db:
+    image: docker.io/library/postgres:16
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "5432:5432"
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrations:
+    build: .
+    command: ["node_modules/.bin/typeorm", "migration:run", "-d", "dist/data-source.js"]
+    environment: *connexion-base
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *connexion-base
+      NODE_ENV: production
+      NOMBRE_MAX_VILLAGES: ${NOMBRE_MAX_VILLAGES:?NOMBRE_MAX_VILLAGES manquant dans .env}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET manquant dans .env}
+      REDIS_HOST: redis
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/sante/pret').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  donnees-postgres:
+```
+
+There is a lot that is new: let's take it in order.
+
+### The variables: the .env, read by Compose
+
+`${DB_USER}` is not a value, it is a **substitution**: at launch, `docker compose` replaces it with the variable of the same name, which it looks for in your shell, then in a `.env` file placed next to `docker-compose.yml`. This is your project's `.env`, the one from part 4: it already contains `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `NOMBRE_MAX_VILLAGES` and `JWT_SECRET`. On a server, this file will contain the production values, and will never leave that server.
+
+`${DB_USER:?message}` makes the variable **required**. Without it, Compose refuses to do anything:
+
+```text
+error while interpolating x-connexion-base.DB_USER: required variable DB_USER is missing a value: DB_USER manquant dans .env
+```
+
+(`manquant dans .env` means "missing from .env".) Better this immediate stop than an API launched with an empty password. To use a file other than `.env`, for example the production values on your machine: `docker compose --env-file production.env up -d`.
+
+Lines 1 to 6 define a **reusable block** (a YAML anchor, `&connexion-base`, where `connexion-base` means "base connection"), so you don't write the connection settings twice: `*connexion-base` reuses it as is for the migrations, and `<<: *connexion-base` merges it with the API's own variables. A name that starts with `x-` is ignored by Compose: it is the place meant for these blocks.
+
+Note `DB_HOST: db`: inside a container, `localhost` means **the container itself**, not your machine. To reach the database, the API uses the **service name**.
+
+### The network
+
+Compose creates a private **network** for the project and plugs all the services into it, each reachable by its name: `db`, `redis`, `api`. That is why `DB_HOST: db` and `REDIS_HOST: redis` work, without knowing any IP address. When we stopped the database during our experiments, the API reported `getaddrinfo ENOTFOUND db`: the name `db` no longer existed on the network.
+
+`ports` publishes a port **on your machine**: `"3000:3000"` makes the API reachable at `http://localhost:3000`. The database and Redis ports are only published here for your development (`npm run start:dev` and the tests use them from your machine). The API itself goes through the private network: on a server, we will not publish them (section e).
+
+### Starting in the right order
+
+`depends_on` on its own waits for the database container to be **started**, not for PostgreSQL to accept connections, which takes a few more seconds. Hence the **healthchecks**: a command Docker runs at regular intervals inside the container, to find out whether it is doing well.
+
+- `pg_isready` (provided by the PostgreSQL image) answers whether the database accepts connections. The `$$` is an escaped `$`: without it, Compose would look for a `POSTGRES_USER` variable in your `.env` instead of letting the container read it.
+- `redis-cli ping` answers `PONG`.
+- For the API, we call its health route with `fetch`, already built into Node: the Alpine image has no `curl`. The `/sante/pret` route (health/ready) arrives in section d.
+
+And `condition` specifies what we wait for:
+
+| Condition | Waits until… |
+|---|---|
+| `service_started` (the default) | the container is started |
+| `service_healthy` | its healthcheck succeeds |
+| `service_completed_successfully` | the container has **finished** with code `0` |
+
+The last one is made for migrations: a container that runs them, then stops. If a migration fails, the exit code is not `0`, and the API does not start on an incomplete schema.
+
+`restart: unless-stopped` restarts the API if it stops on its own (a crash), unless you were the one who stopped it.
+
+### The two built services
+
+`migrations` and `api` each have `build: .`: Compose builds the image from the section b Dockerfile. The second build reuses all the layers of the first from the cache. You might be tempted to build a single named image (`image: loupgarou-api`) and reuse it in `migrations`: on the first launch, Compose then tries to **download** that image before building it, and prints `pull access denied for loupgarou-api, repository does not exist`, before building it anyway. Two `build: .` avoid that noise.
+
+## Launching
+
+```bash
+docker compose up -d --build
+docker compose ps -a --format 'table {{.Name}}\t{{.Status}}'
+```
+
+```text
+NAME                     STATUS
+loupgarou-api-1          Up 14 seconds (healthy)
+loupgarou-db-1           Up 20 seconds (healthy)
+loupgarou-migrations-1   Exited (0) 14 seconds ago
+loupgarou-redis-1        Up 20 seconds (healthy)
+```
+
+`--build` rebuilds the images if the code has changed. The `loupgarou-` prefix is the name of the project folder (here `loupgarou`). The migrations ran and then stopped with code `0`, and the API is `healthy`. On the next launch, the migrations simply say `No migrations are pending`.
+
+`docker compose logs api` shows the API's logs, `docker compose down` stops and removes the containers (the data stays in the volume), and `docker compose down -v` also removes the volume, and therefore the database.
+
+While you are developing, you don't need the API in a container: `docker compose up -d db redis` launches only those two services, and `npm run start:dev` works as before.
+
+### The proof for Redis
+
+Five bad logins, a restart of the API, then a sixth:
+
+```bash
+docker compose restart api
+```
+
+```text
+{"statusCode":429,"message":"ThrottlerException: Too Many Requests",…}
+```
+
+The sixth attempt is refused even though the API has just restarted: the counter was in Redis. `docker compose exec redis redis-cli keys '*'` shows the `limite:default:…` keys.
+
+One decision to know about: if Redis goes down, the throttler can no longer count, and **all** the routes it protects answer `500`. We checked it by stopping Redis. It is a choice: refuse rather than let requests through with no limit. The health route, for its part, must not depend on it, which we fix in section d.
+
+:::note[With Podman]
+The file is the same. Replace `docker compose` with `podman compose` (part 5, section a). This project was verified with Docker only: the syntax of healthchecks and `depends_on` conditions is part of the Compose specification, but it is the compose tool installed with Podman that applies them; check with `podman compose ps` that your services do reach `healthy`.
+:::
+
+:::caution[A two-hour gap]
+The same code does not show the same time everywhere. A village's `creeLe` column (the creation date, `@CreateDateColumn()`) is of type `timestamp without time zone`: it does not say which time zone it is written in. PostgreSQL writes UTC time into it; read by Node in the container (UTC time zone), it is correct, but read by your API launched on a machine set to Paris time, it is off by two hours in summer (`11:07Z` instead of `13:07Z`). The `timestamptz` type (`@CreateDateColumn({ type: 'timestamptz' })`, with its migration) records the time zone, and gives the same time everywhere.
+:::
+
+<Exercices partie={10} de={7} a={9}>
+
+<Exercice numero="10.7" titre="The whole marketplace in one command">
+Complete the exercises repository's `compose.yaml` with the section's `redis`, `migrations` and `api` services, adapted to the marketplace (`NOMBRE_MAX_PRODUITS`, `JWT_REFRESH_SECRET`), with the image from exercise 10.4 and the `data-source.ts` fixed in exercise 10.3, keeping the `docker/initdb` volume that creates `marketplace_test`. Run `docker compose up -d --build`: `docker compose ps -a` must show `api` as `healthy` (the `/sante` route from exercise 8.6 is enough for now: replace `/sante/pret` with `/sante` in the healthcheck, you will come back to it in exercise 10.10) and `migrations` as `Exited (0)`. Check with `docker compose exec db psql -U marketplace -d marketplace -c '\dt'` that the tables exist, and that a second `up -d` prints `No migrations are pending` in `docker compose logs migrations`.
+</Exercice>
+
+<Exercice numero="10.8" titre="The shared counter">
+Add `RedisModule`, `RedisThrottlerStorage`, and `REDIS_HOST` / `REDIS_PORT` to your environment validation (and to `.env.test`). Add `await app.get<Redis>(REDIS).flushdb()` before each test in your abuse file (exercise 7.18): without that line, run it twice in a row and note the status you get on the first attempt. `flushdb` empties the whole Redis database: only run it on the test Redis, never on your development one. Then, with Compose: five bad logins (`401`), `docker compose restart api`, and a sixth that must answer `429`.
+</Exercice>
+
+<Exercice numero="10.9" titre="Break it, on purpose">
+Three failures, three observations to note. Run `docker compose up -d` with `JWT_SECRET` removed from your `.env`: what message, and which service started? Put it back, then `docker compose kill db`: after how long does `docker compose ps` show the API as `unhealthy`, and is it restarted? `docker compose start db`: does it become `healthy` again on its own? Finally, create an order from the API in a container, then read its `dateCommande` (the order date, exercise 5.12, `@CreateDateColumn()`) back from `npm run start:dev` on your machine: is there a gap, and where does it come from?
+</Exercice>
+
+</Exercices>

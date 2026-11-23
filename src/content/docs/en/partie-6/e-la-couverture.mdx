@@ -1,0 +1,110 @@
+---
+title: "e · Coverage"
+description: "Measuring which lines of your code the tests run, and understanding what that number does not tell you."
+projet: loup-garou
+duree: 40
+prerequis: Sections a to d.
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+You have written tests. How do you know what they do **not** test? **Coverage** answers that question: it observes which lines of your code run during the tests, and flags the ones that never run.
+
+```bash
+npm run test:cov
+```
+
+After the tests, a table appears (the numbers will be different on your machine):
+
+```text
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   76.04 |    83.67 |   55.17 |   72.15 |                   
+ src/moteur        |   91.11 |       92 |   81.81 |   87.87 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 5-11              
+  ...ur.service.ts |     100 |      100 |     100 |     100 |                   
+ src/villages      |   63.63 |    66.66 |    37.5 |      60 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 6-22              
+  ...es.service.ts |    87.5 |      100 |      75 |   85.71 | 17-18             
+-------------------|---------|----------|---------|---------|-------------------
+```
+
+- **Stmts** (statements), **Lines** and **Funcs** (functions): the share of each that ran at least once.
+- **Branch**: the share of the paths of an `if`, a `? :` or a `??` that were taken. An `if` whose condition is never false has only covered one branch out of two.
+- **Uncovered Line #s**: the lines that **no test ran**. This is the useful column: it tells you where to write the next test. Here, `villages.service.ts` never ran its lines 17 and 18, that is, the `creer` method (create a village).
+
+An HTML report, nicer to browse, is also written to the `coverage/` folder: open `coverage/index.html`, and each file is displayed with its unrun lines in red. This folder is produced by the machine, not by you: add `coverage/` to your `.gitignore` if it isn't there already.
+
+## First trap: forgotten files
+
+By default, coverage only counts the files that the tests **imported**. A file that no test touches doesn't appear in the table: neither in red nor in green. On our project, the default report showed about 90%; once all the files were finally counted, we dropped to about 65%. To avoid lying to yourself, you tell Vitest which files to watch:
+
+```ts title="vitest.config.ts" {7-11}
+export default defineConfig({
+  plugins: [tsconfigPaths()],
+  test: {
+    globals: true,
+    root: './',
+    include: ['**/*.spec.ts'],
+    coverage: {
+      include: ['src/**/*.ts'],
+      exclude: ['src/main.ts', 'src/**/*.module.ts', 'src/**/*.dto.ts', 'src/**/*.entity.ts', 'src/data-source.ts'],
+      thresholds: { lines: 80 },
+    },
+  },
+});
+```
+
+`include` lists everything that must be measured, tested or not. `exclude` removes what contains no logic to test: the entry point, the modules (simple declarations), the DTOs and the entities (decorated classes, with no behavior). These aren't "easy" files: they are checked indirectly, by the end-to-end tests.
+
+## A threshold, so you don't go backwards
+
+`thresholds: { lines: 80 }` makes the command fail when fewer than 80% of the lines are covered:
+
+```text
+ERROR: Coverage for lines (72.15%) does not meet global threshold (80%)
+```
+
+The command then ends with an error code, which will let a continuous integration tool reject a change that would lower coverage (we come back to this in part 10). The threshold is a **floor**, not a goal: it keeps you from sliding back without noticing.
+
+And the end-to-end tests? Their coverage is measured separately, with their own configuration:
+
+```bash
+npx vitest run --config ./vitest.config.e2e.ts --coverage
+```
+
+That's where the controllers, left at 0% in the table above, show up as covered: unit tests never call them, end-to-end tests go through every one of them.
+
+## Second trap: 100% doesn't mean correct
+
+Coverage measures what **runs**, never what is **checked**. Here is a test that calls every method of the engine, in every case, without a single `expect`:
+
+```ts
+it('appelle tout', () => {
+	const moteur = new MoteurService();
+	moteur.verifierVictoire([joueur('a', 'loup-garou', false), joueur('b', 'villageois')]);
+	moteur.verifierVictoire([joueur('a', 'loup-garou'), joueur('b', 'villageois')]);
+	// … and so on for each method
+});
+```
+
+It can never fail, unless the code crashes. Now break the wolves' victory rule (`>=` turned into `>`, as in section a): the suite stays **green**, and the report announces 100% of the lines covered for `moteur.service.ts`. The bug got through, with an excellent score.
+
+That's why the real tests from section a do fail: they **compare** the result with an expected value. Remember the rule: coverage is for finding the code that **nobody tests**; it says nothing about the quality of the tests that touch it. An 80% threshold that pushes you to write bad tests to reach it is worse than no threshold at all.
+
+<Exercices partie={6} de={15} a={16}>
+
+<Exercice numero="6.15" titre="Measure, then count every file">
+Run `npm run test:cov` on your marketplace and note the `All files` percentage. Then add `coverage.include` (with the section's `exclude` list) and rerun: what happens to the number, and which files now show up at 0%? Pick one, write the missing tests, and check that its uncovered lines disappear from the table.
+</Exercice>
+
+<Exercice numero="6.16" titre="A test that protects nothing">
+Write a test of `calculerTotal` that calls the method in all its cases, without `expect`. Check that it covers 100% of the lines. Then break the discount (0.2 becomes 0.9): the lazy test stays green. Rerun your real suite (exercises 6.1 to 6.4): how many tests fail? Put the code back, then set a `lines` threshold at the percentage you reached (rounded down), and check the error message by temporarily setting it to 100.
+</Exercice>
+
+</Exercices>

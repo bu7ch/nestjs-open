@@ -1,0 +1,338 @@
+---
+title: "a · Real time with WebSockets"
+description: "A socket.io gateway, one room per village, typed events, and errors that make it all the way back to the client."
+projet: loup-garou
+duree: 75
+prerequis: Part 8 (guards, exception filters); part 6 (end-to-end tests).
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+With HTTP, the client always speaks first: it sends a request, the server answers, and the conversation ends. For a chat, that is a problem. When Alice writes "Who howled last night?", the server has to **deliver** it to the other players, who asked for nothing. You could make them ask "anything new?" every second, but that would be slow and costly.
+
+A **WebSocket** solves this: a connection that **stays open**, in which the client and the server can each speak whenever they want. You use it through **socket.io**, a library that adds what a game needs: named messages (**events**), **rooms** to talk to a group, acknowledgements, and automatic reconnection. The client and the server must both use socket.io.
+
+## Installing
+
+```bash
+npm install @nestjs/websockets @nestjs/platform-socket.io
+npm install -D socket.io-client
+```
+
+The first package brings the decorators, the second connects them to socket.io. `socket.io-client` is only for tests: it will be your fake player. Forget `@nestjs/platform-socket.io` and the application stops at startup:
+
+```text
+ERROR [PackageLoader] No driver (WebSockets) has been selected. In order to use the default driver, please, install the "@nestjs/platform-socket.io" package ($ npm install @nestjs/platform-socket.io).
+```
+
+## Typed events
+
+With socket.io, an event is a name (`'chat:envoyer'`, meaning "send chat message") and a piece of data. Nothing stops the client from sending `'chat:envoyé'` instead of `'chat:envoyer'`, and nothing will warn it: we tried it, the server ignores the event without logging anything, and the client waits for a response that never comes. So you describe the events in two interfaces, which the server **and** the tests will use:
+
+```ts title="src/jeu/evenements.ts"
+import type { Phase } from '../villages/village.entity.js';
+
+export interface MessageDeChat {
+	auteur: string;
+	texte: string;
+}
+
+export type Reponse<T> = { ok: true; donnees: T } | { ok: false; erreur: string | string[] };
+
+export interface ClientVersServeur {
+	'village:rejoindre': (demande: { villageId: number }, ack: (reponse: Reponse<{ phase: Phase }>) => void) => void;
+	'chat:envoyer': (demande: { villageId: number; texte: string }, ack: (reponse: Reponse<MessageDeChat>) => void) => void;
+}
+
+export interface ServeurVersClient {
+	'chat:message': (message: MessageDeChat) => void;
+	'phase:changee': (evenement: { villageId: number; phase: Phase }) => void;
+}
+```
+
+- `ClientVersServeur` (client to server) lists what the client can send. Each event receives the data, then an **acknowledgement** (`ack`): a function the server calls to answer **that** particular send. It is the equivalent of the HTTP response.
+- `ServeurVersClient` (server to client) lists what the server can push, without being asked.
+- `Reponse<T>` (the response) fixes the shape of every acknowledgement: `{ ok: true, donnees }` or `{ ok: false, erreur }` (`donnees` is the data, `erreur` the error). The client never has to guess.
+
+The colons in the names (`chat:envoyer`) are only a reading convention: socket.io just sees text.
+
+## The gateway
+
+A **gateway** is to socket.io what a controller is to HTTP: a class whose methods respond to events.
+
+```ts title="src/jeu/jeu.gateway.ts" {10,12,15,16,20,24,25,35}
+import { ForbiddenException, NotFoundException, UseFilters } from '@nestjs/common';
+import { ConnectedSocket, MessageBody, SubscribeMessage, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import type { Server, Socket } from 'socket.io';
+import { VillagesService } from '../villages/villages.service.js';
+import { EnvoyerMessageDto } from './dto/envoyer-message.dto.js';
+import { RejoindreDto } from './dto/rejoindre.dto.js';
+import { ErreursWsFilter } from './erreurs-ws.filter.js';
+import type { ClientVersServeur, ServeurVersClient } from './evenements.js';
+
+export const salleDuVillage = (villageId: number) => `village:${villageId}`;
+
+@WebSocketGateway({ cors: { origin: ['http://localhost:5173'] } })
+@UseFilters(ErreursWsFilter)
+export class JeuGateway {
+	@WebSocketServer()
+	serveur: Server<ClientVersServeur, ServeurVersClient>;
+
+	constructor(private readonly villages: VillagesService) {}
+
+	@SubscribeMessage('village:rejoindre')
+	async rejoindre(@ConnectedSocket() client: Socket, @MessageBody() { villageId }: RejoindreDto) {
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		await client.join(salleDuVillage(villageId));
+		return { ok: true, donnees: { phase: village.phase } };
+	}
+
+	@SubscribeMessage('chat:envoyer')
+	async envoyer(@ConnectedSocket() client: Socket, @MessageBody() { villageId, texte }: EnvoyerMessageDto) {
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		if (village.phase !== 'jour') throw new ForbiddenException('Le village dort : c\'est la nuit');
+
+		const message = { auteur: client.id, texte };
+		this.serveur.to(salleDuVillage(villageId)).emit('chat:message', message);
+		return { ok: true, donnees: message };
+	}
+}
+```
+
+- Line 12: `@WebSocketGateway()` turns the class into a gateway. Without a port number, it installs itself **on the same server** as your HTTP API, at the path `/socket.io`. The `cors` option and line 13 are explained below.
+- Lines 15 and 16: `@WebSocketServer()` stores the socket.io server in `serveur`: the one that knows how to talk to all the clients. Its two type parameters plug in the interfaces: `serveur.emit('chat:mesage', …)`, with a typo, no longer compiles.
+- Line 20: `@SubscribeMessage('village:rejoindre')` makes this method run when a client sends that event (`village:rejoindre` means "join village"). `@ConnectedSocket()` gives you that client's socket, that is, its connection, and `@MessageBody()` gives you the data received.
+- Line 24: a **room** is a group of sockets, identified by a plain name. `client.join(…)` puts that client in it. A socket can be in several rooms, and a room doesn't need to be created: it exists as soon as a socket enters it.
+- Line 25: what the method **returns** becomes the acknowledgement. The client receives `{ ok: true, donnees: { phase: 'jour' } }`.
+- Line 35: `serveur.to(room).emit(…)` pushes the message to **every** socket in the room, the author included. Players in other villages receive nothing.
+
+Line 10 builds the room names in a single place (`salleDuVillage` is "the village's room"): with `village:12` written by hand in two files, then `villages:12` in a third, a player stops receiving anything, with no error at all.
+
+For now, the message carries `client.id` as its author: a technical identifier of the connection, something like `XTw-LH7iCHj41ZIWAAAA`. We don't yet know **who** is behind a socket. That is the subject of section b.
+
+The gateway is declared as a provider, in a module that imports `VillagesModule` (which must export `VillagesService`), and this module is added to the `imports` of `AppModule`:
+
+```ts title="src/jeu/jeu.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [JeuGateway],
+})
+export class JeuModule {}
+```
+
+At startup, NestJS announces the events it listens to:
+
+```text
+LOG [WebSocketsController] JeuGateway subscribed to the "village:rejoindre" message
+LOG [WebSocketsController] JeuGateway subscribed to the "chat:envoyer" message
+```
+
+## Your global guard barges in
+
+First try with a client: no acknowledgement comes back, and the server prints:
+
+```text
+ERROR [WsExceptionsHandler] TypeError: Cannot read properties of undefined (reading 'authorization')
+    at AuthGuard.canActivate (src/auth/auth.guard.ts:19:41)
+```
+
+The guard declared with `APP_GUARD` in part 7 applies to **everything**, gateways included. It calls `switchToHttp().getRequest()`, which, for a socket.io event, returns the socket rather than an HTTP request. A socket has no `headers`, hence the error.
+
+So you teach the guard to deal only with HTTP. Sockets will be authenticated differently, once and for all at connection time (section b):
+
+```ts title="src/auth/auth.guard.ts" {2}
+async canActivate(contexte: ExecutionContext): Promise<boolean> {
+	if (contexte.getType() !== 'http') return true;
+
+	const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+	// … the rest stays the same
+}
+```
+
+`getType()` is `'http'` for a request and `'ws'` for a gateway event. Until section b, anyone can therefore connect to the chat: don't deploy this step as it is. Be careful with other contexts too: `getType() !== 'http'` lets the GraphQL requests from the part 5 bonus through without a token (their context is `'graphql'`). If you did that bonus, limit the exemption to sockets with `getType() === 'ws'`.
+
+## Validating, and answering errors
+
+The data of an event comes from the client: you validate it like a request body, with DTOs.
+
+```ts title="src/jeu/dto/rejoindre.dto.ts"
+export class RejoindreDto {
+	@IsInt()
+	villageId: number;
+}
+```
+
+```ts title="src/jeu/dto/envoyer-message.dto.ts"
+export class EnvoyerMessageDto {
+	@IsInt()
+	villageId: number;
+
+	@IsString()
+	@Length(1, 500)
+	texte: string;
+}
+```
+
+Good news, we checked it: the global `ValidationPipe` declared in `configurerApp` (part 6) **also applies** to gateways. Without a DTO, a client sending the text `"n'importe quoi"` ("anything") instead of an object made TypeORM crash (`Undefined value encountered in property 'Village.id' of a where condition`); with the DTO, the data is rejected before that.
+
+Bad news: the client knows nothing about it. With nothing more, here is what it receives when a method throws an exception, whether it comes from the pipe or from your code:
+
+| Exception thrown | `exception` event received by the client | Acknowledgement |
+|---|---|---|
+| `WsException('Refusé')` | `{ status: 'error', message: 'Refusé', cause: … }` | never called |
+| `ForbiddenException`, `BadRequestException`… | `{ status: 'error', message: 'Internal server error', cause: … }` | never called |
+
+A client waiting for the acknowledgement therefore waits for nothing, until its own timeout (`operation has timed out`). And your global `ToutesExceptionsFilter` filter from part 8 can't help: we checked that it is **not** called for a gateway; it is NestJS's default handler, `WsExceptionsHandler`, that responds.
+
+So you write a filter for gateways, which answers **in the acknowledgement**:
+
+```ts title="src/jeu/erreurs-ws.filter.ts" {10,11,12,15,16,19,20}
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import { WsException } from '@nestjs/websockets';
+
+@Catch()
+export class ErreursWsFilter implements ExceptionFilter {
+	private readonly logger = new Logger('ErreursWs');
+
+	catch(exception: unknown, hote: ArgumentsHost) {
+		let erreur: string | string[] = 'Erreur interne du serveur';
+		if (exception instanceof HttpException) {
+			const corps = exception.getResponse();
+			erreur = typeof corps === 'string' ? corps : ((corps as { message?: string | string[] }).message ?? exception.message);
+		} else if (exception instanceof WsException) {
+			erreur = String(exception.getError());
+		} else {
+			this.logger.error(exception instanceof Error ? exception.stack : String(exception));
+		}
+
+		const ack = hote.getArgByIndex(2);
+		if (typeof ack === 'function') ack({ ok: false, erreur });
+	}
+}
+```
+
+- Lines 10 to 12: an `HttpException` keeps its message, as in `ToutesExceptionsFilter`. So you can throw the same `NotFoundException` and `ForbiddenException` as in HTTP, and validation messages stay an array.
+- Lines 15 and 16: an unexpected error is logged, and the client only receives a generic message: same rule as in part 8.
+- Lines 19 and 20: for a gateway, the arguments are, in order, the socket, the data, **the acknowledgement** (if there is one) and the event name. The filter calls the acknowledgement with an error `Reponse`. A client that didn't ask for an acknowledgement receives nothing: it wasn't expecting anything.
+
+It is applied to the gateway with `@UseFilters(ErreursWsFilter)` (line 13 of the gateway). Result:
+
+```text
+village:rejoindre { villageId: 99 }     → { ok: false, erreur: 'Village 99 introuvable' }
+village:rejoindre { villageId: 'abc' }  → { ok: false, erreur: ['villageId must be an integer number'] }
+chat:envoyer (la nuit)                  → { ok: false, erreur: "Le village dort : c'est la nuit" }
+```
+
+## From a browser: CORS
+
+The game's front end runs on `http://localhost:5173` and the server elsewhere: this is the "CORS" situation from part 7, section f. The `app.enableCors(…)` call in `configurerApp` only concerns NestJS's HTTP routes: we checked that responses from `/socket.io` get none of its headers. A browser opened on another origin then shows, in its console:
+
+```text
+Access to XMLHttpRequest at 'http://localhost:3977/socket.io/?EIO=4&transport=polling&t=…' from origin 'http://localhost:5180' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.
+```
+
+and the socket.io client gets a `connect_error` with an unhelpful message: `xhr poll error`. So the allowed origin is declared **in the gateway**, with the `cors` option (line 12). The page served from `http://localhost:5173`, for its part, gets through.
+
+Two clarifications. Tests, which use `socket.io-client` from Node, are **never** blocked: CORS is a browser rule. And CORS doesn't protect your server: we come back to this in section b.
+
+## Testing with real clients
+
+The tests start the application on a real port (`app.listen(0)` lets the system pick a free one) and connect to it with `socket.io-client`, as the front end would:
+
+```ts title="test/aide.ts" {8,14,19,26}
+import { Test } from '@nestjs/testing';
+import { io, type Socket } from 'socket.io-client';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module.js';
+import { configurerApp } from '../src/configurer-app.js';
+import type { ClientVersServeur, ServeurVersClient } from '../src/jeu/evenements.js';
+
+export type ClientDeJeu = Socket<ServeurVersClient, ClientVersServeur>;
+
+export async function demarrer() {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	const app = module.createNestApplication();
+	configurerApp(app);
+	await app.listen(0);
+	return { app, url: await app.getUrl(), dataSource: app.get(DataSource) };
+}
+
+export function connecter(url: string): Promise<ClientDeJeu> {
+	const client: ClientDeJeu = io(url, { transports: ['websocket'], reconnection: false });
+	return new Promise((resolve, reject) => {
+		client.once('connect', () => resolve(client));
+		client.once('connect_error', reject);
+	});
+}
+
+export function attendre<E extends keyof ServeurVersClient>(client: ClientDeJeu, evenement: E): Promise<Parameters<ServeurVersClient[E]>[0]> {
+	return new Promise((resolve, reject) => {
+		const minuteur = setTimeout(() => reject(new Error(`${evenement} jamais reçu`)), 3000);
+		client.once(evenement, ((valeur: never) => {
+			clearTimeout(minuteur);
+			resolve(valeur);
+		}) as never);
+	});
+}
+```
+
+- Line 8: on the client side, the two interfaces are **swapped**: what the server sends, the client listens to.
+- Line 14: `app.listen(0)` instead of `app.init()`. Supertest didn't need a port, a socket.io client does.
+- Line 19: `transports: ['websocket']` avoids the detour through classic HTTP requests, which socket.io uses first by default; `reconnection: false` stops a test from reconnecting on its own behind your back.
+- Line 26: `attendre` ("wait for") turns "the next event of this name" into a promise, with a 3-second timeout. Without it, an event that never arrives would block the test until Vitest's limit, with a message that says nothing about the missing event.
+
+A client sends with `emitWithAck`, which returns a promise of the acknowledgement:
+
+```ts title="test/chat.e2e-spec.ts"
+it('le jour, un message arrive aux membres du village, et à eux seuls', async () => {
+	const village = await creerVillage('jour');
+	const autre = await creerVillage('jour');
+	const [alice, bob, clara] = [await ouvrir(), await ouvrir(), await ouvrir()];
+	await alice.emitWithAck('village:rejoindre', { villageId: village });
+	await bob.emitWithAck('village:rejoindre', { villageId: village });
+	await clara.emitWithAck('village:rejoindre', { villageId: autre });
+	const recusParClara: unknown[] = [];
+	clara.on('chat:message', (message) => recusParClara.push(message));
+
+	const recu = attendre(bob, 'chat:message');
+	const ack = await alice.emitWithAck('chat:envoyer', { villageId: village, texte: 'Bonjour' });
+	expect(ack).toEqual({ ok: true, donnees: { auteur: alice.id, texte: 'Bonjour' } });
+	expect(await recu).toEqual({ auteur: alice.id, texte: 'Bonjour' });
+
+	await clara.emitWithAck('village:rejoindre', { villageId: autre });
+	expect(recusParClara).toEqual([]);
+});
+
+it('la nuit, le village dort', async () => {
+	const village = await creerVillage('nuit');
+	const alice = await ouvrir();
+	await alice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(await alice.emitWithAck('chat:envoyer', { villageId: village, texte: 'Psst' })).toEqual({ ok: false, erreur: 'Le village dort : c\'est la nuit' });
+});
+```
+
+`ouvrir()` ("open") calls `connecter(url)` and keeps the client in a list that `afterEach` closes; `creerVillage` ("create village") inserts a village with SQL, like the part 8 tests.
+
+Testing that a message **doesn't arrive** is the trap of real time. Waiting one second "just to see" makes the test slow, and wrong on a busy machine. The trick is the last line before the assertion: Clara does a round trip with the server. socket.io guarantees that messages on a single connection arrive **in the order** the server sent them; Alice's message left before the answer to Clara, so if Clara had been supposed to receive it, it would already be there. The test depends on no delay. Every real-time test in this part is written this way, and we ran them ten times in a row without a single failure.
+
+<Exercices partie={11} de={1} a={3}>
+
+<Exercice numero="11.1" titre="The vendor sees orders arrive">
+Install the packages and create a `CommandesGateway` for your marketplace. A client sends `vendeur:suivre` with `{ "vendeurId": 3 }`: the gateway puts it in the `vendeur:3` room and answers `{ ok: true, donnees: null }`. When `POST /api/commandes` creates an order, the server emits `commande:creee` with `{ commandeId, lignes: [{ produit, quantite }] }` in the room of **every** vendor concerned by a line. Describe the events in typed interfaces. Write the end-to-end test with two `socket.io-client` clients following two different vendors: an order containing only vendor 1's products reaches the first client, and not the second (check it with a round trip, no delay).
+</Exercice>
+
+<Exercice numero="11.2" titre="Errors that come back to the client">
+Add a DTO to `vendeur:suivre`. Without a filter, send `{ "vendeurId": "abc" }` with `emitWithAck` and a timeout (`client.timeout(1000).emitWithAck(…)`): note the error your test receives and the content of the `exception` event. Then write `ErreursWsFilter`, apply it to the gateway, and test that the same request returns `{ ok: false, erreur: ["vendeurId must be an integer number"] }`, and that an unknown vendor returns `{ ok: false, erreur: "Vendeur 99 introuvable" }`.
+</Exercice>
+
+<Exercice numero="11.3" titre="The global guard, and CORS">
+Remove the `getType() !== 'http'` line from your `AuthGuard` and rerun the test from 11.1: note the exact log message and the event the client receives. Put the line back. Then add the `cors` option to the gateway with your front end's origin, and write a test that calls `GET /socket.io/?EIO=4&transport=polling` with `fetch`: with your front end's `Origin` header, the response contains `Access-Control-Allow-Origin`; with `Origin: http://mechant.example`, it doesn't. Finally, check that removing `cors` from the gateway, while keeping `app.enableCors(…)`, makes the first case fail.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,52 @@
+---
+title: "c · Modules"
+description: "Grouping a domain in its own module, instead of piling everything into AppModule."
+projet: loup-garou
+duree: 30
+prerequis: Section b (your first controller).
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+As long as your controller is declared directly in `AppModule`, all your code ends up piled in there. A **module per domain** avoids that: `VillagesModule` groups everything related to villages, and `AppModule` just imports it.
+
+```ts title="src/villages/villages.module.ts"
+import { Module } from '@nestjs/common';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [],
+})
+export class VillagesModule {}
+```
+
+```ts title="src/app.module.ts" {2,5}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from './villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule],
+	controllers: [], // VillagesController is no longer here: it lives in VillagesModule
+	providers: [],
+})
+export class AppModule {}
+```
+
+`npx nest g module villages` creates this file and adds it to the `imports` of `AppModule` — but if `VillagesController` was already declared directly in `AppModule` (as in section b), the CLI doesn't remove it from there on its own: that's up to you, by hand.
+
+<Exercices partie={3} de={7} a={8}>
+
+<Exercice numero="3.7" titre="Group products in their own module">
+Generate `ProduitsModule` (`npx nest g module produits`). Remove `ProduitsController` from the `controllers` of `AppModule`, and add it to those of `ProduitsModule` instead. Restart the server: `GET /api/produits` must still respond.
+</Exercice>
+
+<Exercice numero="3.8" titre="A second module">
+Create `CategoriesModule`, with its own `CategoriesController`. Add `GET /api/categories`, which for now returns a fixed array of category names. Check that `ProduitsModule` and `CategoriesModule` live side by side in the `imports` of `AppModule`.
+</Exercice>
+
+</Exercices>

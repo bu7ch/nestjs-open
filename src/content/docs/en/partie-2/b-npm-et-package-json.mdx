@@ -1,0 +1,90 @@
+---
+title: "b · npm and package.json"
+description: "Turn a folder of scripts into a real project: package.json, dependencies, npm scripts."
+duree: 30
+prerequis: Section a (the http module).
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+So far, you have run standalone files with `node file.js`. A real project needs a **`package.json`**: it describes the project, its dependencies, and how to run it.
+
+## Creating a package.json
+
+```bash
+npm init -y
+```
+
+This creates a `package.json` with default values. Add `"type": "module"` to it, so you can write `import`/`export` in plain `.js` files. Without it, you would need the `.mjs` extension, as in part 1.
+
+```json title="package.json" {2}
+{
+  "name": "mon-projet",
+  "type": "module",
+  "version": "1.0.0"
+}
+```
+
+## Dependencies
+
+`npm install <package>` downloads a library into `node_modules/` and adds it to `package.json`, under `dependencies`: the code your application needs in order to run.
+
+```bash
+npm install express
+```
+
+```json title="package.json"
+{
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+```
+
+The `^` lets npm install a newer version **as long as the first number doesn't change** (here, `4.x.x`, never `5.0.0`): that first number goes up when a library changes something that breaks compatibility. With `npm install --save-dev <package>`, the dependency goes into `devDependencies` instead: what you only use during development (like `typescript`, in part 1), never once the code is running.
+
+`node_modules/` is not committed: a `.gitignore` excludes it. `package-lock.json`, on the other hand, is committed: it pins the exact version of each dependency (and of their own dependencies), so that anyone else installing your project gets exactly the same versions as you.
+
+## npm scripts
+
+The `scripts` section of `package.json` names commands to run with `npm run <name>`:
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js"
+  }
+}
+```
+
+`npm start` is a shortcut for `npm run start`, the only script that has this shortcut. For development, `node --watch` (built into Node, nothing to install) restarts the server every time a file changes:
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js",
+    "dev": "node --watch serveur.js"
+  }
+}
+```
+
+<Exercices partie={2} de={5} a={7}>
+
+<Exercice numero="2.5" titre="Initialize a project">
+Create a folder, run `npm init -y`, add `"type": "module"`. Move your `serveur.mjs` from section a into it (rename it `serveur.js`, without the `m`, now that `"type": "module"` takes care of it). Add a script `"start": "node serveur.js"`, then run it with `npm start`.
+</Exercice>
+
+<Exercice numero="2.6" titre="Read version numbers">
+A `package.json` contains these three dependencies: `"express": "^4.18.2"`, `"chalk": "~5.3.0"`, `"dotenv": "16.4.5"`. For each one, answer: can `npm install` install the following version in its place?
+`express` at `4.19.0`? `express` at `5.0.0`? `chalk` at `5.3.5`? `chalk` at `5.4.0`? `dotenv` at `16.4.6`? (Hint: `~` only allows patches, the last number; a version with neither `^` nor `~` allows only that exact one.)
+</Exercice>
+
+<Exercice numero="2.7" titre="A development script">
+Take the project from exercise 2.5. Add a script `"dev": "node --watch serveur.js"`. Run `npm run dev`, change the message the server returns while it is running, save, and check that it restarts on its own.
+</Exercice>
+
+</Exercices>

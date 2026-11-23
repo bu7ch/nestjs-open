@@ -1,0 +1,194 @@
+---
+title: "e · Consistent errors, a frozen contract"
+description: "Validation errors you can act on field by field, documented, and a reference file that makes any change to the API visible."
+projet: loup-garou
+duree: 50
+prerequis: Section a (documentation) and part 8, section e (the global exception filter).
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+A clean API is recognized by its errors as much as by its successes. In part 8, you gave **all** errors the same format:
+
+```json
+{ "statusCode": 404, "message": "Village 9999 introuvable", "chemin": "/api/villages/9999", "horodatage": "…", "requeteId": "abc-1" }
+```
+
+The fields `chemin` (path), `horodatage` (timestamp) and `requeteId` (request ID) are the ones from part 8; the message means "Village 9999 not found".
+
+Two flaws remain. For a failed validation, `message` is an array of English sentences (`"limite must not be greater than 100"`): a front-end form doesn't know **which field** to highlight in red. And none of this is in the documentation: a client doesn't know which errors to expect.
+
+## Saying which field is at fault
+
+The `ValidationPipe` accepts a function, `exceptionFactory`, that builds the exception from the list of errors. In it, we keep the flat array from part 8 (so as not to break anything) and add a detail **per field**:
+
+```ts title="src/commun/erreurs.ts"
+export function erreursDeValidation(erreurs: ValidationError[]) {
+	const champs = erreurs.map((e) => ({ champ: e.property, erreurs: Object.values(e.constraints ?? {}) }));
+	return new BadRequestException({ message: champs.flatMap((c) => c.erreurs), champs });
+}
+```
+
+```ts title="src/configurer-app.ts" {2}
+app.useGlobalPipes(new ValidationPipe({
+	whitelist: true, forbidNonWhitelisted: true, exceptionFactory: erreursDeValidation,
+}));
+```
+
+Here `champs` (fields) is the per-field detail, with `champ` (the field name) and `erreurs` (its errors). The filter from part 8 only copies `message`: you have to teach it to pass `champs` along when the exception carries them.
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {6,9,10}
+export interface ErreurDeChamp {
+	champ: string;
+	erreurs: string[];
+}
+
+private decrire(exception: unknown): { statut: number; message: string | string[]; champs?: ErreurDeChamp[] } {
+	if (exception instanceof HttpException) {
+		const corps = exception.getResponse();
+		const objet = typeof corps === 'string' ? { message: corps } : (corps as { message?: string | string[]; champs?: ErreurDeChamp[] });
+		return { statut: exception.getStatus(), message: objet.message ?? exception.message, champs: objet.champs };
+	}
+	// … database errors and unexpected errors, unchanged
+}
+```
+
+And in `catch`, the response adds `champs` **only if it exists**:
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {3}
+reponse.status(statut).json({
+	statusCode: statut, message, chemin: requete.originalUrl, horodatage: new Date().toISOString(), requeteId: requete.requeteId,
+	...(champs && { champs }),
+});
+```
+
+A request `?limite=500&page=0` then receives:
+
+```json
+{
+  "statusCode": 400,
+  "message": ["page must not be less than 1", "limite must not be greater than 100"],
+  "champs": [
+    { "champ": "page", "erreurs": ["page must not be less than 1"] },
+    { "champ": "limite", "erreurs": ["limite must not be greater than 100"] }
+  ],
+  "chemin": "/v2/api/villages?limite=500&page=0",
+  "horodatage": "…",
+  "requeteId": "abc-1"
+}
+```
+
+An error that isn't a validation (a `404`, a `401`) has **no** `champs` field: the part 8 tests, which compare the body of a `404` exactly, keep passing. A parameter that wasn't expected also gives a usable detail: `?colonne=x` returns `{ champ: 'colonne', erreurs: ['property colonne should not exist'] }`.
+
+This format is not the only possible one. There is a standard, `application/problem+json` (RFC 9457), with its own field names. The house format has the advantage of being yours since part 8; the key is to have **only one**, everywhere.
+
+## Documenting the errors
+
+A schema for the error response, and a decorator that attaches it to routes according to the statuses they can return:
+
+```ts title="src/commun/erreurs.ts"
+export class ErreurDto {
+	@ApiProperty({ example: 404 }) statusCode: number;
+	@ApiProperty({ oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], example: 'Village 9 introuvable' })
+	message: string | string[];
+	@ApiProperty({ example: '/api/villages/9' }) chemin: string;
+	@ApiProperty({ type: String, format: 'date-time' }) horodatage: string;
+	@ApiPropertyOptional({ description: 'Identifiant à communiquer pour retrouver l\'erreur dans les journaux' }) requeteId?: string;
+	@ApiPropertyOptional({ type: [ErreurDeChampDto], description: 'Présent pour les erreurs de validation : une entrée par champ' }) champs?: ErreurDeChampDto[];
+}
+
+const DESCRIPTIONS: Record<number, string> = {
+	400: 'Requête invalide (paramètre ou corps refusé)',
+	401: 'Jeton manquant, invalide ou expiré',
+	403: 'Action interdite',
+	404: 'Ressource introuvable',
+	409: 'Conflit avec l\'état actuel (doublon, ressource liée)',
+};
+
+export const ApiErreurs = (...statuts: number[]) =>
+	applyDecorators(
+		ApiExtraModels(ErreurDto),
+		...statuts.map((status) => ApiResponse({ status, description: DESCRIPTIONS[status], schema: { $ref: getSchemaPath(ErreurDto) } })),
+	);
+```
+
+(`ErreurDeChampDto` is the small `{ champ, erreurs }` class from the same file.) `message` is documented with `oneOf`: it is a string for most errors, an array for a validation. On a route:
+
+```ts
+@Get(':id')
+@ApiOperation({ summary: 'Détail d\'un village' })
+@ApiOkResponse({ type: VillageReponseDto })
+@ApiErreurs(400, 401, 404)
+trouver(@Param('id', ParseIntPipe) id: number) { /* … */ }
+```
+
+A status should only be listed if it can **really** happen: `400` here because `ParseIntPipe` rejects a non-numeric `id`, `401` because of the global guard, `404` because the service throws it.
+
+## The tests
+
+```ts title="test/erreurs.e2e-spec.ts"
+it('validation : message à plat ET détail par champ', async () => {
+	const r = await http().get('/v2/api/villages?limite=500&page=0').set('Authorization', entete).set('X-Request-Id', 'abc-1').expect(400);
+	expect(r.body).toMatchObject({ statusCode: 400, requeteId: 'abc-1' });
+	expect(r.body.champs).toEqual(expect.arrayContaining([
+		{ champ: 'page', erreurs: ['page must not be less than 1'] },
+		{ champ: 'limite', erreurs: ['limite must not be greater than 100'] },
+	]));
+});
+
+it('paramètre inconnu : rejeté avec le nom du champ', async () => {
+	const r = await http().get('/v2/api/villages?tri=nom&colonne=x').set('Authorization', entete).expect(400);
+	expect(r.body.champs).toEqual([{ champ: 'colonne', erreurs: ['property colonne should not exist'] }]);
+});
+
+it('un 404 n\'a pas de champs', async () => {
+	const r = await http().get('/api/villages/9999').set('Authorization', entete).expect(404);
+	expect(r.body.champs).toBeUndefined();
+});
+
+it('la documentation annonce ces erreurs', () => {
+	const reponses = document.paths['/api/villages/{id}']?.get?.responses as Record<string, unknown>;
+	expect(Object.keys(reponses)).toEqual(expect.arrayContaining(['200', '400', '401', '404']));
+	expect(document.components?.schemas).toHaveProperty('ErreurDto');
+});
+```
+
+## Freezing the contract
+
+You now have generated documentation. One risk remains: someone renames a field, removes a parameter, and **the documentation changes without anyone noticing**, until the day a client breaks. The countermeasure: save the complete document in a reference file, and make a test fail as soon as it differs.
+
+```ts title="test/swagger.e2e-spec.ts"
+it('le contrat est figé dans un fichier : toute modification de l\'API doit y être visible', async () => {
+	await expect(JSON.stringify(document, null, 2)).toMatchFileSnapshot('./openapi.snapshot.json');
+});
+```
+
+The first run creates `test/openapi.snapshot.json` (12 KB for our API): you commit it. After that, every run compares. We tried it: renaming `id` to `identifiant` in `VillageReponseDto` made this test fail (`Snapshot … mismatched`); putting `id` back made it pass again. When a change is **intended**, you rerun the tests with `-u`, which rewrites the file:
+
+```bash
+npx vitest run --config vitest.config.e2e.ts -u
+```
+
+The real benefit is in code review. An API change now shows up as a modification of `openapi.snapshot.json` in the pull request diff, in plain sight: a field that disappears, a status that changes, a parameter that becomes required. The reviewer no longer has to guess it by reading code, and **this is the moment to ask "is this a breaking change?"** (the table in section b), and so "do we need a new version?".
+
+One condition for this to work: the document must be the **same** in the tests and at runtime. That's the reason for choosing hand-written `@ApiProperty` decorators over the CLI plugin (section a): under Vitest, the plugin doesn't run and the reference file would describe empty schemas.
+
+<Exercices partie={9} de={13} a={15}>
+
+<Exercice numero="9.13" titre="A detail per field">
+Add `exceptionFactory` to your `ValidationPipe` and make your filter pass `champs` along. Write the tests: two invalid fields in the same request give two entries in `champs`, an unknown parameter is named in `champs`, and a `404` has no `champs`. Check that your part 8 tests (exercise 8.14) still pass; if one of them compares the exact keys of a `400` error, loosen it: `champs` is now in there.
+</Exercice>
+
+<Exercice numero="9.14" titre="Document the errors">
+Write `ErreurDto` and `ApiErreurs` for your marketplace, apply it to three routes by listing only the statuses that can really happen, and write a test on the document: the expected statuses are present, `ErreurDto` is in `components.schemas`. Remove `ApiExtraModels` from the decorator and note what becomes of the schema in `/docs-json`.
+</Exercice>
+
+<Exercice numero="9.15" titre="Freeze the contract">
+Add the `toMatchFileSnapshot` test for your marketplace's document and commit the file. Rename a field of a response DTO: the test must fail. Rerun with `-u`, read the file's diff and write a sentence saying whether it's a breaking change, and if so what you would do (section b).
+</Exercice>
+
+</Exercices>

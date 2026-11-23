@@ -1,0 +1,55 @@
+---
+title: "a · DTOs"
+description: "Giving a typed shape to what @Body() receives."
+projet: loup-garou
+duree: 30
+prerequis: "Part 3 completed: controllers, modules, services and dependency injection."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+In part 3, `POST /api/villages` accepted `@Body() village: Village` — but nothing guaranteed that the body sent really looked like a `Village`. A **DTO** (*Data Transfer Object*) describes the shape of the data expected at the entry of a route.
+
+Here, `CreerVillageDto` is the create-village DTO, `nombreDeJoueurs` is the number of players, and `rolesEnJeu` is the list of roles in play.
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	nombreDeJoueurs: number;
+	rolesEnJeu: string[];
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2,7}
+import { Body, Controller, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		// dto.nombreDeJoueurs and dto.rolesEnJeu are typed
+	}
+}
+```
+
+That's already better than an implicit `any`: your editor knows `dto.nombreDeJoueurs`, and a typo in its name is caught at compile time. But it's only a **TypeScript promise** — once `tsc` has done its job, it disappears. Nothing yet stops a client from sending `{ "nombreDeJoueurs": "beaucoup" }`, a string instead of a number: at runtime, nobody checks. Section b fills that gap.
+
+<Exercices partie={4} de={1} a={3}>
+
+<Exercice numero="4.1" titre="A DTO to create a product">
+Create `CreerProduitDto` (the create-product DTO), with `nom: string`, `prix: number` and `categorie: string`. Use it in `@Body()` on `POST /api/produits`.
+</Exercice>
+
+<Exercice numero="4.2" titre="A field for variants">
+Add a `variantes: string[]` field to `CreerProduitDto` (the sizes or colors available for that product). Check with `curl` that a product created with `"variantes": ["S", "M", "L"]` returns them exactly as sent.
+</Exercice>
+
+<Exercice numero="4.3" titre="Proof that nothing is checked yet">
+Send a `POST /api/produits` with a negative `prix`, and another one without the `nom` field at all. Observe: both are accepted, with a `201` status. Keep these two requests handy, you'll replay them in section b.
+</Exercice>
+
+</Exercices>

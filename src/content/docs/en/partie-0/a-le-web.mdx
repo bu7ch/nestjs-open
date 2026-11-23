@@ -1,0 +1,45 @@
+---
+title: "a · How the web works"
+description: Client, server, HTTP and JSON.
+duree: 30
+prerequis: Nothing beyond the course prerequisites. Just keep a browser and a terminal open next to you.
+exercices: 2
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+When you type an address in your browser, it sends an **HTTP request** to a server. The server answers with an **HTTP response**. The whole course rests on this exchange.
+
+```http
+GET /api/villages HTTP/1.1
+Host: localhost:3000
+Accept: application/json
+```
+
+The server answers with a status code (`200`: everything is fine) and, here, **JSON**. On the server side, with NestJS, the method that produces this response (`trouverUn`, "find one") will look like this. The two highlighted lines do the work: we read the requested village, then we send it back.
+
+```ts title="src/villages/villages.controller.ts" {6,7}
+import { Controller, Get, Param } from '@nestjs/common';
+
+@Controller('api/villages')
+export class VillagesController {
+  @Get(':id')
+  trouverUn(@Param('id') id: string) {
+    return { id, phase: 'nuit', tour: 3 }; // NestJS turns it into JSON
+  }
+}
+```
+
+Don't panic: you will write your first controller in part 3. Just remember the request-then-response exchange.
+
+<Exercices partie={0} de={1} a={2} test={false}>
+	<Exercice numero="0.1" titre="Observe a request">
+		Open your browser's developer tools (Network tab) and reload a page of your choice. Note the method, the URL and the status code of the first request.
+	</Exercice>
+	<Exercice numero="0.2" titre="Your first request by hand">
+		With `curl`, fetch `https://api.github.com/users/octocat` and find the `login` and `public_repos` fields in the JSON that comes back.
+	</Exercice>
+</Exercices>

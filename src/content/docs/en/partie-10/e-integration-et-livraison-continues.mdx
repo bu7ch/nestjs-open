@@ -1,0 +1,303 @@
+---
+title: "e · Continuous integration and delivery"
+description: "A GitHub Actions workflow that tests every push, builds the image and publishes it, and the principle of a deployment with Docker Compose."
+projet: loup-garou
+duree: 70
+prerequis: Sections a to d; a GitHub account.
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+So far, you are the one running the tests, and you are the one building the image. One day you will forget, on a Friday night. **Continuous integration** (CI) hands this work to a machine: on every `git push`, a server fetches the code, installs the dependencies and runs **all** the tests. **Continuous delivery** (CD) goes further: if the tests pass, the same machine builds the image and publishes it, ready to be deployed.
+
+**GitHub Actions** is GitHub's CI service: you describe the work in a YAML file in the `.github/workflows/` folder, and GitHub runs it on its machines, for free on a public repository.
+
+## Two real examples: this course
+
+The site you are reading is built and published by a workflow, `.github/workflows/deploy.yml` in the course repository:
+
+```yaml title=".github/workflows/deploy.yml (excerpt)"
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    # … publishes the dist folder to GitHub Pages
+```
+
+All the vocabulary is there:
+
+- `on`: **when** the workflow runs. Here, on every push to `main`, and by hand from the **Actions** tab (`workflow_dispatch`).
+- `jobs`: the **jobs**, each on a fresh machine (`runs-on: ubuntu-latest`). By default, they run in parallel; `needs: build` makes `deploy` wait until `build` has succeeded.
+- `steps`: the steps of a job, in order. `uses` calls an **action**, a reusable piece of workflow published by someone else (`actions/checkout` fetches the repository's code, `actions/setup-node` installs Node). `run` executes a command.
+- `cache: npm` keeps npm's cache from one run to the next: `npm ci` downloads less.
+
+The exercises repository has a workflow too, `ci.yml`, which runs the tests of your exercises. It adds what is needed for tests with a database: a **service**, a PostgreSQL container started next to the job, with a healthcheck, exactly like in section c.
+
+```yaml title=".github/workflows/ci.yml of the exercises repository (excerpt)"
+services:
+  postgres:
+    image: postgres:16
+    env:
+      POSTGRES_USER: marketplace
+      POSTGRES_PASSWORD: marketplace
+      POSTGRES_DB: marketplace_test
+    ports:
+      - 5432:5432
+    options: >-
+      --health-cmd "pg_isready -U marketplace -d marketplace_test"
+      --health-interval 5s
+      --health-timeout 5s
+      --health-retries 10
+```
+
+These two workflows were passing. But their last run, on September 25, 2026, carried this warning:
+
+```text
+Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4.
+```
+
+An action is a program, and it has its own version of Node. The `v4` versions date from 2023, and GitHub is dropping Node 20: it already forces them to run on Node 24. A workflow ages like the rest of the code. We bumped them to their latest major versions (`checkout@v7`, `setup-node@v7`, `upload-pages-artifact@v5`, `deploy-pages@v5`), and the same exercise awaits you on your fork: a warning is meant to be read, and fixed.
+
+## The Werewolf workflow
+
+```yaml title=".github/workflows/ci.yml" {11,25,34,52-55,60,61}
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: loupgarou
+          POSTGRES_PASSWORD: loupgarou
+          POSTGRES_DB: loupgarou_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U loupgarou -d loupgarou_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_USER: loupgarou
+      DB_PASSWORD: loupgarou
+      DB_NAME: loupgarou_test
+      NOMBRE_MAX_VILLAGES: 50
+      JWT_SECRET: un-secret-de-test-uniquement-pour-la-ci-32-caracteres
+      REDIS_HOST: localhost
+      THROTTLE_ACTIF: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Migrations apply on an empty database
+        run: npx typeorm migration:run -d dist/data-source.js
+      - name: No forgotten migration
+        run: npx typeorm migration:generate --check -d dist/data-source.js src/migrations/Oubli
+      - run: npm test
+      - run: npm run test:e2e
+
+  image:
+    needs: tests
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+### The `tests` job
+
+- **Two services**, PostgreSQL and Redis, published on the usual ports of the CI machine: the tests connect to them through `localhost`. The database is called `loupgarou_test`, so the `_test` safeguard from part 6 is happy.
+- **`env`**: the job's variables. These are **test** values: the `JWT_SECRET` here protects nothing, it is only used for the tests' tokens, so it can appear in the file. A real secret would go in the **repository secrets** (repository settings, *Secrets and variables*, then `${{ secrets.NAME }}`), like `GITHUB_TOKEN` further down. An environment variable takes precedence over `.env.test`, which `ConfigModule` only reads to fill in what is missing.
+- **Migrations, checked twice.** Part 6 pointed it out: the end-to-end tests create the tables with `synchronize`, so they **don't test your migrations**. Two steps fill this gap. The first runs all the migrations on the CI's brand-new database, with the TypeORM CLI as in section b: a migration that crashes shows up here. The second catches the **forgotten** migration (a column added to an entity, without generating its migration), which would pass every test and then break production. `migration:generate --check` compares the entities with the database we just migrated: if there is nothing to generate, it prints `No changes in database schema were found`; otherwise, it prints `Unexpected changes in database schema were found in check mode:` followed by the missing migration, writes no file, and fails. We verified it by adding a `tour` column to `Village` without a migration. After that, the end-to-end tests start again from a fresh schema (`dropSchema`).
+- `npm run build` before the tests: compilation checks the types, which Vitest does not.
+
+### The `image` job
+
+- `needs: tests`: the image is only built if **all** the tests succeeded.
+- `if: github.event_name == 'push'`: not for a *pull request*, whose code isn't accepted yet. Since `on.push` only targets `main`, only the main branch publishes an image.
+- **GHCR** (*GitHub Container Registry*, `ghcr.io`) is GitHub's image registry: the equivalent of Docker Hub, attached to your account. `permissions: packages: write` allows the workflow to write to it, and `secrets.GITHUB_TOKEN` is a token GitHub creates for each run, valid only during that run. You have no secret to create.
+- `docker/metadata-action` builds the image names: `latest`, and `sha-` followed by the first seven characters of the commit. The second one points to **a precise version**: to roll back after a bad deployment, you rerun the previous commit's image. `latest`, on the other hand, changes on every push.
+- `cache-from` and `cache-to` keep the image layers between two runs (the GitHub Actions cache, `type=gha`): without them, every run would start from scratch, and the careful ordering of the Dockerfile from section b would be useless.
+
+One detail that breaks things: a Docker image name must be written **in lowercase**. If your repository is called `Bu7ch/Loup-Garou`, Docker refuses `ghcr.io/Bu7ch/Loup-Garou`:
+
+```text
+invalid reference format: repository name (Bu7ch/Loup-Garou) must be lowercase
+```
+
+`metadata-action` lowercases the name; if you write the names by hand in `tags`, do it yourself.
+
+## Checking a workflow before pushing it
+
+A workflow only runs on GitHub: a typo is discovered after the push, in the Actions tab. **actionlint** checks the file beforehand, on your machine. We ran it with its Docker image:
+
+```bash
+docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color=false .github/workflows/ci.yml
+```
+
+No output and exit code `0`: the file is correct. Without the file name, actionlint looks for a Git repository and, in a folder that isn't one, answers `no project was found in any parent directories`. It checks the syntax, the `${{ … }}` expressions, the `run` scripts (with shellcheck) and, for the actions it knows, the parameter names: `fetch-deph: 1` under `actions/checkout@v4` gives `input "fetch-deph" is not defined in action "actions/checkout@v4"`. But the same typo under `actions/checkout@v7` was **not** reported: its version 1.7.12 doesn't know the parameters of that version yet. For these recent actions, we checked each parameter by hand, in their `action.yml` file.
+
+And we replayed the `tests` job on a fresh copy of the project, with a fresh PostgreSQL and Redis and the same variables: `npm ci`, `npm run build`, the migrations (`Migration CreerTables… has been executed successfully`), then `npm test` and `npm run test:e2e`, all green, and finally `docker build`. The `image` job, for its part, was not run for this course: it only runs on GitHub, with your account (that is exercise 10.14).
+
+## The principle of a deployment
+
+What remains is to run the image somewhere. There are dozens of ways; the simplest to understand reuses everything you have done: **a server** (a machine rented from a hosting provider, running Linux) with Docker installed, and a Compose file.
+
+On the server, we build nothing: we **download** the image published by the CI. The production file differs from the one in section c in four ways:
+
+```yaml title="compose.prod.yaml (excerpt)" {3,6,8,9}
+services:
+  migrations:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    # … command, environment and depends_on as in section c
+  api:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    ports:
+      - "127.0.0.1:3000:3000"
+    stop_grace_period: 30s
+    # … environment, depends_on, healthcheck and restart as in section c
+  db:
+    # … as in section c, but without "ports"; same for redis
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+```
+
+- `image` instead of `build`: the image comes from the registry.
+- The database and Redis **no longer have `ports`**: only the other containers on the private network can reach them. Nothing on the Internet can try a password on your database.
+- `127.0.0.1:3000:3000` publishes the API **only on the server itself**, not on the Internet. In front of it, a **reverse proxy** (Caddy or Nginx, for example) receives the HTTPS connections, handles the certificate, and forwards the requests to `127.0.0.1:3000`.
+- `stop_grace_period: 30s` (section d).
+
+And the update, for each new image, comes down to two commands, run on the server, next to the production `.env`:
+
+```bash
+docker compose -f compose.prod.yaml pull
+docker compose -f compose.prod.yaml up -d
+```
+
+`pull` downloads the new image; `up -d` recreates the containers whose image has changed. We observed the order: Compose first stops the old API (its `SIGTERM` lets it finish its requests, section d), runs the migrations with the new image, then starts the new API. Polling `/sante` every 100 ms during the update, the API did not respond for 1.6 seconds. Removing this gap takes several instances and a proxy that switches from one to the other: that is the subject of part 12. If the image is private on GHCR, the server must first log in with `docker login ghcr.io`.
+
+What we verified, and what we didn't: we ran this `compose.prod.yaml` on a development machine, with an image built locally and named like the registry's. The migrations, the healthchecks, the API on `127.0.0.1:3000`, the database with no published port and the update through `up -d` all work. Even `docker compose ps` needs the variables: without the file, it stops on the same `required variable DB_USER is missing a value`. The `pull` from GHCR and a real server with its reverse proxy were not tested here.
+
+### Behind a proxy: the client's address
+
+Part 7 announced it: behind a reverse proxy, the API sees **the proxy's address**, the same for every client. The throttler then counts everyone together: five bad logins from anyone block login for **all** the players. The proxy adds the real client's address in the `X-Forwarded-For` header; you still have to tell Express to believe it:
+
+```ts title="src/configurer-app.ts" {2}
+export function configurerApp(app: INestApplication) {
+	app.getHttpAdapter().getInstance().set('trust proxy', 1);
+	app.use(helmet());
+	// … the rest, as in part 9
+}
+```
+
+`app.getHttpAdapter().getInstance()` gives you the Express application under NestJS, and `'trust proxy', 1` tells it to trust **one** intermediary: the client's address is the one that proxy wrote. The test:
+
+```ts title="test/proxy.e2e-spec.ts"
+const connexion = (ip: string) =>
+	http().post('/api/auth/connexion').set('X-Forwarded-For', ip).send({ pseudo: 'personne', motDePasse: 'mauvais-mdp' });
+
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	// … creating the application, as usual
+});
+
+beforeEach(async () => {
+	await app.get<Redis>(REDIS).flushdb();
+});
+
+it('compte chaque client à part, d\'après X-Forwarded-For', async () => {
+	for (let i = 0; i < 5; i++) await connexion('203.0.113.1').expect(401);
+	await connexion('203.0.113.1').expect(429);
+	await connexion('203.0.113.2').expect(401);
+});
+```
+
+Without the `trust proxy` line, the last call gets `429`: `expected 401 "Unauthorized", got 429 "Too Many Requests"`. All the clients share one counter.
+
+The flip side is important: `X-Forwarded-For` is a header, and **anyone** can write it. If the API were reachable without going through the proxy, an attacker would change address on every attempt by changing the header, exactly like this test does, and would never be limited. So `trust proxy` only goes with an API that **only** the proxy can reach: that is the role of the `127.0.0.1:3000:3000` above.
+
+<Exercices partie={10} de={13} a={15}>
+
+<Exercice numero="10.13" titre="Your marketplace's CI">
+Since exercise 10.8, your marketplace requires Redis: the `.github/workflows/ci.yml` workflow in your exercises repository will fail. Add a `redis` service (with its healthcheck) and `REDIS_HOST: localhost` to the `exercices` job, then, before `npm test`, a `npm run build` step and a step that runs the migrations on the empty database. Switch the actions to `v7` (`actions/checkout`, `actions/setup-node`) and check the file with actionlint. Push, and check in the **Actions** tab that the job passes and that the Node.js 20 warning is gone. Finally, add a mistake on purpose to a migration (a table name that doesn't exist): which step fails, with what message?
+</Exercice>
+
+<Exercice numero="10.14" titre="Publishing the image">
+Add the `image` job to your workflow, with `needs` on the tests job and an `if` condition that only lets it run for a push to `main` (`github.event_name` and `github.ref`). After a push to `main`, find the package in the **Packages** tab of your GitHub profile, with two tags: `latest` and `sha-` followed by seven characters, which must match your latest commit (`git rev-parse --short HEAD`). Download the image to your machine with `docker pull ghcr.io/<your-account>/<your-repo>:latest` (preceded by `docker login ghcr.io` if the package is private), and check that `docker run --rm <image> id` prints `uid=1000(node)`. Open a pull request: the `image` job must not run.
+</Exercice>
+
+<Exercice numero="10.15" titre="A deployment rehearsal">
+Add `production.env` to your `.gitignore` (it will contain secrets, and neither `.env*` nor the current file covers it). Write `compose.prod.yaml` for your marketplace: the image from exercise 10.14, no `ports` for the database or for Redis, the API on `127.0.0.1:3000`, `stop_grace_period: 30s`. Run it with a file of production-specific values (`docker compose -f compose.prod.yaml --env-file production.env pull`, then `up -d`): `curl http://127.0.0.1:3000/sante/pret` must answer `200`, and `docker compose -f compose.prod.yaml ps` must show no published port for `db` and `redis`. Add `trust proxy` to `configurerApp` and `test/proxy.e2e-spec.ts`: five failed logins from `203.0.113.1`, a sixth refused with `429`, and one failed login from `203.0.113.2` that gets `401`. Check that this last test fails without `trust proxy`.
+</Exercice>
+
+</Exercices>

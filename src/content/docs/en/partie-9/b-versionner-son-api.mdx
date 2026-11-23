@@ -1,0 +1,136 @@
+---
+title: "b · Versioning your API"
+description: "Changing a response without breaking existing clients: versions in the URL, old version announced as deprecated."
+projet: loup-garou
+duree: 45
+prerequis: Section a (documentation); part 6 (end-to-end tests).
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Your API has clients: a front end, maybe a mobile app, maybe another service. The day you change what a route returns, they can all break at the same time. The next section is going to do exactly that: `GET /api/villages` currently returns an **array** of villages, and a paginated list has to return an **object** (the villages, plus information about the page). A client that does `villages.map(...)` would crash.
+
+## What breaks, what doesn't
+
+| Change | Breaks an existing client? |
+|---|---|
+| Adding a field to a response | No (a client ignores what it doesn't know) |
+| Adding a route | No |
+| Adding an **optional** parameter | No |
+| Removing or renaming a field | **Yes** |
+| Changing the type of a field (`number` → `string`) | **Yes** |
+| Wrapping an array in an object | **Yes** |
+| Adding a **required** parameter | **Yes** |
+
+As long as you have only made changes from the first half of the table, you don't need versions. For the others, you publish a **new version** next to the old one, give clients time to migrate, then remove the old one.
+
+## Three ways to indicate the version
+
+NestJS offers three: in the **URL** (`/v2/api/villages`), in a **header** (`X-API-Version: 2`), or in the **media type** (`Accept: application/json;v=2`). We go with the URL: it is visible everywhere (logs, browser, documentation) and a link contains it entirely. The other two have pitfalls that we measured, further down.
+
+A sensible starting point: current clients call `/api/villages`, **without** a version. They shouldn't have to change anything. So we enable versioning with `VERSION_NEUTRAL` as the default version:
+
+```ts title="src/configurer-app.ts" {7}
+import { VersioningType, VERSION_NEUTRAL } from '@nestjs/common';
+
+export function configurerApp(app: INestApplication) {
+	app.use(helmet());
+	app.enableCors({ origin: ['http://localhost:5173'] });
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+	app.enableVersioning({ type: VersioningType.URI, defaultVersion: VERSION_NEUTRAL });
+}
+```
+
+A route without `@Version` is "neutral": it answers on its original URL, exactly as before. If you had put `defaultVersion: '1'` instead, the same route would have moved to `/v1/api/villages` and `/api/villages` would have answered `404`: all your existing clients would have broken on deployment day.
+
+## One route, two versions
+
+```ts title="src/villages/villages.controller.ts" {4,5,10}
+@Get()
+@ApiOperation({ summary: 'Liste tous les villages (ancienne version, sans pagination)', deprecated: true })
+@ApiOkResponse({ type: [VillageReponseDto] })
+@Header('Deprecation', 'true')
+@Header('Sunset', 'Wed, 31 Dec 2031 23:59:59 GMT')
+listerV1() {
+	return this.service.toutes();
+}
+
+@Version('2')
+@Get()
+@ApiOperation({ summary: 'Liste les villages' })
+lister() {
+	return this.service.toutes(); // the next section evolves it
+}
+```
+
+- The first method has no `@Version`: it's the old one, at the usual address `/api/villages`.
+- Lines 4 and 5: two headers warn the clients. `Deprecation: true` says "this route is deprecated"; `Sunset` (RFC 8594 standard) gives the date after which it may disappear. These are the only warnings a client program can read on its own: your communication (an email, release notes) only warns humans.
+- `deprecated: true` makes the route struck through in Swagger UI and adds it to the OpenAPI file.
+- Line 10: the new version. `@Version('2')` puts it under **`/v2/api/villages`**. The `v2` comes **before** `api/`, because this course wrote `api/` in the controller path: the URL is `version + controller path`.
+
+The Swagger document contains both paths, `/api/villages` (struck through) and `/v2/api/villages`.
+
+### Routes that don't change
+
+One pitfall remains. The detail of a village (`GET /api/villages/:id`) is neutral too, and a neutral route does **not** answer under a version: `/v2/api/villages/3` would give `404`. A client moving to v2 would then have to mix URLs with and without `/v2`. We say explicitly that the route lives in both worlds:
+
+```ts title="src/villages/villages.controller.ts" {1}
+@Version([VERSION_NEUTRAL, '2'])
+@Get(':id')
+trouver(@Param('id', ParseIntPipe) id: number) {
+	return this.service.trouver(id);
+}
+```
+
+It then answers on `/api/villages/3` and on `/v2/api/villages/3`. On the other hand, `/v1/api/villages/3` stays a `404`: version 1 never had a prefix, and doesn't get one.
+
+## Testing both versions
+
+```ts title="test/villages.e2e-spec.ts"
+it('v1 (sans version) renvoie un tableau et annonce sa fin de vie', async () => {
+	const r = await http().get('/api/villages').set('Authorization', entete).expect(200);
+	expect(Array.isArray(r.body)).toBe(true);
+	expect(r.headers['deprecation']).toBe('true');
+	expect(r.headers['sunset']).toContain('2031');
+});
+
+it('v2 n\'annonce rien', async () => {
+	const r = await http().get('/v2/api/villages').set('Authorization', entete).expect(200);
+	expect(r.headers['deprecation']).toBeUndefined();
+});
+
+it('le détail répond sans version comme en v2, mais pas en v1 explicite', async () => {
+	await http().get('/api/villages/1').set('Authorization', entete).expect(200);
+	await http().get('/v2/api/villages/1').set('Authorization', entete).expect(200);
+	await http().get('/v1/api/villages/1').set('Authorization', entete).expect(404);
+});
+```
+
+## Why not the header?
+
+The same attempt with `VersioningType.HEADER` (the `X-API-Version` header) showed two surprises, in a small test project:
+
+- **Declaration order decides.** A neutral route matches **all** requested versions. If it is written before the `@Version('2')` route, a request with `X-API-Version: 2` still gets the response of the neutral route. With the URL, the two routes have different addresses and don't step on each other.
+- **`defaultVersion: '1'` is not enough.** A request without the header gets a `404`, when you would expect version 1.
+
+This is not a flaw of the header (many APIs use it), but it takes more vigilance and testing. For a first API, the URL is the most predictable.
+
+<Exercices partie={9} de={4} a={6}>
+
+<Exercice numero="9.4" titre="A v2 for the catalog">
+Enable URL versioning with `VERSION_NEUTRAL` on your marketplace. Keep `GET /api/produits` as it is (the version without a number) and add `GET /v2/api/produits`, which for now returns the same thing. Write the end-to-end tests: both URLs answer `200`, and `/v1/api/produits` answers `404`.
+</Exercice>
+
+<Exercice numero="9.5" titre="Announce the end of the old version">
+On the old route, add the `Deprecation` and `Sunset` headers (a fixed date in the future, for example December 31, 2031) and mark it `deprecated: true` in Swagger. Write two tests: v1 sends the headers, v2 sends none. Check in `/docs` that v1 is struck through and that both paths appear.
+</Exercice>
+
+<Exercice numero="9.6" titre="Unchanged routes">
+Check that `GET /api/produits/:id`, written in part 3 without a version, still answers. Check with a test that `/v2/api/produits/1` answers `404`, then fix it with `@Version([VERSION_NEUTRAL, '2'])` and show that both addresses now answer `200` and that `/v1/api/produits/1` stays a `404`. Note in a test comment why this last case is expected.
+</Exercice>
+
+</Exercices>

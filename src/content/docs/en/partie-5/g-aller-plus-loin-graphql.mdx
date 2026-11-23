@@ -1,0 +1,190 @@
+---
+title: "g · Going further: GraphQL"
+description: "Another way to expose your API: a single URL, and a client that chooses the fields."
+duree: 60
+prerequis: Section c (relationships). Bonus section, not required for the rest of the course.
+exercices: 3
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+With REST, each route returns a response of fixed shape: `GET /api/villages/1` always gives the same fields, whether the client needs them or not, and to get a village's participations you sometimes need a second request. **GraphQL** flips the logic: there is only **one URL**, and the client describes, in its query, **exactly the fields** it wants. This section adds a GraphQL API to the Werewolf game from section c, alongside the REST API.
+
+```bash
+npm install @nestjs/graphql @nestjs/apollo @apollo/server graphql @as-integrations/express5
+```
+
+`@as-integrations/express5` connects Apollo (the GraphQL server) to Express, which NestJS runs on. Without it, the server refuses to start and tells you the package is missing. You enable the module in `AppModule`, in **code-first** mode: you write classes, and NestJS **infers** the GraphQL schema from them.
+
+```ts title="src/app.module.ts" {1,2,7}
+import { GraphQLModule } from '@nestjs/graphql';
+import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
+
+@Module({
+	imports: [
+		// … ConfigModule, TypeOrmModule and your other modules
+		GraphQLModule.forRoot<ApolloDriverConfig>({ driver: ApolloDriver, autoSchemaFile: true }),
+	],
+})
+export class AppModule {}
+```
+
+## Describing what can be requested
+
+The schema's types are decorated classes, the same principle as in part 1. `@ObjectType` declares a type, `@Field` each of its fields:
+
+```ts title="src/graphql/village.type.ts"
+import { Field, ID, ObjectType } from '@nestjs/graphql';
+
+@ObjectType('Utilisateur')
+export class UtilisateurType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	pseudo: string;
+}
+
+@ObjectType('Participation')
+export class ParticipationType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	role: string;
+
+	@Field()
+	vivant: boolean;
+
+	@Field(() => UtilisateurType)
+	utilisateur: UtilisateurType;
+}
+
+@ObjectType('Village')
+export class VillageType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	nom: string;
+
+	@Field(() => [ParticipationType])
+	participations: ParticipationType[];
+}
+```
+
+These classes describe the **shape of the API**, not the tables: they are types separate from the TypeORM entities, even if they look like them. For what a client can **send**, you write an `@InputType`, and the `class-validator` decorators from part 4 work on it:
+
+```ts title="src/graphql/creer-village.input.ts"
+import { Field, InputType } from '@nestjs/graphql';
+import { IsNotEmpty, IsString } from 'class-validator';
+
+@InputType()
+export class CreerVillageInput {
+	@Field()
+	@IsString()
+	@IsNotEmpty()
+	nom: string;
+}
+```
+
+## The resolver
+
+A **resolver** is the GraphQL equivalent of a controller: its methods answer the client's questions. It receives its dependencies through the constructor, like any provider, and reuses the section c service as is: the business logic doesn't change.
+
+```ts title="src/graphql/villages.resolver.ts" {7,11,12,16,17}
+import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
+import { ParseIntPipe } from '@nestjs/common';
+import { VillagesService } from '../villages/villages.service.js';
+import { VillageType } from './village.type.js';
+import { CreerVillageInput } from './creer-village.input.js';
+
+@Resolver(() => VillageType)
+export class VillagesResolver {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Query(() => VillageType)
+	village(@Args('id', { type: () => ID }, ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Mutation(() => VillageType)
+	async creerVillage(@Args('entree') entree: CreerVillageInput) {
+		const village = await this.villagesService.creer(entree.nom);
+		return { ...village, participations: [] };
+	}
+}
+```
+
+A `@Query` **reads**, a `@Mutation` **modifies**: that's GraphQL's distinction between `GET` and `POST`/`PATCH`/`DELETE`. `@Args` replaces `@Param` and `@Body`, and accepts the same pipes: `ParseIntPipe` is back. The mutation's `participations: []` is there because `participations` is required in `VillageType`, while `creer` loads no relationship. (`creerVillage` means "create village", and `entree` is the input.)
+
+The resolver is declared in a module, like a provider. This module imports `VillagesModule`, which must therefore **export** `VillagesService`:
+
+```ts title="src/graphql/graphql-api.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [VillagesResolver],
+})
+export class GraphqlApiModule {}
+```
+
+## Querying the API
+
+Open `http://localhost:3000/graphql` in a browser: an exploration page (GraphiQL) lets you write and send queries. With `curl`, a query is a `POST` whose JSON body contains the `query` key:
+
+```bash
+curl localhost:3000/graphql -H 'Content-Type: application/json' \
+  -d '{"query":"{ village(id: 1) { nom participations { role utilisateur { pseudo } } } }"}'
+```
+
+```json
+{"data":{"village":{"nom":"Lune Rousse","participations":[{"role":"loup-garou","utilisateur":{"pseudo":"LouveGrise"}}, …]}}}
+```
+
+The client asked for the village's name, each participation's role and each player's username: it received **exactly** that, nothing more. With `{ village(id: 1) { nom } }`, it would have received only `{"data":{"village":{"nom":"Lune Rousse"}}}`. Same resolver, same database: only the query changes.
+
+A mutation is written with the `mutation` keyword, and its arguments in parentheses:
+
+```graphql
+mutation {
+  creerVillage(entree: { nom: "Bois-Dormant" }) { id nom }
+}
+```
+
+## Errors
+
+The schema is **typed**, and the server enforces it. Ask for a field that doesn't exist, and the response contains `Cannot query field "salaire" on type "Village".` (`salaire` means salary). Send an empty `nom`, and the `ValidationPipe` from part 4, the one you enabled globally, rejects the request: the error carries the code `BAD_REQUEST`. Errors have no HTTP status to read: they are listed in an `errors` array, in the response body.
+
+A trap: with `whitelist` and `forbidNonWhitelisted` enabled, **every field of an `@InputType` must carry at least one `class-validator` decorator**. A field that only has `@Field()` is treated as an extra field, and the whole request fails with a `Bad Request Exception`. For an optional field, `@IsOptional()` is enough.
+
+## REST or GraphQL?
+
+| | REST | GraphQL |
+|---|---|---|
+| Entry points | one URL per resource (`GET /api/villages/1`) | a single one (`/graphql`) |
+| The shape of the response | fixed by the server, for each route | chosen by the client, field by field |
+| Read or modify | the HTTP verb (`GET`, `POST`, `DELETE`…) | `query` or `mutation` |
+| Errors | the HTTP code (`404`, `409`…) | an `errors` array in the response |
+| Describing the API | to be documented (Swagger, part 9) | a typed schema, explorable in the browser |
+
+GraphQL shines when several clients (a website, a mobile app) don't need the same fields. REST is simpler to start with, and it's the one the rest of the course follows.
+
+<Exercices partie={5} de={22} a={24}>
+
+<Exercice numero="5.22" titre="A GraphQL API for the marketplace">
+Install the packages, enable `GraphQLModule` in code-first mode, and write the `Vendeur` and `Produit` types (`@ObjectType`). Add a resolver with a `vendeurs` query, which returns all the vendors, reusing your TypeORM service. Query it with `curl`, then open GraphiQL in the browser.
+</Exercice>
+
+<Exercice numero="5.23" titre="Choose your fields">
+Add a `vendeur(id)` query with `ParseIntPipe`, which returns a vendor and its products (relationship loaded by your service, section c). Compare the responses when you ask only for `nom`, then for `nom` and the products. Ask for a nonexistent field, and write down the error message.
+</Exercice>
+
+<Exercice numero="5.24" titre="A validated mutation">
+Add a `creerVendeur(entree)` mutation, with an `@InputType` whose `nom` is validated (`@IsString() @IsNotEmpty()`). Check that a valid name creates the vendor, and that an empty name is rejected with the code `BAD_REQUEST`. Add a second, optional field to the `@InputType`, without a `class-validator` decorator: observe the failure, then fix it with `@IsOptional()`.
+</Exercice>
+
+</Exercices>

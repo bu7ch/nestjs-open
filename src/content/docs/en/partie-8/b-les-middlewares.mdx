@@ -1,0 +1,148 @@
+---
+title: "b · Middlewares"
+description: "Identify and log every request, outside any business logic."
+projet: loup-garou
+duree: 50
+prerequis: Section a (the lifecycle), and part 2, section d (Express middlewares).
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+The **middleware** is the first layer in the list. You met it in part 2, with Express: a function that receives the request, the response and `next`, and decides whether to pass the request along or answer itself. NestJS takes exactly this idea, and adds dependency injection when you write it as a class.
+
+Its strength is that it is **general**: it runs before everything else, for all the routes you point it at. Its limit is the mirror image: it knows nothing about NestJS. It does not know which method of which controller will answer, which a guard knows very well. A middleware is therefore suited to **general HTTP concerns**; a rule that depends on what the route does (who is allowed, which game phase) belongs in a guard.
+
+## An ID for every request
+
+When a server receives hundreds of requests per second, its logs get mixed up: you can't tell which error line matches which call. The classic fix is a **request ID**, assigned on arrival, added to every log line and sent back to the client in the `X-Request-Id` header. When a player reports a problem, they give you this ID, and you find everything that happened.
+
+```ts title="src/commun/requete-id.middleware.ts" {7,15,16,17,20}
+import { randomUUID } from 'node:crypto';
+import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
+import type { NextFunction, Request, Response } from 'express';
+
+export type RequeteAvecId = Request & { requeteId?: string };
+
+const FORMAT_VALIDE = /^[\w-]{1,64}$/;
+
+@Injectable()
+export class RequeteIdMiddleware implements NestMiddleware {
+	private readonly logger = new Logger('HTTP');
+
+	use(requete: RequeteAvecId, reponse: Response, next: NextFunction) {
+		const recu = requete.headers['x-request-id'];
+		const id = typeof recu === 'string' && FORMAT_VALIDE.test(recu) ? recu : randomUUID();
+		requete.requeteId = id;
+		reponse.setHeader('X-Request-Id', id);
+
+		const debut = performance.now();
+		reponse.on('finish', () => {
+			const duree = Math.round(performance.now() - debut);
+			this.logger.log(`${requete.method} ${requete.originalUrl} ${reponse.statusCode} ${duree} ms [${id}]`);
+		});
+		next();
+	}
+}
+```
+
+- Lines 7 and 15: if the client (a front end, a proxy) already provides an ID, we reuse it, which lets you follow an action across several services. But **never without checking it**: a value from outside, written as is into your logs, can inject anything into them (line breaks to forge fake lines, for example). We only accept letters, digits, hyphens and underscores, 64 characters at most; otherwise we generate a new one.
+- Lines 16 and 17: the ID is stored on the request (`requete.requeteId`, "request ID"), so the following layers can use it, like the filter in section e, and sent back to the client in a header.
+- Line 20: the response does not exist yet when the middleware runs. So we ask to be notified at the end (`'finish'`), to log the real status and duration.
+
+## Registering it
+
+A middleware is not declared in `providers`: the module that uses it implements `NestModule` and plugs it in in `configure`.
+
+```ts title="src/app.module.ts"
+export class AppModule implements NestModule {
+	configure(consumer: MiddlewareConsumer) {
+		consumer.apply(RequeteIdMiddleware).exclude({ path: 'sante', method: RequestMethod.GET }).forRoutes('*');
+	}
+}
+```
+
+`forRoutes` designates the routes concerned and `exclude` removes some. We tried the main forms with an `api/villages` controller, a `sante` controller (the health check) and the root `/`:
+
+| Form | Root `/` | `/api/villages` | `/api/villages/3` | `/sante` |
+|---|---|---|---|---|
+| `forRoutes('*')` | yes | yes | yes | yes |
+| `forRoutes('{*splat}')` | yes | yes | yes | yes |
+| `forRoutes(VillagesController)` | no | yes | yes | no |
+| `forRoutes('api/villages')` | no | yes | yes | no |
+| `forRoutes({ path: 'api/villages', method: RequestMethod.POST })` | no | no (`GET`) | no (`GET`) | no |
+| `forRoutes('*')` + `exclude('sante')` | yes | yes | yes | no |
+
+Three takeaways. `'*'` works with the Express 5 of NestJS 12, without a warning, even though its path syntax has changed (the newer `'{*splat}'` form gives the same result). A path or a controller also covers everything that starts with it, sub-routes included. And you can restrict to one HTTP method.
+
+A middleware can also be written as a plain function `(requete, reponse, suivant) => { … }`, which you pass to `apply`: it is useful for a few lines of processing, with no need for injection.
+
+## Testing
+
+You test a middleware with real requests: it is its HTTP effect you check (the header, the log). To capture what it logs, you plug a fake logger into the application, with `app.useLogger`.
+
+```ts title="test/requete-id.e2e-spec.ts"
+beforeAll(async () => {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	app.useLogger({ log: journal, warn: vi.fn(), error: vi.fn() });
+	configurerApp(app);
+	await app.init();
+});
+
+it('génère un identifiant quand le client n\'en fournit pas', async () => {
+	const reponse = await http().get('/inconnue');
+	expect(reponse.headers['x-request-id']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+});
+
+it('reprend l\'identifiant fourni par le client s\'il est valide', async () => {
+	const reponse = await http().get('/inconnue').set('X-Request-Id', 'front-42');
+	expect(reponse.headers['x-request-id']).toBe('front-42');
+});
+
+it('remplace un identifiant douteux par un nouveau', async () => {
+	const reponse = await http().get('/inconnue').set('X-Request-Id', '../../etc/passwd');
+	expect(reponse.headers['x-request-id']).not.toBe('../../etc/passwd');
+	expect(reponse.headers['x-request-id']).toHaveLength(36);
+});
+
+it('journalise méthode, URL, statut, durée et identifiant', async () => {
+	await http().get('/inconnue').set('X-Request-Id', 'abc-123');
+	await vi.waitFor(() => {
+		expect(journal).toHaveBeenCalledWith(expect.stringMatching(/^GET \/inconnue 404 \d+ ms \[abc-123\]$/), 'HTTP');
+	});
+});
+
+it('ne s\'applique pas à la route exclue /sante', async () => {
+	const reponse = await http().get('/sante').expect(200);
+	expect(reponse.headers['x-request-id']).toBeUndefined();
+	expect(journal).not.toHaveBeenCalledWith(expect.stringContaining('/sante'), 'HTTP');
+});
+```
+
+These tests use a route that does not exist (`/inconnue`, "unknown"): the middleware runs before NestJS looks for the route, so even a `404` has its ID. Three pitfalls await whoever writes them:
+
+**Spying on the `Logger` directly.** `vi.spyOn(Logger.prototype, 'log')` seems natural, but it breaks NestJS itself, which uses the `Logger` internally from startup: every test fails with `TypeError: Cannot read properties of undefined (reading 'context')`. `app.useLogger(...)` is the method meant for this.
+
+**The log's second argument.** NestJS's logger receives the message **and** the context (`'HTTP'`, the name given to `new Logger('HTTP')`), as two arguments: hence the `'HTTP'` in `toHaveBeenCalledWith`.
+
+**The log arrives after the response.** The `'finish'` event can fire a moment **after** the client has received the response. A test that checks the log right away can therefore fail one time in ten, or, worse, receive the line from a previous request. In our trials, a "no log call" test failed 1 time in 10 for this reason. Two remedies: wait for the expected line with `vi.waitFor` (it is retried until it passes), and look for the absence of one **specific** line rather than the absence of any call. With these two fixes, 25 runs out of 25 passed.
+
+<Exercices partie={8} de={4} a={6}>
+
+<Exercice numero="8.4" titre="A request ID">
+Write `RequeteIdMiddleware` in your marketplace: it generates an ID, accepts the client's if it is valid, adds it to `X-Request-Id`, and stores it on the request. Plug it into all routes. Write the first three tests of the section (generated, reused, dubious one replaced).
+</Exercice>
+
+<Exercice numero="8.5" titre="Logging, without polluting the tests">
+In the middleware, log `GET /api/produits 200 12 ms [id]` (method, URL, status, duration, ID) with `Logger`. Test it with `app.useLogger`, without spying on the `Logger`. First write the assertion **without** `vi.waitFor` and rerun the file about twenty times: what happens? Add `vi.waitFor` and try again.
+</Exercice>
+
+<Exercice numero="8.6" titre="Excluding, and writing a function">
+Add a public route `GET /sante` that answers `{ "statut": "ok" }`, and exclude it from the middleware with `exclude`. Check that it has no `X-Request-Id` header while the other routes do. Finally, add a second middleware, a **functional** one this time, that sets the header `X-Serveur: marketplace` on every response, and check it with a test.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,173 @@
+---
+title: "c · End-to-end tests"
+description: "Sending real HTTP requests to the application inside a test, with Supertest."
+projet: loup-garou
+duree: 50
+prerequis: Section b (the test module and test doubles).
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Unit tests check each piece in isolation. But an API is also **routing**, **validation pipes**, **status codes** and JSON serialization, and none of that is tested until an HTTP request has gone through the application. An **end-to-end** test (*e2e*) really starts the application, with its real modules, and sends it requests: from request to response, with no test doubles.
+
+**Supertest** is made for this: it sends a request to your application and hands you the response, without needing to start it on a port. It is already installed in a generated project.
+
+To try it out, the Werewolf engine gets a route that distributes the roles:
+
+```ts title="src/moteur/distribuer-roles.dto.ts"
+import { ArrayMinSize, IsArray, IsString } from 'class-validator';
+
+export class DistribuerRolesDto {
+	@IsArray()
+	@ArrayMinSize(4)
+	@IsString({ each: true })
+	pseudos: string[];
+}
+```
+
+```ts title="src/moteur/moteur.controller.ts"
+import { Body, Controller, Post } from '@nestjs/common';
+import { DistribuerRolesDto } from './distribuer-roles.dto.js';
+import { MoteurService } from './moteur.service.js';
+
+@Controller('api/moteur')
+export class MoteurController {
+	constructor(private readonly moteur: MoteurService) {}
+
+	@Post('distribution')
+	distribuer(@Body() dto: DistribuerRolesDto) {
+		return this.moteur.distribuerRoles(dto.pseudos);
+	}
+}
+```
+
+`@ArrayMinSize(4)` is a `class-validator` decorator you haven't come across yet: it requires at least four elements in the array, like the engine's rule. The module (`MoteurModule`) declares the controller and the service, as usual.
+
+## The first end-to-end test
+
+E2E tests live in the `test/` folder, with the `.e2e-spec.ts` suffix, and run with their own command:
+
+```bash
+npm run test:e2e
+```
+
+The generated project indeed contains **two** Vitest configurations: one for `*.spec.ts` (`npm test`), the other for `*.e2e-spec.ts` (`npm run test:e2e`). End-to-end tests are slower, so you run them separately.
+
+```ts title="test/moteur.e2e-spec.ts" {11,12,13,14,22,23,24,25}
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { configurerApp } from '../src/configurer-app.js';
+import { MoteurModule } from '../src/moteur/moteur.module.js';
+
+describe('Moteur (e2e)', () => {
+	let app: INestApplication;
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [MoteurModule] }).compile();
+		app = module.createNestApplication();
+		configurerApp(app);
+		await app.init();
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('POST /api/moteur/distribution distribue les rôles', async () => {
+		const reponse = await request(app.getHttpServer())
+			.post('/api/moteur/distribution')
+			.send({ pseudos: ['a', 'b', 'c', 'd'] })
+			.expect(201);
+
+		expect(reponse.body).toHaveLength(4);
+		expect(reponse.body.filter((j: { role: string }) => j.role === 'loup-garou')).toHaveLength(1);
+	});
+});
+```
+
+- Lines 11 to 14 build a **real** NestJS application, with `MoteurModule` (no test doubles, this time). You would import `AppModule` to test the whole application; here a single module is enough, and the test starts faster. `afterAll` closes the application, so that the test ends cleanly.
+- We create the application once for the file (`beforeAll`), whereas the generated project recreates it for every test (`beforeEach`). It's faster, and safe as long as the tests don't modify the application's state.
+- Lines 22 to 25 are a Supertest request: `.post(url)`, `.send(body)`, then `.expect(201)`, which checks the **status code** (a `POST` answers `201` by default with NestJS). The response arrives in `reponse.body` (the response body), already decoded from JSON.
+
+## Errors get tested too
+
+An API is judged as much by its refusals as by its answers. Add two:
+
+```ts
+it('refuse moins de 4 joueurs avec un 400', async () => {
+	const reponse = await request(app.getHttpServer())
+		.post('/api/moteur/distribution')
+		.send({ pseudos: ['a', 'b'] })
+		.expect(400);
+
+	expect(reponse.body.message).toContain('pseudos must contain at least 4 elements');
+});
+
+it('refuse un champ en trop', async () => {
+	const reponse = await request(app.getHttpServer())
+		.post('/api/moteur/distribution')
+		.send({ pseudos: ['a', 'b', 'c', 'd'], triche: true })
+		.expect(400);
+
+	expect(reponse.body.message).toContain('property triche should not exist');
+});
+```
+
+## The trap: `main.ts` doesn't run
+
+The test calls `configurerApp(app)` (configure the app), a function we write just below, and which exists because of a trap. In `main.ts`, you added `app.useGlobalPipes(new ValidationPipe(...))` (part 4). But a test creates **its own application**, never going through `main.ts`: the `ValidationPipe` doesn't exist there. Remove the `configurerApp(app)` call from the test, and the last two tests fail:
+
+```text
+Error: expected 400 "Bad Request", got 500 "Internal Server Error"
+Error: expected 400 "Bad Request", got 201 "Created"
+```
+
+Without validation, the too-short body reaches the engine, which throws its own error (a `500`), and the extra field goes through without a word. The test no longer tests your application as it runs in production, and it lies to you.
+
+The remedy: gather the whole application configuration in **one function**, called by `main.ts` as well as by the tests.
+
+```ts title="src/configurer-app.ts"
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+
+export function configurerApp(app: INestApplication) {
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+}
+```
+
+```ts title="src/main.ts" {4,8}
+import { NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
+import { AppModule } from './app.module.js';
+import { configurerApp } from './configurer-app.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	configurerApp(app);
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+From now on, everything you add to the application (an exception filter, a global prefix…) goes into `configurerApp`, and the tests see it automatically.
+
+<Exercices partie={6} de={9} a={11}>
+
+<Exercice numero="6.9" titre="A route for prices">
+Add `POST /api/prix/total`, which receives `{ "prixUnitaire": 100, "quantite": 10 }` and returns `{ "total": 900 }`, relying on `PrixService` (section a). The DTO validates `prixUnitaire` (a number, at least 0) and `quantite` (an integer, at least 1). Write the e2e test with Supertest: the normal case, a quantity of 0 refused with a `400`, an extra field refused.
+</Exercice>
+
+<Exercice numero="6.10" titre="Testing without the pipes, on purpose">
+Remove `configurerApp(app)` from your test (or, if you haven't extracted the function yet, don't enable the `ValidationPipe` in the test). Note the status codes you get instead of the expected `400`s, and explain in one sentence why. Put the configuration back.
+</Exercice>
+
+<Exercice numero="6.11" titre="One configuration for the app and the tests">
+Extract `configurerApp` into `src/configurer-app.ts`, and call it from `main.ts` **and** from your test. Check with `curl` that the running server still refuses a quantity of 0, then that `npm run test:e2e` passes. Finally, add a global prefix `app.setGlobalPrefix('v1')` in `configurerApp`: the tests fail with `404`s. What must your test's URLs become, and why do you have nothing to change in `main.ts`? If you keep this prefix, the tests in the following parts will have to include it too: you can remove it once the exercise is done.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,125 @@
+---
+title: "d · Dependency injection"
+description: "Moving logic out of the controller with a service, and injecting it through the constructor."
+projet: loup-garou
+duree: 45
+prerequis: Section c (modules).
+exercices: 4
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+So far, `VillagesController` does everything: it holds the data *and* answers requests. A **service** separates the two: the logic (and the data) live in an `@Injectable()` class, which the controller receives ready-made through its constructor.
+
+```ts title="src/villages/villages.service.ts"
+import { Injectable, NotFoundException } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Injectable()
+export class VillagesService {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+
+	trouverUn(id: string): Village {
+		const village = this.villages.find((v) => v.id === id);
+		if (!village) throw new NotFoundException('Village introuvable');
+		return village;
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {4,5}
+import { Controller, Get, Param } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Get()
+	trouverTous() {
+		return this.villagesService.trouverTous();
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id') id: string) {
+		return this.villagesService.trouverUn(id);
+	}
+}
+```
+
+It's the same constructor shorthand as in part 1: `private readonly villagesService: VillagesService` declares the property *and* assigns it. But who calls `new VillagesController(new VillagesService())`? Nobody — NestJS does. That's **dependency injection**: you declare what your class needs, in its constructor, and the framework builds it and provides it. Register the service in the `providers` of `VillagesModule`:
+
+```ts title="src/villages/villages.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+By default, NestJS creates **only one instance** of a service for the whole application (we say it is a *singleton*): its state survives from one request to the next. A `push` into `this.villages` during one request will therefore be visible in the next request.
+
+## A service can inject another
+
+A service is injected exactly as in a controller — through the constructor. But if it lives in *another* module, that module must **export** it, and yours must **import** it:
+
+```ts title="src/categories/categories.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from '../villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule], // to access a provider exported by VillagesModule
+	controllers: [/* … */],
+	providers: [/* … */],
+})
+export class CategoriesModule {}
+```
+
+```ts title="src/villages/villages.module.ts" {7}
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+	exports: [VillagesService], // otherwise, invisible outside this module
+})
+export class VillagesModule {}
+```
+
+Forget either one, and NestJS refuses to start: it will tell you precisely which provider it can't find, and in which module it was looking for it.
+
+<Exercices partie={3} de={9} a={12}>
+
+<Exercice numero="3.9" titre="A service for products">
+Generate `ProduitsService` (`npx nest g service produits`). Move the array and the logic of `ProduitsController` (section b) into it, then inject the service into the controller so that it uses it. `GET /api/produits` and `GET /api/produits/:id` must keep working exactly as before.
+</Exercice>
+
+<Exercice numero="3.10" titre="Create a product, and check persistence">
+Add a `creer` method (the "create" method) to the service, and a `POST /api/produits` route on the controller that calls it, with a `201` status. Create a product, then check with `GET /api/produits` that it does show up — proof that the service stayed the same between the two requests.
+</Exercice>
+
+<Exercice numero="3.11" titre="A service that uses another one">
+In `ProduitsService`, add a `categories()` method that returns the list of categories present in the products, without duplicates (hint: `[...new Set(...)]`). Export `ProduitsService` from `ProduitsModule`. Make `CategoriesService` (exercise 3.8) inject it and use it so that `GET /api/categories` now returns this computed list, instead of the initial fixed array.
+</Exercice>
+
+<Exercice numero="3.12" titre="Break the injection, on purpose">
+Temporarily remove `ProduitsService` from the `exports` of `ProduitsModule` (leave everything else unchanged), and restart the server. Note the exact error message NestJS displays at startup — it names the missing service and the module that was looking for it. Put the export back so that the application restarts normally.
+</Exercice>
+
+</Exercices>

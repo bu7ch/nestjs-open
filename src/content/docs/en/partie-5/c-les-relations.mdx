@@ -1,0 +1,190 @@
+---
+title: "c · Relationships"
+description: "Link tables together, load the related data, and understand what the database refuses."
+projet: loup-garou
+duree: 65
+prerequis: Section b (the repository).
+exercices: 5
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+A village has players, each with a role. Rather than putting everything in a single table, we create one for **villages**, one for **users** (`utilisateurs`), and a third, `participations`, that says "this user plays in this village, with this role, and is alive or dead". Each row of `participations` contains two **foreign keys**: the number of a village, and the number of a user.
+
+A foreign key is a column whose value must match the `id` of a row in another table. TypeORM creates it for you, from two decorators that answer each other:
+
+- `@ManyToOne`: the "many" side. **It carries the column**: many participations for one village.
+- `@OneToMany`: the "one" side, the inverse. It creates no column; it only lets you read the participations from a village.
+
+```ts title="src/villages/village.entity.ts" {2,12,13}
+import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';
+import type { Participation } from './participation.entity.js';
+
+@Entity('villages')
+export class Village {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	nom: string;
+
+	@OneToMany('Participation', 'village')
+	participations: Participation[];
+}
+```
+
+```ts title="src/villages/participation.entity.ts" {2,16,17,19,20}
+import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
+import type { Village } from './village.entity.js';
+import { Utilisateur } from '../utilisateurs/utilisateur.entity.js';
+
+@Entity('participations')
+export class Participation {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	role: string;
+
+	@Column({ default: true })
+	vivant: boolean;
+
+	@ManyToOne('Village', 'participations', { onDelete: 'CASCADE' })
+	village: Village;
+
+	@ManyToOne(() => Utilisateur)
+	utilisateur: Utilisateur;
+}
+```
+
+Two details need an explanation.
+
+**The quoted name, and `import type`.** `Village` knows `Participation`, and `Participation` knows `Village`: two files that import each other. Written with ordinary imports and `() => Village`, the server crashes at startup with `ReferenceError: Cannot access 'Village' before initialization`, because each file waits for the other to be loaded. The workaround: refer to the other entity by its **name** (`'Village'`), and import it with `import type`, which only exists at compile time and disappears from the generated JavaScript. There is then no real import left, so no cycle. `Utilisateur`, for its part, doesn't know `Participation`: the relationship is only declared on one side, so an ordinary import is enough.
+
+**`onDelete: 'CASCADE'`.** We come back to it below.
+
+## Loading the related data
+
+By default, TypeORM only loads the columns of the requested table. To also get the related data, you have to ask for it, with the `relations` option:
+
+```ts title="src/villages/villages.service.ts" {13,24,33,34}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Village } from './village.entity.js';
+import { Participation } from './participation.entity.js';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(
+		@InjectRepository(Village) private readonly villages: Repository<Village>,
+		@InjectRepository(Participation) private readonly participations: Repository<Participation>,
+		private readonly utilisateursService: UtilisateursService,
+	) {}
+
+	creer(nom: string) {
+		const village = this.villages.create({ nom });
+		return this.villages.save(village);
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.villages.findOne({
+			where: { id },
+			relations: { participations: { utilisateur: true } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+
+	async rejoindre(villageId: number, utilisateurId: number, role: string) {
+		const village = await this.villages.findOneBy({ id: villageId });
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		const utilisateur = await this.utilisateursService.trouverUn(utilisateurId);
+		const participation = this.participations.create({ village, utilisateur, role });
+		return this.participations.save(participation);
+	}
+}
+```
+
+The service uses `UtilisateursService`: it lives in another module, so `UtilisateursModule` must **export** it and `VillagesModule` must **import** it, exactly as in part 3, section d. `VillagesModule` also declares its two entities:
+
+```ts title="src/villages/villages.module.ts"
+@Module({
+	imports: [TypeOrmModule.forFeature([Village, Participation]), UtilisateursModule],
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+The controller exposes `POST /api/villages`, `GET /api/villages/:id` and `POST /api/villages/:id/rejoindre` (join; body: `utilisateurId` and `role`), with validated DTOs as in part 4. With one village and two players, `GET /api/villages/1` returns:
+
+```json
+{
+	"id": 1,
+	"nom": "Lune Rousse",
+	"participations": [
+		{ "id": 1, "role": "loup-garou", "vivant": true, "utilisateur": { "id": 2, "pseudo": "LouveGrise" } },
+		{ "id": 2, "role": "voyante", "vivant": true, "utilisateur": { "id": 3, "pseudo": "Chasseur42" } }
+	]
+}
+```
+
+Without the `relations` option, the `participations` key would simply be missing: `rejoindre`, which reads the village with `findOneBy`, returns none.
+
+## What the database refuses
+
+Try to delete a user who plays in a village. The response is a `500` error, and the server prints:
+
+```text
+update or delete on table "utilisateurs" violates foreign key constraint "FK_…" on table "participations"
+```
+
+This is not a bug in your code: it's PostgreSQL **protecting the integrity** of your data. Deleting the user would leave participations pointing to a row that no longer exists, and the database refuses to let you do it. The opposite is true too: creating a participation for a user who doesn't exist fails (`insert or update on table … violates foreign key constraint`).
+
+This refusal is the default behavior. When it makes no sense, you choose something else: that's the job of `onDelete: 'CASCADE'` on `Participation.village`. Delete a village, and all its participations disappear with it. That's normal, since a participation makes no sense without its village. It's not a reflex to apply everywhere: automatically deleting the history of a player who leaves the game would be a decision to weigh.
+
+For a refusal, though, a `500` is the wrong response: the client broke nothing, it asks for something the data forbids. The SQL code `23503` designates this violation, which you can catch to respond with `409 Conflict`:
+
+```ts {1,6-7}
+import { QueryFailedError } from 'typeorm';
+
+try {
+	await this.utilisateurs.delete(id);
+} catch (erreur) {
+	if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23503') {
+		throw new ConflictException('Cet utilisateur participe à un village : suppression impossible');
+	}
+	throw erreur;
+}
+```
+
+The final `throw erreur` is important: any other error must keep bubbling up as is.
+
+<Exercices partie={5} de={9} a={13}>
+
+<Exercice numero="5.9" titre="A vendor's products">
+Link `Produit` to `Vendeur`: `@ManyToOne` on the product side (with `onDelete: 'CASCADE'`), `@OneToMany` on the vendor side. Add `POST /api/vendeurs/:id/produits`, which creates a product attached to that vendor (a `404` if the vendor doesn't exist), with the DTO from part 4. The products already in the database have no vendor: that's expected. Look with `\d produits` at the `vendeurId` column that TypeORM added.
+</Exercice>
+
+<Exercice numero="5.10" titre="A vendor with its products">
+Make `GET /api/vendeurs/:id` also return the vendor's products, with the `relations` option. Compare with the response without it: the `produits` key disappears.
+</Exercice>
+
+<Exercice numero="5.11" titre="The variants">
+Variants become a table: create the `Variante` entity (`id`, `nom`, `stock` with `default: 0`), linked to `Produit` (`@ManyToOne` with `onDelete: 'CASCADE'`). Add `POST /api/produits/:id/variantes` (a `404` if the product doesn't exist), and make `GET /api/produits/:id` return the product's variants. Remember the startup error if the two entities import each other.
+</Exercice>
+
+<Exercice numero="5.12" titre="An order and its lines">
+Create `Commande` (`id`, `dateCommande` with `@CreateDateColumn()`) and `LigneCommande` (`id`, `quantite`), linked to its order (`onDelete: 'CASCADE'`) and to a `Variante`. On `Commande`, declare `lignes` with `{ cascade: true }`: `save` then writes the order and all its lines in one go. `POST /api/commandes` receives `{ "lignes": [{ "varianteId": 1, "quantite": 2 }] }` (full validation of nested arrays, with `@ValidateNested`, goes beyond this part; but with `forbidNonWhitelisted`, your DTO must at least declare `lignes` with `@IsArray()`, otherwise the request is rejected), and `GET /api/commandes/:id` returns the order with its lines, their variant, and the product of each.
+</Exercice>
+
+<Exercice numero="5.13" titre="Break the integrity, on purpose">
+Order a variant that doesn't exist (`"varianteId": 999`): write down the server's exact error message. Then place a real order, and try to delete the vendor of the ordered product: write down the error, and explain why the database refuses. Finally, catch this violation (code `23503`) so that deleting the vendor responds with `409 Conflict` and a clear message, without breaking the `404` for an unknown vendor.
+</Exercice>
+
+</Exercices>

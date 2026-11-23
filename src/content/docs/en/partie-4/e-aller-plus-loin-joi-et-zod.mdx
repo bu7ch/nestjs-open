@@ -1,0 +1,122 @@
+---
+title: "e · Going further: Joi and Zod"
+description: "Two other validation libraries, to place class-validator among its alternatives."
+duree: 30
+prerequis: Section d (managing configuration). Bonus section, not required for the rest of the course.
+exercices: 3
+bonus: true
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`class-validator` isn't the only validation library in JavaScript. This section introduces two other heavyweights — not so you'll prefer them, but so you recognize their style when you run into them in another project.
+
+## Joi: schemas, without classes
+
+**Joi** describes an expected shape with an object, rather than with decorators on a class. It's the most widely used tool for validating **environment variables** — `@nestjs/config` even has a dedicated option, `validationSchema`, which does exactly what you wrote by hand in section d with `class-validator`:
+
+```bash
+npm install joi
+```
+
+```ts title="src/app.module.ts" {3,8-11}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import Joi from 'joi';
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({
+			isGlobal: true,
+			validationSchema: Joi.object({
+				PORT: Joi.number().default(3000),
+				NOMBRE_MAX_PRODUITS: Joi.number().required(),
+			}),
+		}),
+	],
+})
+export class AppModule {}
+```
+
+Remove `NOMBRE_MAX_PRODUITS` (the maximum number of products) from the `.env`, and you get the same kind of error as in section d, worded differently: `Config validation error: NOMBRE_MAX_PRODUITS: "NOMBRE_MAX_PRODUITS" is required`.
+
+## Zod: schemas, designed for TypeScript
+
+**Zod** also describes a shape with an object — but it **infers** the TypeScript type directly from the schema, without having to write the two separately as with a class and its decorators.
+
+```bash
+npm install zod
+```
+
+```ts title="src/produits/dto/creer-produit.schema.ts"
+import { z } from 'zod';
+
+export const creerProduitSchema = z.object({
+	nom: z.string().min(1),
+	prix: z.number().min(0),
+	categorie: z.enum(['arme', 'armure', 'potion']),
+});
+
+export type CreerProduitDto = z.infer<typeof creerProduitSchema>;
+```
+
+`CreerProduitDto` is written nowhere: `z.infer<typeof creerProduitSchema>` deduces it from the schema. Change the schema, and the type follows on its own — they can't drift apart.
+
+NestJS has no native integration for Zod, unlike `class-validator`: you need a pipe, like the ones you wrote in section c.
+
+```ts title="src/common/zod-validation.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+import type { ZodType } from 'zod';
+
+@Injectable()
+export class ZodValidationPipe implements PipeTransform {
+	constructor(private readonly schema: ZodType) {}
+
+	transform(valeur: unknown) {
+		const resultat = this.schema.safeParse(valeur);
+		if (!resultat.success) {
+			throw new BadRequestException(resultat.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
+		}
+		return resultat.data;
+	}
+}
+```
+
+```ts title="src/produits/produits.controller.ts" {2}
+@Post()
+creer(@Body(new ZodValidationPipe(creerProduitSchema)) dto: CreerProduitDto) {
+	return this.produitsService.creer(dto);
+}
+```
+
+`safeParse` never throws an exception: it returns `{ success: true, data }` or `{ success: false, error }`, and it's up to you to decide what to do with it — here, a `BadRequestException` with the detail of each offending field.
+
+## So, which one to choose?
+
+| | class-validator | Joi | Zod |
+|---|---|---|---|
+| Style | decorators on a class | schema (object) | schema (object) |
+| The TypeScript type | the class **is** the type | to be written separately | inferred from the schema |
+| NestJS integration | native (`ValidationPipe`) | native, for config (`validationSchema`) | none, a pipe to write |
+| Most used for | the DTOs of a NestJS API | environment variables | DTOs, outside the NestJS ecosystem |
+
+There's no wrong choice — only different team habits. The course continues with `class-validator`, the option best integrated with NestJS; above all, remember that **validating an input, whatever the library, is non-negotiable**.
+
+<Exercices partie={4} de={14} a={16}>
+
+<Exercice numero="4.14" titre="Environment variables with Joi">
+Replace `validerEnvironnement` (section d) with an equivalent Joi schema, passed to `validationSchema`. Check that your complete `.env` still starts normally, and that a `.env` without `NOMBRE_MAX_PRODUITS` refuses to start, with a message that names it.
+</Exercice>
+
+<Exercice numero="4.15" titre="A Zod schema for products">
+Install `zod`. Write `creerProduitSchema`, with `nom`, `prix` and `categorie` (one value from a fixed list, with `z.enum`). Export the inferred type with `z.infer`.
+</Exercice>
+
+<Exercice numero="4.16" titre="A Zod pipe">
+Write `ZodValidationPipe` (above). Apply it to `POST /api/produits`, in place of `class-validator`, with your schema from the previous exercise. Check that an invalid product fails with a detailed `400`, and that a valid product is created normally.
+</Exercice>
+
+</Exercices>

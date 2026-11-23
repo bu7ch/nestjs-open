@@ -1,0 +1,206 @@
+---
+title: "a · The lifecycle"
+description: "The exact order in which a request goes through middleware, guards, interceptors, pipes, handler and filters."
+projet: loup-garou
+duree: 50
+prerequis: Parts 4 and 7 (pipes and guards), part 6 (end-to-end tests).
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+When a request arrives, it does not go straight to your controller method. It goes through a series of layers, each with a precise role, and the response passes back through some of them on the way out. Here are the six layers, in the order the request meets them:
+
+| Layer | What it sees | What it is for |
+|---|---|---|
+| **Middleware** | the raw HTTP request and response | general HTTP processing: request ID, log |
+| **Guard** | the execution context: which method of which controller is about to be called | allow or deny (authentication, roles, game rules) |
+| **Interceptor**, before | same, plus the stream of the upcoming response | measure, cap the time, prepare |
+| **Pipe** | each parameter of the method, one by one | transform and validate (`ParseIntPipe`, `ValidationPipe`) |
+| **Handler** | your parameters, already validated | your controller method |
+| **Interceptor**, after | the value returned by the handler | transform the response, log |
+
+And if an exception is thrown, anywhere, an **exception filter** catches it and builds the error response.
+
+## Three levels of application
+
+Each building block (except the middleware) can be applied at three levels: **globally** (the whole application), on a **controller**, or on a **route** (a method). Several guards or interceptors can therefore stack up on the same request. The order always goes from the most general to the most specific: global, then controller, then route.
+
+For interceptors, what happens **after** the handler is traversed in reverse: last in, first out, like a stack of nesting dolls.
+
+## The order, proven by a test
+
+Rather than trust a diagram, we observe. The following test places a trace in each layer, at each level, sends a request, and checks the exact order of the log.
+
+```ts title="test/ordre.e2e-spec.ts"
+const journal: string[] = [];
+const noter = (evenement: string) => journal.push(evenement);
+
+@Injectable()
+class MiddlewareTrace implements NestMiddleware {
+	use(_requete: unknown, _reponse: unknown, suivant: () => void) {
+		noter('middleware');
+		suivant();
+	}
+}
+
+function fabriquerGarde(nom: string) {
+	@Injectable()
+	class Garde implements CanActivate {
+		canActivate() {
+			noter(`guard ${nom}`);
+			return true;
+		}
+	}
+	return Garde;
+}
+
+function fabriquerInterceptor(nom: string) {
+	@Injectable()
+	class Trace implements NestInterceptor {
+		intercept(_contexte: ExecutionContext, suivant: CallHandler) {
+			noter(`interceptor ${nom} : avant`);
+			return suivant.handle().pipe(tap(() => noter(`interceptor ${nom} : après`)));
+		}
+	}
+	return Trace;
+}
+
+function fabriquerPipe(nom: string) {
+	@Injectable()
+	class Trace implements PipeTransform {
+		transform(valeur: unknown) {
+			noter(`pipe ${nom}`);
+			return valeur;
+		}
+	}
+	return Trace;
+}
+```
+
+The three `fabriquer…` functions ("make…": `fabriquerGarde` makes a guard, and so on) only exist to produce, in one line, classes that differ only by their name. The controller assembles them at the three levels:
+
+```ts
+const GardeGlobal = fabriquerGarde('global');
+const GardeControleur = fabriquerGarde('contrôleur');
+const GardeRoute = fabriquerGarde('route');
+// … same for the interceptors (global, controller, route) and the pipes (global, parameter)
+
+@Controller('essai')
+@UseGuards(GardeControleur)
+@UseInterceptors(InterceptorControleur)
+class EssaiController {
+	@Get('ok/:id')
+	@UseGuards(GardeRoute)
+	@UseInterceptors(InterceptorRoute)
+	ok(@Param('id', PipeParametre) id: string) {
+		noter('handler');
+		return { id };
+	}
+
+	@Get('erreur')
+	@UseGuards(GardeRoute)
+	@UseInterceptors(InterceptorRoute)
+	@UseFilters(FiltreTrace)
+	erreur() {
+		noter('handler');
+		throw new HttpException('boum', 418);
+	}
+}
+
+@Module({
+	controllers: [EssaiController],
+	providers: [
+		{ provide: APP_GUARD, useClass: GardeGlobal },
+		{ provide: APP_INTERCEPTOR, useClass: InterceptorGlobal },
+		{ provide: APP_PIPE, useClass: PipeGlobal },
+	],
+})
+class EssaiModule {
+	configure(consommateur: MiddlewareConsumer) {
+		consommateur.apply(MiddlewareTrace).forRoutes('*');
+	}
+}
+```
+
+And the two tests, which pin down the observed order:
+
+```ts
+it('traverse les couches dans l\'ordre, puis remonte les interceptors à l\'envers', async () => {
+	await request(app.getHttpServer()).get('/essai/ok/7').expect(200);
+	expect(journal).toEqual([
+		'middleware',
+		'guard global',
+		'guard contrôleur',
+		'guard route',
+		'interceptor global : avant',
+		'interceptor contrôleur : avant',
+		'interceptor route : avant',
+		'pipe global',
+		'pipe paramètre',
+		'handler',
+		'interceptor route : après',
+		'interceptor contrôleur : après',
+		'interceptor global : après',
+	]);
+});
+
+it('saute les « après » quand le handler lève une exception, et passe par le filtre', async () => {
+	await request(app.getHttpServer()).get('/essai/erreur').expect(418);
+	expect(journal).toEqual([
+		'middleware',
+		'guard global',
+		'guard contrôleur',
+		'guard route',
+		'interceptor global : avant',
+		'interceptor contrôleur : avant',
+		'interceptor route : avant',
+		'handler',
+		'filtre',
+	]);
+});
+```
+
+This log is the best documentation there is: if NestJS ever changes this order, this test will tell you.
+
+## What the log teaches
+
+**Guards run before pipes.** So the guard sees the route parameters **raw**, before any validation. `/api/villages/abc/votes` reaches the guard with `id = 'abc'`, a string, while the method's `ParseIntPipe` only runs later. A guard that uses this `id` without checking it can crash: that is the subject of a pitfall in section c.
+
+**A pipe, on the other hand, only sees one parameter at a time**, never the whole request. To decide using the user, the game phase and the identifier all at once, you need a guard.
+
+**An error short-circuits the way back.** In the second test, the interceptors' `tap(() => noter('… : après'))` never runs: `tap` reacts to a successful response, not to an exception. If an interceptor must also act on error (to log a failure, for example), it has to ask for that explicitly, which section d shows.
+
+**All exceptions end up in the same place.** We tested six ways to fail, with a global filter that notes what it receives:
+
+| Where the error is thrown | Does the filter receive it? |
+|---|---|
+| In a middleware | yes (`Error`, status `500`) |
+| In a guard | yes (`ForbiddenException`, status `403`) |
+| In an interceptor | yes (`Error`, status `500`) |
+| In a pipe | yes (`BadRequestException`, status `400`) |
+| In the handler | yes (`Error`, status `500`) |
+| A route that does not exist | yes (`NotFoundException`, status `404`) |
+
+Whether the error comes from a guard, a pipe or your own code, it goes through the same filter: that is what lets you, in section e, make every error response uniform in one place.
+
+**Register your global building blocks in a module.** A global guard, interceptor or pipe is declared with `APP_GUARD`, `APP_INTERCEPTOR` or `APP_PIPE` in a module, as the log did above. Part 7 showed why: a guard registered with `app.useGlobalGuards(...)` in `main.ts` does not exist in the tests, which do not go through `main.ts`.
+
+<Exercices partie={8} de={1} a={3}>
+
+<Exercice numero="8.1" titre="The execution log">
+Reproduce the order test in your project, in an isolated test module: a middleware, a global guard, a global interceptor (with its "after"), a pipe on a parameter, and a handler, each noting its passage in an array. Send a request, and check the order with `toEqual`.
+</Exercice>
+
+<Exercice numero="8.2" titre="Three levels">
+Add a guard and an interceptor at the controller level, and others at the route level. **Before running the test**, write down the order you predict for the entries and for the exits. Compare with the real log: where were you wrong, if there is a difference?
+</Exercice>
+
+<Exercice numero="8.3" titre="Where does the request stop?">
+Add a global exception filter that notes the class of the exception it receives, then make a middleware, a guard, an interceptor, a pipe and the handler fail one after the other, and call a route that does not exist. Fill in this section's table with what you observe: is the filter called every time, and with what status?
+</Exercice>
+
+</Exercices>

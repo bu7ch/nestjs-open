@@ -1,0 +1,80 @@
+---
+title: "e · Test data"
+description: "A script that fills the database with known data, and that you can rerun at will."
+projet: loup-garou
+duree: 40
+prerequis: Section d (migrations).
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+A freshly migrated database is empty. To develop, to try out a route or to show your work, you need known data, always the same, available with one command, not ten hand-typed `POST` requests every time. That's the job of a **test data** script (a *seed*).
+
+This script doesn't need an HTTP server: it only needs your database and your entities. NestJS lets you start the application **without** listening on a port, with `createApplicationContext`: the modules are built, dependency injection works, the database connection is established, but no route is served.
+
+```ts title="src/seed.ts" {8-10,12,13,15}
+import { NestFactory } from '@nestjs/core';
+import { DataSource } from 'typeorm';
+import { AppModule } from './app.module.js';
+import { Utilisateur } from './utilisateurs/utilisateur.entity.js';
+import { Village } from './villages/village.entity.js';
+import { Participation } from './villages/participation.entity.js';
+
+if (process.env.NODE_ENV === 'production') {
+	throw new Error('Ce script efface les tables : interdit en production.');
+}
+
+const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error'] });
+const dataSource = app.get(DataSource);
+
+await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+
+const [louve, chasseur, voyante] = await dataSource.getRepository(Utilisateur).save([
+	{ pseudo: 'LouveGrise' },
+	{ pseudo: 'Chasseur42' },
+	{ pseudo: 'Voyante7' },
+]);
+const village = await dataSource.getRepository(Village).save({ nom: 'Lune Rousse' });
+await dataSource.getRepository(Participation).save([
+	{ village, utilisateur: louve, role: 'loup-garou' },
+	{ village, utilisateur: chasseur, role: 'chasseur' },
+	{ village, utilisateur: voyante, role: 'voyante' },
+]);
+
+console.log('3 utilisateurs, 1 village, 3 participations créés.');
+await app.close();
+```
+
+A few points to note (the error and log messages say "this script erases the tables: forbidden in production" and "3 users, 1 village, 3 participations created"):
+
+- `app.get(DataSource)` gets the connection, and `dataSource.getRepository(Utilisateur)` gives you the same repository as `@InjectRepository`, without going through a service. `save` accepts an **array**: it writes all the rows at once and hands them back with their `id`, which destructuring (part 1) puts into `louve`, `chasseur` and `voyante`.
+- The participations receive **objects** (`village`, `utilisateur`), as in section c: TypeORM derives the foreign keys from them.
+- `TRUNCATE … RESTART IDENTITY` empties the tables **and** resets the `id` counters to 1. All the related tables are emptied in the same command, so you don't have to worry about the order of the foreign keys.
+
+That last point makes the script **idempotent**: running it ten times gives exactly the same result as running it once, a database with 3 users, 1 village and 3 participations. Without the `TRUNCATE`, each run would add a new village and new players, and the `id` values would drift. A test data script that you can rerun without thinking is a script you will actually use.
+
+It's also a **destructive** script: `TRUNCATE` erases everything, with no way back. Hence the guard at the top of the file, which refuses to run if `NODE_ENV` is `production`. A production database must never receive this script, even by mistake.
+
+Hook it up to an `npm` script, building the project first (as for migrations):
+
+```json title="package.json"
+"seed": "nest build && node dist/seed.js"
+```
+
+The working order becomes: `npm run migration:run` to create the tables, then `npm run seed` to fill them. With the database populated, `GET /api/villages/1` returns the village with its three participations. Part 6 will reuse this dataset to test your API.
+
+<Exercices partie={5} de={17} a={18}>
+
+<Exercice numero="5.17" titre="Products for the marketplace">
+Write `src/seed.ts`: two vendors, four products split between them, each with two or three variants, and an order of a few lines. Add the `seed` script to `package.json`, run it, and check the result with `GET /api/vendeurs/1`, `GET /api/produits/1` and `GET /api/commandes/1`.
+</Exercice>
+
+<Exercice numero="5.18" titre="A script you can rerun">
+Make your script idempotent with a `TRUNCATE … RESTART IDENTITY` on the five tables (`lignes_commande`, `commandes`, `variantes`, `produits`, `vendeurs`). Run it twice in a row and compare the number of rows in each table with `psql`: it must be identical, and the `id` values must start again at 1. Add the `NODE_ENV === 'production'` guard, then check with `NODE_ENV=production node dist/seed.js` that it refuses to run, without touching the database.
+</Exercice>
+
+</Exercices>

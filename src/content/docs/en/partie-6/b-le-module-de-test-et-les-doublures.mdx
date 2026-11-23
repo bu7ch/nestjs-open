@@ -1,0 +1,164 @@
+---
+title: "b · The test module and test doubles"
+description: "Testing a service that depends on others, by replacing its dependencies with fake objects."
+projet: loup-garou
+duree: 55
+prerequis: Section a (unit tests).
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+The engine from section a had no dependencies: `new MoteurService()` was enough. But `VillagesService` (part 5) has three: two repositories and `UtilisateursService` (the users service). To test it with the real ones, you would need a database — which is no longer a unit test. So we replace them with **test doubles**: fake objects, written for the test, whose every answer we control.
+
+## `vi.fn()`, the fake function
+
+`vi.fn()` builds a function that does nothing, but **remembers** how it was called, and lets you dictate what it returns:
+
+```ts
+const trouverUn = vi.fn();
+trouverUn.mockResolvedValue({ id: 1 }); // returns a promise that resolves with this object
+trouverUn.mockReturnValue(42);          // returns this value directly
+```
+
+A fake repository is then just an object whose methods are `vi.fn()`:
+
+```ts
+const villages = { findOne: vi.fn(), findOneBy: vi.fn(), create: vi.fn(), save: vi.fn() };
+```
+
+## The test module
+
+To build `VillagesService` with these doubles, we use the NestJS test module. It works like a `@Module`: you give it `providers`, and it builds and injects them, as in the application. The difference: for each dependency, you can say "don't build the real one, use this one."
+
+```ts title="src/villages/villages.service.spec.ts" {11,12,13,16,20,21,22}
+import { NotFoundException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { Participation } from './participation.entity.js';
+import { Village } from './village.entity.js';
+import { VillagesService } from './villages.service.js';
+
+describe('VillagesService', () => {
+	let service: VillagesService;
+	const villages = { findOne: vi.fn(), findOneBy: vi.fn(), create: vi.fn(), save: vi.fn() };
+	const participations = { create: vi.fn(), save: vi.fn() };
+	const utilisateursService = { trouverUn: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [
+				VillagesService,
+				{ provide: getRepositoryToken(Village), useValue: villages },
+				{ provide: getRepositoryToken(Participation), useValue: participations },
+				{ provide: UtilisateursService, useValue: utilisateursService },
+			],
+		}).compile();
+		service = module.get(VillagesService);
+	});
+
+	// … the tests, below
+});
+```
+
+- Lines 11 to 13 declare the doubles. They live **outside** `beforeEach`, so that the tests can dictate answers to them.
+- `{ provide: X, useValue: double }` says: "when someone asks for `X`, give them `double`." For a repository, the `X` is `getRepositoryToken(Village)`: it's the token that `@InjectRepository(Village)` uses behind the scenes.
+- `module.get(VillagesService)` hands you the service, built with these doubles.
+- `beforeEach` runs before **every** test, so you start again from a fresh service. And `vi.resetAllMocks()` clears the history and the answers of all the doubles: we come back to it below.
+
+## The tests
+
+Each test dictates the doubles' answers, calls the service, then checks two things: what it **returns**, and what it **asked** of its dependencies.
+
+```ts
+describe('trouverUn', () => {
+	it('renvoie le village avec ses participations', async () => {
+		villages.findOne.mockResolvedValue({ id: 1, nom: 'Lune Rousse' });
+
+		await expect(service.trouverUn(1)).resolves.toEqual({ id: 1, nom: 'Lune Rousse' });
+		expect(villages.findOne).toHaveBeenCalledWith({
+			where: { id: 1 },
+			relations: { participations: { utilisateur: true } },
+		});
+	});
+
+	it('lève une NotFoundException si le village n\'existe pas', async () => {
+		villages.findOne.mockResolvedValue(null);
+		await expect(service.trouverUn(9)).rejects.toThrow(NotFoundException);
+	});
+});
+
+describe('rejoindre', () => {
+	it('enregistre la participation', async () => {
+		const village = { id: 1, nom: 'Lune Rousse' };
+		const utilisateur = { id: 2, pseudo: 'LouveGrise' };
+		villages.findOneBy.mockResolvedValue(village);
+		utilisateursService.trouverUn.mockResolvedValue(utilisateur);
+		participations.create.mockReturnValue({ village, utilisateur, role: 'voyante' });
+		participations.save.mockImplementation(async (p) => ({ id: 7, ...p }));
+
+		const resultat = await service.rejoindre(1, 2, 'voyante');
+
+		expect(participations.create).toHaveBeenCalledWith({ village, utilisateur, role: 'voyante' });
+		expect(resultat).toMatchObject({ id: 7, role: 'voyante' });
+	});
+
+	it('ne cherche pas l\'utilisateur si le village n\'existe pas', async () => {
+		villages.findOneBy.mockResolvedValue(null);
+
+		await expect(service.rejoindre(9, 2, 'voyante')).rejects.toThrow(NotFoundException);
+		expect(utilisateursService.trouverUn).not.toHaveBeenCalled();
+		expect(participations.save).not.toHaveBeenCalled();
+	});
+});
+```
+
+A few new things:
+
+- For an `async` method, you write `await expect(promise).resolves…` or `.rejects…`. Without the `await`, Vitest prints a warning (`Promise returned by … was not awaited`) and catches the mistake for now, but warns that it will fail in the future; other tools simply let the test pass, even if the assertion is wrong.
+- `toHaveBeenCalledWith(...)` checks the arguments the double received, and `not.toHaveBeenCalled()` checks that it was **not** called: the last test proves that the service stops at the unknown village, without writing anything.
+- `mockImplementation(fn)` gives the double a real behavior, here: returning what it is passed, with an extra `id`.
+- `toMatchObject` checks that an object **contains** these properties, without requiring that it have nothing else.
+
+## When it breaks
+
+**A forgotten dependency.** Remove the `{ provide: UtilisateursService, … }` line from the test module, and every test fails:
+
+```text
+Error: Nest can't resolve dependencies of the VillagesService (VillageRepository, ParticipationRepository, ?). Please make sure that the argument UtilisateursService at index [2] is available in the RootTestModule module.
+```
+
+It's the same message as when the application starts and an `exports` is missing (part 3, exercise 3.12): the `?` marks the missing dependency. The test module behaves like a real module.
+
+**Doubles that keep their memory.** Now remove `vi.resetAllMocks()`. Since the doubles are declared outside `beforeEach`, they keep the history of the previous tests, and a test that did nothing wrong fails:
+
+```text
+AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times
+```
+
+This is the last test: `utilisateursService.trouverUn` was indeed called once… by the **previous** test. This is the nastiest flaw in tests: they depend on the order in which they run. A test must pass on its own, in any order — hence the systematic reset.
+
+## What test doubles don't prove
+
+These tests check the service's **logic**: the unknown village gives a `404`, the participation receives the right elements. They don't check that `findOne({ relations: … })` really returns what you think with a real database: the double answers whatever you tell it to answer. A test that only talks to doubles can pass while the application is broken. That's why, in the next sections, we add tests that use real HTTP and then a real database.
+
+<Exercices partie={6} de={6} a={8}>
+
+<Exercice numero="6.6" titre="Testing ProduitsService with fake dependencies">
+`ProduitsService` (the products service) refuses to create a product when `NOMBRE_MAX_PRODUITS` is reached (exercise 5.8). Test it without a database: a fake repository (`count`, `create`, `save`) and a fake `ConfigService` (`{ get: vi.fn() }`, provided with `{ provide: ConfigService, useValue: … }`). Three cases: under the limit the product is saved, at the limit a `BadRequestException` is thrown and `save` is not called, and with no limit configured `count` is never called.
+</Exercice>
+
+<Exercice numero="6.7" titre="Forgetting a dependency, on purpose">
+Remove the fake `ConfigService` from the test module of the previous exercise, run the tests and note the exact error message: which dependency is marked with a `?`, and at which index? Put it back.
+</Exercice>
+
+<Exercice numero="6.8" titre="Tests that step on each other">
+Remove `vi.resetAllMocks()` from your `beforeEach`. A test then fails even though its code is correct: note which one, and explain in one sentence why another test made it fail. Put the line back.
+</Exercice>
+
+</Exercices>

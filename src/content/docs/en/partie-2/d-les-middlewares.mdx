@@ -1,0 +1,75 @@
+---
+title: "d · Middlewares"
+description: "app.use, execution order, and the building block Express shares with NestJS."
+duree: 35
+prerequis: Section c (Express).
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+You have already used a middleware without naming it: `express.json()`, in section c. A **middleware** is a `(req, res, next)` function placed between the request and your route: it can read or modify `req`, answer directly, or pass control on with `next()`.
+
+```js
+function journal(req, res, next) {
+	console.log(`${req.method} ${req.url}`);
+	next();
+}
+
+app.use(journal);
+```
+
+`app.use(middleware)` applies it to **all** requests, in the order you add it. Put `journal` (the log) before your routes, otherwise requests handled before it will never be logged. A middleware that forgets to call `next()` (and to respond) leaves the request stuck forever.
+
+## A middleware on a single route
+
+Passed as the second argument of a route, a middleware only applies to that route:
+
+```js
+function exigerPseudo(req, res, next) {
+	if (!req.headers['x-pseudo']) {
+		res.status(400).json({ message: "En-tête x-pseudo manquant" });
+		return;
+	}
+	next();
+}
+
+app.post('/api/villages', exigerPseudo, (req, res) => {
+	// req.headers['x-pseudo'] is guaranteed to exist here
+});
+```
+
+Here `exigerPseudo` means "require a nickname".
+
+## A route that doesn't exist
+
+A final `app.use`, placed after all your routes, catches everything that matched none of them:
+
+```js
+app.use((req, res) => {
+	res.status(404).json({ message: 'Route inconnue' });
+});
+```
+
+It has to come last: Express tries each route and each middleware **in the order they are written**, and stops at the first one that responds.
+
+You will find this principle again under other names: NestJS *pipes* (part 4), *guards* (part 7) and *interceptors* are also code that slots in between the request and your route, but more structured, and declared with decorators rather than with `app.use`. Part 8 puts them all side by side, with middlewares, and shows you in which order they run.
+
+<Exercices partie={2} de={12} a={14}>
+
+<Exercice numero="2.12" titre="A logging middleware">
+Write a `journal` middleware that prints the method and URL of each request, and apply it to the whole application with `app.use`. Check that it shows up for all your routes from section c.
+</Exercice>
+
+<Exercice numero="2.13" titre="A middleware on a single route">
+Write `exigerPseudo` (above) and apply it only to `POST /api/villages`. Check with two `curl` requests: one without the `x-pseudo` header (which must fail with `400`), one with it (which must succeed).
+</Exercice>
+
+<Exercice numero="2.14" titre="Route not found">
+Add, as the very last one, a middleware that answers `404` with `{ "message": "Route inconnue" }` for any request that matched no route. Check that an already defined route is not affected, and that a made-up route is.
+</Exercice>
+
+</Exercices>

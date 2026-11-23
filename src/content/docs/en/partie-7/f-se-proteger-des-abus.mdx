@@ -1,0 +1,162 @@
+---
+title: "f · Protecting against abuse"
+description: "Limiting login attempts, adding security headers and configuring CORS."
+projet: loup-garou
+duree: 55
+prerequis: Section e (the refresh token).
+exercices: 3
+sidebar:
+  order: 6
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Slow hashing and silent error messages aren't enough: nothing stops a program from trying thousands of passwords on your login route, or from flooding your server with requests. This section adds three protections that are both simple and effective.
+
+## Limiting the number of requests
+
+The principle of **rate limiting**: count each client's requests, and answer `429 Too Many Requests` above a threshold, for a given duration. NestJS has a package for that:
+
+```bash
+npm install @nestjs/throttler
+```
+
+```ts title="src/app.module.ts" {3,4}
+ThrottlerModule.forRootAsync({
+	useFactory: () => ({
+		throttlers: [{ ttl: 60_000, limit: 100 }],
+		skipIf: () => process.env.THROTTLE_ACTIF === 'false',
+	}),
+}),
+```
+
+Also add `{ provide: APP_GUARD, useClass: ThrottlerGuard }` to the `providers` of `AppModule`: once again, a global guard.
+
+- Line 3: the application-wide **default** limit, 100 requests per minute (`ttl` is in milliseconds) per client, identified by its IP address.
+- Line 4: an escape hatch for tests, explained below.
+
+Sensitive routes need a much stricter limit. You set it with a decorator:
+
+```ts title="src/auth/auth.controller.ts" {2}
+@Public()
+@Throttle({ default: { limit: 5, ttl: 60_000 } })
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+Add it the same way to `inscription` (sign-up) and `rafraichir` (refresh). A client that sends a sixth request in under a minute gets:
+
+```text
+429 {"statusCode":429,"message":"ThrottlerException: Too Many Requests"}
+```
+
+Five attempts per minute are plenty for a human who mistyped their password, and they make trying thousands of passwords impractical.
+
+There are two limits to know about. The counters live **in the application's memory**: with several instances of the server, each one counts on its own, and an attacker multiplies their quota (sharing goes through a common store, like Redis). And behind an intermediary server (a *reverse proxy*), the IP address the application sees may be the intermediary's, which would make all clients share a single counter: going to production, in part 10, comes back to this.
+
+### Rate limiting and tests
+
+A test that logs in ten times in a row hits the limit of five per minute, and no longer tests what you think it does. So we turn rate limiting off in tests, with an environment variable, and only turn it back on in the file that tests it. In `.env.test`:
+
+```bash title=".env.test"
+THROTTLE_ACTIF=false
+```
+
+If you forget this variable and all the tests run with rate limiting on, they fail in a misleading way:
+
+```text
+Error: expected 201 "Created", got 401 "Unauthorized"
+Error: expected 200 "OK", got 401 "Unauthorized"
+```
+
+These aren't `429`s but `401`s: the blocked login returned no token, and the following requests present none. Seven tests out of twenty-five fail in our project, with nothing pointing to the real cause.
+
+The file that tests rate limiting turns it back on explicitly:
+
+```ts title="test/abus.e2e-spec.ts"
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	configurerApp(app);
+	await app.init();
+});
+
+afterAll(async () => {
+	await app.close();
+	delete process.env.THROTTLE_ACTIF;
+});
+
+it('bloque la 6e tentative de connexion en une minute (429)', async () => {
+	for (let i = 1; i <= 5; i++) {
+		await http().post('/api/auth/connexion').send({ pseudo: 'Fantome', motDePasse: 'faux' }).expect(401);
+	}
+	const reponse = await http().post('/api/auth/connexion').send({ pseudo: 'Fantome', motDePasse: 'faux' }).expect(429);
+	expect(reponse.body.message).toBe('ThrottlerException: Too Many Requests');
+});
+```
+
+Why `process.env` and not `ConfigService` for `skipIf`? Because `ConfigModule` reads `.env.test` **as soon as** `AppModule` is imported, before your `beforeAll` changes anything: the file's value would already be frozen. `skipIf` is called on **every request**, and reads `process.env` at that moment, so it sees the value the test set. We tried it the other way: the sixth attempt answered `401`, not `429`.
+
+## Security headers
+
+Browsers respect response headers that restrict what the page can do (load a script from elsewhere, have its content type guessed...). **Helmet** adds a reasonable set of headers in one go, and removes `X-Powered-By`, which tells everyone your server is Express:
+
+```bash
+npm install helmet
+```
+
+## CORS
+
+A browser enforces the **same-origin policy**: the JavaScript of a page served from `https://mon-site.fr` can't read the response to a request to `https://mon-api.fr`, unless the API explicitly allows it. That is **CORS**. If your front end runs on `http://localhost:5173` during development and your API on `http://localhost:3000`, the browser blocks everything until the API says "this origin is allowed".
+
+You list the allowed origins, and **only** those. Putting a star means allowing everyone. Beware of a common misconception: CORS protects **your users' browser**, not your API. `curl` or any program ignores it, and it's your authentication that guards the door.
+
+Both settings go in `configurerApp`, the function from part 6 shared between `main.ts` and the tests:
+
+```ts title="src/configurer-app.ts" {5,6}
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import helmet from 'helmet';
+
+export function configurerApp(app: INestApplication) {
+	app.use(helmet());
+	app.enableCors({ origin: ['http://localhost:5173'] });
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+}
+```
+
+And their tests, in the same file as the rate limiting one:
+
+```ts
+it('ajoute les en-têtes de sécurité de helmet et retire X-Powered-By', async () => {
+	const reponse = await http().get('/api/auth/moi');
+	expect(reponse.headers['x-content-type-options']).toBe('nosniff');
+	expect(reponse.headers['x-powered-by']).toBeUndefined();
+});
+
+it('autorise l\'origine du front, et seulement elle (CORS)', async () => {
+	const autorisee = await http().get('/api/auth/moi').set('Origin', 'http://localhost:5173');
+	expect(autorisee.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+
+	const etrangere = await http().get('/api/auth/moi').set('Origin', 'http://mechant.example');
+	expect(etrangere.headers['access-control-allow-origin']).toBeUndefined();
+});
+```
+
+<Exercices partie={7} de={18} a={20}>
+
+<Exercice numero="7.18" titre="Limit the login">
+Install `@nestjs/throttler`, enable a global limit of 100 requests per minute with `ThrottlerGuard` as `APP_GUARD`, and a limit of 5 per minute on sign-up, login and renewal. Write the e2e test: five bad logins give `401`, the sixth gives `429`, with the message `ThrottlerException: Too Many Requests`.
+</Exercice>
+
+<Exercice numero="7.19" titre="Without breaking the other tests">
+Add the `skipIf` escape hatch read from `process.env.THROTTLE_ACTIF`, the value `false` in `.env.test`, and the re-enabling in the abuse test file. Then run the whole suite with `THROTTLE_ACTIF=true npm run test:e2e`: note how many tests fail, with which statuses, and explain why they are `401`s and not `429`s.
+</Exercice>
+
+<Exercice numero="7.20" titre="Headers and CORS">
+Add `helmet()` and `enableCors` with your front end's origin in `configurerApp`. Write the tests: `X-Content-Type-Options: nosniff` present, `X-Powered-By` absent, the allowed origin returned in `Access-Control-Allow-Origin`, a foreign origin without that header. Finally, check the same behavior with `curl -i -H "Origin: http://mechant.example" …` on the running server, and explain why this wouldn't stop a malicious `curl` script from calling your API.
+</Exercice>
+
+</Exercices>

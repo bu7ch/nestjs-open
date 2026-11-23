@@ -1,0 +1,434 @@
+---
+title: "b · Private, authenticated channels"
+description: "Verify the token at connection time, open a chat reserved for the wolves, silence the dead, and catch up on what you missed after a disconnection."
+projet: loup-garou
+duree: 80
+prerequis: Section a (the gateway); part 7 (the JWT); part 8 (hiding roles).
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+At the end of section a, anyone can connect, enter any village and speak in it under an anonymous identifier. For a Werewolf game, that is worse than a flaw: the game rests on what everyone **doesn't know**. The wolves confer at night without the village hearing them, a player only knows their own role, and a dead player no longer whispers anything to the living. A single misrouted message, and the game is ruined.
+
+This section does three things: knowing **who** is behind each socket, sending each message **only to those allowed** to read it, and letting a player who lost their connection **catch up** on the game without learning anything more than the others.
+
+## The token, at connection time
+
+In HTTP, the token travels in every request. With socket.io, the connection stays open: you verify the token **once**, when it is established. This first exchange is called the **handshake**. The client attaches its token to it, in the `auth` option:
+
+```ts
+const socket = io('http://localhost:3000', { auth: { jeton } });
+```
+
+On the server side, you store the identity on the socket, in `socket.data`, a slot made for that. The events from section a grow along the way: a message now has an identifier and a channel, joining a village returns its whole state, and a death is announced.
+
+```ts title="src/jeu/evenements.ts" {6,7,12-18,23,24,30,33-35}
+import type { RoleDeJeu } from '../villages/participation.entity.js';
+import type { Phase } from '../villages/village.entity.js';
+import type { Canal } from './message.entity.js';
+
+export interface MessageDeChat {
+	id: number;
+	canal: Canal;
+	auteur: string;
+	texte: string;
+}
+
+export interface EtatDuVillage {
+	villageId: number;
+	phase: Phase;
+	moi: { role: RoleDeJeu; vivant: boolean };
+	joueurs: { pseudo: string; vivant: boolean; role: RoleDeJeu | null }[];
+	messages: MessageDeChat[];
+}
+
+export type Reponse<T> = { ok: true; donnees: T } | { ok: false; erreur: string | string[] };
+
+export interface ClientVersServeur {
+	'village:rejoindre': (demande: { villageId: number }, ack: (reponse: Reponse<EtatDuVillage>) => void) => void;
+	'chat:envoyer': (demande: { villageId: number; canal: Canal; texte: string }, ack: (reponse: Reponse<MessageDeChat>) => void) => void;
+}
+
+export interface ServeurVersClient {
+	'chat:message': (message: MessageDeChat) => void;
+	'phase:changee': (evenement: { villageId: number; phase: Phase }) => void;
+	'joueur:elimine': (evenement: { villageId: number; pseudo: string; role: RoleDeJeu }) => void;
+}
+
+export interface DonneesSocket {
+	utilisateur: { id: number; pseudo: string };
+}
+```
+
+`DonneesSocket` (the socket's data, at the bottom) describes what you store in `socket.data`. We detail `EtatDuVillage` (the village's state) further down.
+
+socket.io lets you install **middlewares** on its server: functions run on every new connection, before any event, which accept or refuse it. It is the ideal place to verify the token. You install it in `afterInit`, a method NestJS calls once the socket.io server is created:
+
+```ts title="src/jeu/jeu.gateway.ts" {1,6,11,13,17,19}
+type ServeurDeJeu = Server<ClientVersServeur, ServeurVersClient, never, DonneesSocket>;
+type SocketDeJeu = Socket<ClientVersServeur, ServeurVersClient, never, DonneesSocket>;
+
+@WebSocketGateway({ cors: { origin: ['http://localhost:5173'] } })
+@UseFilters(ErreursWsFilter)
+export class JeuGateway implements OnGatewayInit {
+	@WebSocketServer()
+	serveur: ServeurDeJeu;
+
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly villages: VillagesService,
+		@InjectRepository(Message) private readonly messages: Repository<Message>,
+	) {}
+
+	afterInit(serveur: ServeurDeJeu) {
+		serveur.use(async (socket, suivant) => {
+			const jeton: unknown = socket.handshake.auth.jeton;
+			if (typeof jeton !== 'string') return suivant(new Error('Jeton manquant'));
+			try {
+				const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+				socket.data.utilisateur = { id: payload.sub, pseudo: payload.pseudo };
+				suivant();
+			} catch {
+				suivant(new Error('Jeton invalide ou expiré'));
+			}
+		});
+	}
+	// …
+}
+```
+
+- Line 1: the fourth type parameter of `Server` describes `socket.data`. The third one concerns exchanges between several servers, which we don't use: `never`.
+- Line 6: `OnGatewayInit` is the interface that declares `afterInit`: TypeScript then checks that the method has the right signature.
+- Line 11: the gateway receives `JwtService`, the same one as in part 7, which verifies the signature and the expiration with the same secret.
+- Line 13: the repository for the chat messages, which we are going to save in the database (more on that below).
+- Line 17: `serveur.use` installs the middleware. `suivant()` ("next") accepts the connection; `suivant(new Error(…))` refuses it, and the error's message goes to the client.
+- Line 19: `handshake.auth` comes from the client, so from anyone: you check that it really is a string before using it.
+
+On the client side, a refusal arrives in the `connect_error` event, with the message (`Jeton manquant` means "token missing", `Jeton invalide ou expiré` means "invalid or expired token"):
+
+```text
+io(url)                                  → connect_error "Jeton manquant"
+io(url, { auth: { jeton: 'abc.def.ghi' } }) → connect_error "Jeton invalide ou expiré"
+io(url, { auth: { jeton: <vrai jeton> } }) → connect
+```
+
+Another method is often seen: verify the token in `handleConnection` and call `client.disconnect()` on failure. We tried it. The client first receives `connect`, believes it is connected, then `disconnect` with the reason `io server disconnect`, without the slightest message saying why. The middleware, for its part, refuses **before** the connection exists, with a reason.
+
+A consequence of "once, at connection time": we connected a client with a token valid for one second, waited for it to expire, then sent `village:rejoindre`. The request is **accepted**. The token's expiration doesn't cut off a socket that is already open. If you need to kick a player out, for example a banned account, you will have to disconnect them yourself.
+
+### CORS protects nothing
+
+In section a, the gateway's `cors` option let the front end through and blocked other origins in a browser. We then opened a direct WebSocket connection, with an `Origin: http://mechant.example` header and a valid token: it is **accepted**. CORS is a rule that browsers apply to themselves; a program that isn't a browser ignores it. What protects your server is the token.
+
+## Three rooms per village
+
+Each connected player enters rooms, according to what they are **allowed** to receive:
+
+| Room | Who enters | What is sent there |
+|---|---|---|
+| `village:12` | all participants | the day chat, phase changes, deaths |
+| `village:12:loups` | the **living** wolves | the night chat |
+| `village:12:joueur:5` | this player's sockets (they may have two tabs open) | what concerns only them |
+
+```ts title="src/jeu/jeu.gateway.ts"
+export const salleDuVillage = (villageId: number) => `village:${villageId}`;
+export const salleDesLoups = (villageId: number) => `village:${villageId}:loups`;
+export const salleDuJoueur = (villageId: number, utilisateurId: number) => `village:${villageId}:joueur:${utilisateurId}`;
+```
+
+`village:rejoindre` decides these rooms from the **database**, never from what the client claims:
+
+```ts title="src/jeu/jeu.gateway.ts" {3,4,5,9,10,11,13,14,15,16,17,18,30}
+@SubscribeMessage('village:rejoindre')
+async rejoindre(@ConnectedSocket() client: SocketDeJeu, @MessageBody() { villageId }: RejoindreDto): Promise<{ ok: true; donnees: EtatDuVillage }> {
+	const moi = client.data.utilisateur;
+	const participation = await this.villages.participationDe(villageId, moi.id);
+	if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+	const village = await this.villages.trouverSansParticipants(villageId);
+	if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+
+	const estLoup = participation.role === 'loup-garou' && participation.vivant;
+	await client.join([salleDuVillage(villageId), salleDuJoueur(villageId, moi.id)]);
+	if (estLoup) await client.join(salleDesLoups(villageId));
+
+	const participants = await this.villages.participantsDe(villageId);
+	const canaux: Message['canal'][] = estLoup ? ['village', 'loups'] : ['village'];
+	const derniers = await this.messages.find({
+		where: { village: { id: villageId }, canal: In(canaux) },
+		order: { id: 'DESC' },
+		take: 50,
+	});
+
+	return {
+		ok: true,
+		donnees: {
+			villageId,
+			phase: village.phase,
+			moi: { role: participation.role, vivant: participation.vivant },
+			joueurs: participants.map((p) => ({
+				pseudo: p.utilisateur.pseudo,
+				vivant: p.vivant,
+				role: p.utilisateur.id === moi.id || !p.vivant ? p.role : null,
+			})),
+			messages: derniers.reverse().map(({ id, canal, auteur, texte }) => ({ id, canal, auteur, texte })),
+		},
+	};
+}
+```
+
+- Lines 3 to 5: the identity comes from `client.data`, set by the middleware, and the participation from the database. A player who isn't in this village is refused, whatever identifier they send.
+- Lines 9 to 11: the wolves' room is only open to a **living** wolf. The role is the one in the database: the client has no way to choose it.
+- Lines 13 to 18: the acknowledgement contains the village's **state**, including the last 50 messages this player is allowed to read. For a villager, never those of the wolves. You read them from newest to oldest, to keep the last 50, then `reverse()` puts them back in reading order.
+- Line 30: the same rule as `MasquerRolesInterceptor` in part 8: you see your own role and the dead players' roles, `null` for the other living players.
+
+So that messages can be read again, you save them in a table:
+
+```ts title="src/jeu/message.entity.ts"
+export type Canal = 'village' | 'loups';
+
+@Entity('messages')
+export class Message {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@ManyToOne(() => Village, { onDelete: 'CASCADE' })
+	village: Village;
+
+	@Column({ type: 'varchar' })
+	canal: Canal;
+
+	@Column()
+	auteur: string;
+
+	@Column()
+	texte: string;
+
+	@CreateDateColumn()
+	envoyeLe: Date;
+}
+```
+
+`JeuModule` imports `TypeOrmModule.forFeature([Message])`. In the test database, `synchronize` creates the table; for your development database, write its migration, as in part 5.
+
+## Speaking, and to whom
+
+`EnvoyerMessageDto` gains a `canal` field (the channel), validated with `@IsIn(['village', 'loups'])`. The rules are checked **at send time**:
+
+```ts title="src/jeu/jeu.gateway.ts" {6,10,11,12,13,14,16,18,19}
+@SubscribeMessage('chat:envoyer')
+async envoyer(@ConnectedSocket() client: SocketDeJeu, @MessageBody() dto: EnvoyerMessageDto): Promise<{ ok: true; donnees: MessageDeChat }> {
+	const moi = client.data.utilisateur;
+	const participation = await this.villages.participationDe(dto.villageId, moi.id);
+	if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+	if (!participation.vivant) throw new ForbiddenException('Les morts ne parlent plus');
+	const village = await this.villages.trouverSansParticipants(dto.villageId);
+	if (!village) throw new NotFoundException(`Village ${dto.villageId} introuvable`);
+
+	if (dto.canal === 'village' && village.phase !== 'jour') throw new ForbiddenException('Le village dort : c\'est la nuit');
+	if (dto.canal === 'loups') {
+		if (participation.role !== 'loup-garou') throw new ForbiddenException('Canal réservé aux loups');
+		if (village.phase !== 'nuit') throw new ForbiddenException('Les loups ne se parlent que la nuit');
+	}
+
+	const { id, canal, auteur, texte } = await this.messages.save({ village: { id: dto.villageId }, canal: dto.canal, auteur: moi.pseudo, texte: dto.texte });
+	const message = { id, canal, auteur, texte };
+	const salle = canal === 'loups' ? salleDesLoups(dto.villageId) : salleDuVillage(dto.villageId);
+	this.serveur.to(salle).emit('chat:message', message);
+	return { ok: true, donnees: message };
+}
+```
+
+- Line 6: a dead player no longer speaks, on any channel.
+- Lines 10 to 14: during the day, you speak to the village; at night, only the wolves speak, among themselves.
+- Line 16: the author is the pseudo **from the token**. A client can no longer speak in someone else's name.
+- Lines 18 and 19: the message goes out into the one room that matches its channel.
+
+Why check the role on line 12, since only the wolves are in their room? Because the room decides who **receives**, not who **sends**. Without this line, a villager who sends `{ canal: 'loups' }` isn't in the room, but their message goes there anyway, and the wolves read it: we checked it by removing the line.
+
+## The dead
+
+When a player dies (the votes and attacks from part 8 lead to it), the database records it, but their sockets are **still in their rooms**: a dead wolf would keep reading the wolves' chat. The gateway takes care of it:
+
+```ts title="src/jeu/jeu.gateway.ts" {3}
+async eliminer(villageId: number, utilisateurId: number) {
+	const participation = await this.villages.eliminer(villageId, utilisateurId);
+	this.serveur.in(salleDuJoueur(villageId, utilisateurId)).socketsLeave(salleDesLoups(villageId));
+	this.serveur.to(salleDuVillage(villageId)).emit('joueur:elimine', { villageId, pseudo: participation.utilisateur.pseudo, role: participation.role });
+}
+```
+
+```ts title="src/villages/villages.service.ts"
+async eliminer(villageId: number, utilisateurId: number) {
+	const participation = await this.participationDe(villageId, utilisateurId);
+	if (!participation) throw new NotFoundException('Participation introuvable');
+	participation.vivant = false;
+	return this.participations.save(participation);
+}
+```
+
+Line 3 makes **all** of this player's sockets (their personal room) leave the wolves' room, without having to look them up one by one. The `joueur:elimine` announcement ("player eliminated") reveals the dead player's role: that is the game's rule, and the part 8 rule. To get the pseudo, `participationDe` must load the `utilisateur` relationship (option `relations: { utilisateur: true }`).
+
+## Where information can leak
+
+Each rule above has its test, and each test was verified by **deliberately breaking** the rule: you remove the line, the test must fail.
+
+| If you remove… | What leaks | The test that fails |
+|---|---|---|
+| the `if (estLoup)` in front of entering the wolves' room | the wolves' chat reaches the whole village | at night, the wolf receives the wolves' chat, the villager doesn't |
+| the role check on send | a villager writes to the wolves | a villager can't write to the wolves |
+| the `socketsLeave` in `eliminer` | a dead wolf still reads their accomplices | an eliminated wolf leaves the wolves' channel |
+| the channel filter in the catch-up | a villager who reconnects reads the wolves' night | reconnection catches up on missed messages |
+| the role masking in the state | a player who reconnects sees everyone's role | reconnection catches up on missed messages |
+
+This is the right way to write these tests: a test that still passes once the rule is gone protects nothing (you saw it in part 6, with coverage).
+
+## Reconnecting
+
+A phone goes through a tunnel, the Wi-Fi wavers: the connection drops. The socket.io client reconnects **on its own**. But we observed two things:
+
+- on the server side, it is a **new** socket, which is in **no** room. A message sent to the village after the reconnection doesn't reach it, until it has sent `village:rejoindre` again;
+- the messages sent to the village **before** it did so are lost to it: they don't reach it, neither right away nor afterward.
+
+Hence the rule for the front end: on **every** `connect` event, not only the first, send `village:rejoindre` again. And the acknowledgement, which contains the full state and the latest messages read from the database, replaces everything the client thought it knew. The catch-up follows exactly the same rules as the live feed: a villager who comes back reads no more of the wolves' night than if they had stayed.
+
+## Testing
+
+The test tools grow: `connecter` ("connect") passes the token along, and `outils` ("tools") builds players, villages and participations with SQL, as in part 8.
+
+```ts title="test/aide.ts"
+export function connecter(url: string, jeton?: string): Promise<ClientDeJeu> {
+	const client: ClientDeJeu = io(url, { transports: ['websocket'], auth: jeton ? { jeton } : {}, reconnection: false });
+	return new Promise((resolve, reject) => {
+		client.once('connect', () => resolve(client));
+		client.once('connect_error', (erreur) => { client.close(); reject(erreur); });
+	});
+}
+
+export function outils(app: INestApplication, dataSource: DataSource) {
+	return {
+		creerJoueur: async (pseudo: string) => {
+			const [{ id }] = await dataSource.query('INSERT INTO utilisateurs (pseudo) VALUES ($1) RETURNING id', [pseudo]);
+			const jeton = await app.get(JwtService).signAsync({ sub: id, pseudo, role: 'joueur' });
+			return { id: id as number, jeton };
+		},
+		creerVillage: async (phase: 'jour' | 'nuit') => {
+			const [{ id }] = await dataSource.query('INSERT INTO villages (nom, phase) VALUES ($1, $2) RETURNING id', ['Lune Rousse', phase]);
+			return id as number;
+		},
+		faireParticiper: (villageId: number, utilisateurId: number, role: string, vivant = true) =>
+			dataSource.query('INSERT INTO participations (role, vivant, "villageId", "utilisateurId") VALUES ($1, $2, $3, $4)', [role, vivant, villageId, utilisateurId]),
+	};
+}
+```
+
+On a refusal, `connecter` closes the client before rejecting the promise: nothing is left open behind a test that was expecting this refusal. The `beforeEach` also empties the `messages` table: `TRUNCATE TABLE messages, participations, villages, utilisateurs RESTART IDENTITY CASCADE`.
+
+Each test starts from a small game: a wolf, a villager (Alice) and a seer who is already dead (Clara).
+
+```ts title="test/chat.e2e-spec.ts"
+it('refuse un client sans jeton', async () => {
+	await expect(connecter(url)).rejects.toThrow('Jeton manquant');
+});
+
+it('la nuit, le loup reçoit le chat des loups, le villageois non', async () => {
+	const { village, loup, alice } = await partie('nuit');
+	const loup2 = await o.creerJoueur('Loup2');
+	await o.faireParticiper(village, loup2.id, 'loup-garou');
+
+	const clientLoup = await ouvrir(loup.jeton);
+	const clientLoup2 = await ouvrir(loup2.jeton);
+	const clientAlice = await ouvrir(alice.jeton);
+	for (const c of [clientLoup, clientLoup2, clientAlice]) await c.emitWithAck('village:rejoindre', { villageId: village });
+	const recusParAlice: unknown[] = [];
+	clientAlice.onAny((evenement, contenu) => recusParAlice.push([evenement, contenu]));
+
+	const recu = attendre(clientLoup2, 'chat:message');
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'On mange Alice ?' });
+	expect(await recu).toMatchObject({ canal: 'loups', auteur: 'Loup', texte: 'On mange Alice ?' });
+
+	await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(recusParAlice).toEqual([]);
+});
+
+it('un loup éliminé quitte le canal des loups, et ne parle plus', async () => {
+	const { village, loup } = await partie('nuit');
+	const loup2 = await o.creerJoueur('Loup2');
+	await o.faireParticiper(village, loup2.id, 'loup-garou');
+	const clientLoup = await ouvrir(loup.jeton);
+	const clientLoup2 = await ouvrir(loup2.jeton);
+	await clientLoup.emitWithAck('village:rejoindre', { villageId: village });
+	await clientLoup2.emitWithAck('village:rejoindre', { villageId: village });
+
+	const annonce = attendre(clientLoup2, 'joueur:elimine');
+	await app.get(JeuGateway).eliminer(village, loup.id);
+	expect(await annonce).toEqual({ villageId: village, pseudo: 'Loup', role: 'loup-garou' });
+
+	const recusParLeMort: unknown[] = [];
+	clientLoup.on('chat:message', (m) => recusParLeMort.push(m));
+	await clientLoup2.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Je suis seul' });
+	expect(await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Vengez-moi' })).toEqual({
+		ok: false,
+		erreur: 'Les morts ne parlent plus',
+	});
+	expect(recusParLeMort).toEqual([]);
+});
+```
+
+`onAny` listens to **all** events: Alice must receive nothing at all, not just no `chat:message`. In the last test, the dead player's round trip (their refused attempt) serves as a synchronization point: the second wolf's message left before it, so if it had been supposed to arrive, it would be there.
+
+Reconnection is tested in two ways. `disconnect()` then `connect()` for the catch-up:
+
+```ts title="test/chat.e2e-spec.ts"
+it('rattrape les messages manqués, sans ceux des loups pour un villageois', async () => {
+	const { village, loup, alice } = await partie('jour');
+	const clientAlice = await ouvrir(alice.jeton);
+	const clientLoup = await ouvrir(loup.jeton);
+	await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	await clientLoup.emitWithAck('village:rejoindre', { villageId: village });
+
+	clientAlice.disconnect();
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'village', texte: 'Alice est partie ?' });
+	await dataSource.query('UPDATE villages SET phase = \'nuit\'');
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Cette nuit, Alice' });
+
+	clientAlice.connect();
+	await new Promise((resolve) => clientAlice.once('connect', () => resolve(null)));
+	const etat = await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(etat).toEqual({
+		ok: true,
+		donnees: {
+			villageId: village,
+			phase: 'nuit',
+			moi: { role: 'villageois', vivant: true },
+			joueurs: [
+				{ pseudo: 'Loup', vivant: true, role: null },
+				{ pseudo: 'Alice', vivant: true, role: 'villageois' },
+				{ pseudo: 'Clara', vivant: false, role: 'voyante' },
+			],
+			messages: [{ id: 1, canal: 'village', auteur: 'Loup', texte: 'Alice est partie ?' }],
+		},
+	});
+});
+```
+
+And a real disconnection, to check the automatic reconnection: this client is created with `reconnectionDelay: 50` (instead of `reconnection: false`), then `clientAlice.io.engine.close()` closes the connection from under its feet, as a failing network would. The `reconnect` event of `clientAlice.io` arrives, and the test checks that a village message reaches it **only after** it has sent `village:rejoindre` again.
+
+<Exercices partie={11} de={4} a={6}>
+
+<Exercice numero="11.4" titre="An authenticated gateway">
+Add the connection middleware to your `CommandesGateway`, with the token from part 7. Test: without a token, `connect_error` with `Jeton manquant`; with a forged token, `Jeton invalide ou expiré`. Then `vendeur:suivre` no longer trusts the client: only the account that owns the vendor (the relationship from exercise 7.14) or an `admin` can enter the `vendeur:3` room. Any other account receives `{ ok: false, erreur: "Ce vendeur ne t'appartient pas" }`, and afterward receives no `commande:creee` from that vendor.
+</Exercice>
+
+<Exercice numero="11.5" titre="Each gets their own lines">
+An order can contain products from two vendors. Make `commande:creee` send each vendor **only their own lines** (never the competitor's). Add to `Commande` the account that placed it (filled from the token in `POST /api/commandes`, with its migration), make each socket enter the `compte:<id>` room at connection time, and emit `commande:statut` with `{ commandeId, statut }` in the buyer's room when `POST /api/commandes/:id/expedier` succeeds. Test with an order from two vendors: each vendor receives only their lines, the buyer receives `commande:statut`, another buyer receives nothing (check it with `onAny`). Then remove the line filtering: one of your tests must fail.
+</Exercice>
+
+<Exercice numero="11.6" titre="Catching up on missed orders">
+The acknowledgement of `vendeur:suivre` now returns the list of `en_attente` orders that contain one of the vendor's products, with only their lines. Test the catch-up: the vendor disconnects (`disconnect()`), an order is placed, they reconnect (`connect()`) and send `vendeur:suivre` again: the order is in the acknowledgement. Also test a real disconnection with `client.io.engine.close()` and `reconnectionDelay: 50`: after the `reconnect` event, a new order only reaches the vendor once `vendeur:suivre` has been sent again.
+</Exercice>
+
+</Exercices>

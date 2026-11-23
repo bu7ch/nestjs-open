@@ -1,0 +1,224 @@
+---
+title: "a · Configuring for production"
+description: "NODE_ENV, an environment validated at startup, secrets kept out of the code and the image."
+projet: loup-garou
+duree: 50
+prerequis: Part 4, section d (configuration); part 6, section d (the test database); part 9, section a (Swagger).
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+On your machine, the configuration comes from `.env`, and the tests read `.env.test` (part 6). In production, there is **no file**: the server, or the container from section b, receives its settings as **environment variables**, set by whoever launches it. This is the most common rule for a deployed application: the same code, the same image, and only the variables change from one environment to the next.
+
+That raises three questions. How does the application know which environment it is running in? What happens if a variable is missing? And where do you keep secrets, since they must be neither in the code nor in the image?
+
+## NODE_ENV: which environment am I in?
+
+`NODE_ENV` is a convention of the Node ecosystem: a variable that is `development`, `test` or `production`. You already use it in two places: Vitest sets it to `test` (part 6), and since part 9, Swagger is only enabled when it is not `production`.
+
+That second use hides a trap. `process.env.NODE_ENV !== 'production'` is true for **any other value**: a typo (`prod`, `Production`) publishes your documentation in production, without a single error. The fix is the same as in part 4: **validate** the variable at startup, with a closed list of values.
+
+## Validating the whole environment
+
+The `VariablesEnvironnement` class from part 4 (the environment variables class) only checked `PORT`, `NOMBRE_MAX_VILLAGES` (the maximum number of villages) and, since part 7, `JWT_SECRET`. The database settings were not checked: a forgotten `DB_HOST` only shows up when TypeORM tries to connect. Let's complete it:
+
+```ts title="src/config/variables-environnement.ts" {5,6,11-28,42-44}
+import { plainToInstance } from 'class-transformer';
+import { IsIn, IsNotEmpty, IsNumber, IsString, Min, MinLength, validateSync } from 'class-validator';
+
+class VariablesEnvironnement {
+	@IsIn(['development', 'production', 'test'])
+	NODE_ENV: string = 'development';
+
+	@IsNumber()
+	PORT: number = 3000;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_HOST: string;
+
+	@IsNumber()
+	DB_PORT: number = 5432;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_USER: string;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_PASSWORD: string;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_NAME: string;
+
+	@IsNumber()
+	@Min(1)
+	NOMBRE_MAX_VILLAGES: number;
+
+	@IsString()
+	@MinLength(32)
+	JWT_SECRET: string;
+}
+
+export function validerEnvironnement(config: Record<string, unknown>) {
+	const validees = plainToInstance(VariablesEnvironnement, config, { enableImplicitConversion: true });
+	const erreurs = validateSync(validees, { skipMissingProperties: false });
+	if (erreurs.length > 0) {
+		const detail = erreurs.map((e) => `${e.property} (${Object.keys(e.constraints ?? {}).join(', ')})`).join(', ');
+		throw new Error(`Variables d'environnement invalides : ${detail}`);
+	}
+	return validees;
+}
+```
+
+- Lines 5 and 6: `NODE_ENV` only accepts three values, and is `development` if it is absent.
+- Lines 11 to 28: the database connection settings. `DB_PORT` has a default value (PostgreSQL's standard port), the others are required.
+- Lines 42 to 44: a **readable** message. With the `erreurs.toString()` from part 4, an empty environment produced a long text that repeated `An instance of VariablesEnvironnement has failed the validation` for every variable. Here, a single line names all the faulty variables and the rule each one breaks.
+
+If you added `JWT_REFRESH_SECRET` in part 7, keep it in the class: we did not copy it here to keep things short.
+
+Launched in production with no variables at all, the server stops immediately, with exit code `1`:
+
+```text
+Error: Variables d'environnement invalides : DB_HOST (isNotEmpty, isString), DB_USER (isNotEmpty, isString), DB_PASSWORD (isNotEmpty, isString), DB_NAME (isNotEmpty, isString), NOMBRE_MAX_VILLAGES (min, isNumber), JWT_SECRET (minLength, isString)
+```
+
+(The message reads "Invalid environment variables".) And `NODE_ENV=prod` is rejected with `NODE_ENV (isIn)`. This is exactly what we want: a misconfigured application must **refuse to start**, not start halfway. An orchestrator (Docker Compose, in section c) sees the container fail right away, instead of discovering the problem at a player's first request.
+
+### Testing the validation
+
+It is a plain function: you can test it without NestJS, without a database, in a fraction of a second.
+
+```ts title="src/config/variables-environnement.spec.ts" {1}
+import 'reflect-metadata';
+import { validerEnvironnement } from './variables-environnement.js';
+
+const complet = {
+	NODE_ENV: 'production',
+	DB_HOST: 'db',
+	DB_USER: 'loupgarou',
+	DB_PASSWORD: 'un-mot-de-passe',
+	DB_NAME: 'loupgarou',
+	NOMBRE_MAX_VILLAGES: '50',
+	JWT_SECRET: 'x'.repeat(32),
+};
+
+describe('validerEnvironnement', () => {
+	it('accepte un environnement complet, convertit les nombres et complète les valeurs par défaut', () => {
+		const config = validerEnvironnement(complet);
+		expect(config.NOMBRE_MAX_VILLAGES).toBe(50);
+		expect(config.PORT).toBe(3000);
+		expect(config.DB_PORT).toBe(5432);
+	});
+
+	it('refuse de démarrer sans DB_HOST, et le dit', () => {
+		const { DB_HOST, ...sansHote } = complet;
+		expect(() => validerEnvironnement(sansHote)).toThrow(/DB_HOST/);
+	});
+
+	it('refuse une faute de frappe dans NODE_ENV', () => {
+		expect(() => validerEnvironnement({ ...complet, NODE_ENV: 'prod' })).toThrow(/NODE_ENV \(isIn\)/);
+	});
+
+	it('refuse un secret JWT trop court', () => {
+		expect(() => validerEnvironnement({ ...complet, JWT_SECRET: 'court' })).toThrow(/JWT_SECRET \(minLength\)/);
+	});
+});
+```
+
+Line 1 is not decorative. Without it, four tests fail with `Reflect.getMetadata is not a function`. `class-transformer` needs the `reflect-metadata` package, which NestJS loads for you inside the application (that is what makes decorators work, part 1). In a test that imports **nothing** from NestJS, nobody has loaded it: you import it by hand.
+
+## One configuration per environment
+
+We now have three ways to provide the configuration, one per environment:
+
+| Environment | `NODE_ENV` | Where the variables come from | The database |
+|---|---|---|---|
+| Your machine | `development` (default value) | the `.env` file | `loupgarou` |
+| The tests | `test` (set by Vitest) | `.env.test`, or the CI variables (section e) | `loupgarou_test`, `_test` safeguard |
+| Production | `production` | the container's environment variables | the server's own |
+
+`ConfigModule` handles a missing file very well: the `envFilePath` from part 6 points to `.env`, which does not exist in the container, and the application still starts with the environment variables. A variable already present in the environment always wins over the one in the file, by the way.
+
+Another file does not tolerate it: `src/data-source.ts`, the one for migrations (part 5). Launched without `.env`, it fails before it even connects:
+
+```text
+Error: Unable to open file: "…/dist/data-source.js". ENOENT: no such file or directory, open '.env'
+```
+
+`process.loadEnvFile()` requires the file to exist. In production, it never will: so we only load it if it is there.
+
+```ts title="src/data-source.ts" {1,4}
+import { existsSync } from 'node:fs';
+import { DataSource } from 'typeorm';
+
+if (existsSync('.env')) process.loadEnvFile();
+
+export default new DataSource({
+	type: 'postgres',
+	host: process.env.DB_HOST,
+	port: Number(process.env.DB_PORT),
+	username: process.env.DB_USER,
+	password: process.env.DB_PASSWORD,
+	database: process.env.DB_NAME,
+	entities: ['dist/**/*.entity.js'],
+	migrations: ['dist/migrations/*.js'],
+});
+```
+
+## Secrets: neither in the repository nor in the image
+
+A **secret** is a value that gives power to whoever knows it: the database password, `JWT_SECRET` (with it, anyone can forge an administrator token, part 7). Three rules:
+
+1. **Never in the Git repository.** Check that `.env` is in your `.gitignore` (it is in the exercises repository). A secret pushed once stays in the history, even if you delete it afterwards: treat it as published, and change it.
+2. **Never in the Docker image.** An image gets shared, pushed to a registry, copied. We tried writing `ENV JWT_SECRET=…` in a Dockerfile: `docker image inspect` shows the value in plain text to anyone who has the image, and `docker history` shows the line that set it. Section b also makes sure the `.env` is never copied into the image.
+3. **Provide them at startup**, by whoever launches the application: the server's `.env` file read by Docker Compose (section c), or the GitHub repository secrets in CI (section e).
+
+And a production secret is **different** from the development one: if your development `.env` leaks (a screenshot, a stolen computer), production is not affected.
+
+## The entry point for production
+
+```ts title="src/main.ts" {10,11,12}
+import { ConfigService } from '@nestjs/config';
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module.js';
+import { configurerApp } from './configurer-app.js';
+import { configurerSwagger } from './configurer-swagger.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	configurerApp(app);
+	const production = process.env.NODE_ENV === 'production';
+	if (!production) configurerSwagger(app);
+	app.enableShutdownHooks();
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+- Lines 10 and 11: the policy from part 9, now safe since `NODE_ENV` is validated. With `NODE_ENV=production`, `/docs` answers `404`.
+- Line 12: `enableShutdownHooks()` tells NestJS to listen for the stop signals the system sends to a program (`SIGTERM`, `SIGINT`). Without this line, a `SIGTERM` kills the process on the spot, in-flight requests included. Section d measures the difference, and adds JSON logs.
+
+To try production mode on your machine, without a container: `npm run build`, then `NODE_ENV=production npm run start:prod`. Your `.env` is read as usual, only `NODE_ENV` changes.
+
+<Exercices partie={10} de={1} a={3}>
+
+<Exercice numero="10.1" titre="Validate the whole environment">
+Extend your marketplace's validation (part 4, exercise 4.13, and part 7) with `NODE_ENV` (`development`, `production` or `test`) and the five `DB_*` variables, and replace `erreurs.toString()` with the one-line message from the section. Write `src/config/variables-environnement.spec.ts`: a complete environment is accepted (and `NOMBRE_MAX_PRODUITS: '50'` becomes the number `50`), an environment without `DB_HOST` throws an error that contains `DB_HOST`, and `NODE_ENV: 'prod'` is rejected with `NODE_ENV (isIn)`. Remove the `reflect-metadata` import and note the error message you get.
+</Exercice>
+
+<Exercice numero="10.2" titre="The typo that opens the documentation">
+Before adding `@IsIn` (or with it commented out), launch your compiled marketplace with `NODE_ENV=prod npm run start:prod` and check with `curl -i http://localhost:3000/docs` that the documentation is served (`200`, or a redirect to `/docs/`). Put `@IsIn` back: the same launch must stop with exit code `1` (`echo $?`) and the message that names `NODE_ENV`. Finally, with `NODE_ENV=production`, `/docs` must answer `404` while `GET /api/produits` still works.
+</Exercice>
+
+<Exercice numero="10.3" titre="Start without a .env file">
+Temporarily rename your `.env` to `sauvegarde.env`. Run `npm run build`, then `npx typeorm migration:show -d dist/data-source.js`, passing the five `DB_*` variables in front of the command (`DB_HOST=localhost DB_PORT=5432 … npx typeorm …`): note the `ENOENT` error. Fix `data-source.ts` with `existsSync` and run it again: the list of migrations is displayed. Do the same with `node dist/main.js` (all the variables your validation requires, in front of the command): the application starts without a file. Add `app.enableShutdownHooks()` to `main.ts` (we will put it to the test in exercise 10.12), then put your `.env` back.
+</Exercice>
+
+</Exercices>

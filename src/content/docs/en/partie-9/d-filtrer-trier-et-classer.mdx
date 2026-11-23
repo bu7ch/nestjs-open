@@ -1,0 +1,197 @@
+---
+title: "d · Filtering, sorting and ranking"
+description: "Filters, search and sorting chosen by the client without ever trusting it, then a ranking computed by the database."
+projet: loup-garou
+duree: 60
+prerequis: Section c (pagination); part 5 (TypeORM, relationships).
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+A paginated list isn't enough: the client wants the villages that are **in night phase**, the ones whose name contains "lune" (moon), sorted by name. These choices arrive in the URL, so from the outside: they get validated. And for the player ranking, there is no table to read, you have to **compute**.
+
+## Parameters that extend pagination
+
+```ts title="src/villages/dto/lister-villages.dto.ts"
+export const COLONNES_DE_TRI = { id: 'v.id', nom: 'v.nom', creeLe: 'v.creeLe' } as const;
+export type ChampDeTri = keyof typeof COLONNES_DE_TRI;
+
+export class ListerVillagesDto extends PaginationDto {
+	@ApiPropertyOptional({ description: 'Texte cherché dans le nom (sans tenir compte des majuscules)', maxLength: 50 })
+	@IsOptional()
+	@IsString()
+	@MaxLength(50)
+	recherche?: string;
+
+	@ApiPropertyOptional({ enum: ['jour', 'nuit'] })
+	@IsOptional()
+	@IsIn(['jour', 'nuit'])
+	phase?: 'jour' | 'nuit';
+
+	@ApiPropertyOptional({ enum: Object.keys(COLONNES_DE_TRI), default: 'creeLe' })
+	@IsIn(Object.keys(COLONNES_DE_TRI))
+	tri: ChampDeTri = 'creeLe';
+
+	@ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'desc' })
+	@IsIn(['asc', 'desc'])
+	ordre: 'asc' | 'desc' = 'desc';
+}
+```
+
+The parameters are `recherche` (search), `phase`, `tri` (sort field) and `ordre` (sort direction). `extends PaginationDto` picks up `page` and `limite`, validation **and** documentation. The point that matters most is `COLONNES_DE_TRI` (the sortable columns): an **allowlist**. The client never sends a column name to be used as is, it sends a key (`nom`) and it's your code that knows the SQL column (`v.nom`).
+
+### Why an allowlist?
+
+A `WHERE` value goes through a **parameter** (`:phase`): the database treats it as data, never as SQL. A column name in an `ORDER BY` can't be a parameter. If you paste it into the query, the client writes SQL. We tried it with ``orderBy(`v.${tri}`)``:
+
+| Value of `tri` sent | Result |
+|---|---|
+| `nom` | normal sort |
+| `inconnu` | SQL error: `column v.inconnu does not exist` (a `500`) |
+| `id DESC, (SELECT 1/0)` | SQL error: `division by zero` |
+
+The third line is the worrying one: `1/0` was **executed by the database**. In place of `1/0`, an attacker puts whatever query they want (read another table, slow the database down). The `id; DROP TABLE villages` attempt, for its part, destroyed nothing: the query built that way is invalid (`syntax error`) and the table was intact afterwards. That is not a guarantee, only a failed attempt: a hijacked read is already enough to do damage.
+
+With `find({ order: { [tri]: 'ASC' } })`, TypeORM rejects an unknown name (`EntityPropertyNotFoundError`), but the error is still a `500`: the client should have received a `400`. The allowlist solves both cases: `@IsIn` rejects everything that isn't a known key before it even reaches the service.
+
+## The query
+
+```ts title="src/villages/villages.service.ts" {3,4,6,7}
+async lister(q: ListerVillagesDto) {
+	const requete = this.villages.createQueryBuilder('v');
+	if (q.phase) requete.andWhere('v.phase = :phase', { phase: q.phase });
+	if (q.recherche) requete.andWhere("v.nom ILIKE :motif ESCAPE '\\'", { motif: `%${echapperLike(q.recherche)}%` });
+
+	requete.orderBy(COLONNES_DE_TRI[q.tri], q.ordre === 'asc' ? 'ASC' : 'DESC');
+	if (q.tri !== 'id') requete.addOrderBy('v.id', 'ASC');
+
+	const [donnees, total] = await requete
+		.skip((q.page - 1) * q.limite)
+		.take(q.limite)
+		.getManyAndCount();
+	return creerPage(donnees, total, q.page, q.limite);
+}
+```
+
+- Lines 3 and 4: each filter that is present adds an `AND` condition. The returned `total` counts the **filtered** results: with `?phase=nuit`, `total` is 12 out of our 25 villages, and `totalPages` follows.
+- Line 4: `ILIKE` ignores case (`?recherche=TERCE` finds "Tercelieu").
+- Lines 6 and 7: the requested sort, then the identifier as a tiebreaker.
+
+### Pitfall 1: the tiebreaker that overrides the sort
+
+Line 7 has an `if` that you don't write on the first try. With a plain `.addOrderBy('v.id', 'ASC')`, the request `?tri=id&ordre=desc` came out in **ascending** order: TypeORM keeps a single direction per column, and the `id ASC` tiebreaker, added afterwards, overrode the requested `id DESC`. The "sort by descending id really is descending" test caught it; nothing else would have: no error, just an upside-down list.
+
+### Pitfall 2: `%` and `_` in the search
+
+In `ILIKE`, `%` means "anything" and `_` means "one character". A visitor searching for "100%" would also see "100x", and "Lune_" would find "LuneXRousse". We escape these characters before putting them in the pattern:
+
+```ts title="src/commun/echapper-like.ts"
+export function echapperLike(texte: string): string {
+	return texte.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+```
+
+`ESCAPE '\\'` in the query tells the database that `\` is the escape character. With two villages named "Hameau 100%" and "Hameau 100x", `?recherche=100%25` (the `%` is written `%25` in a URL) returns only the first; with "Lune_Rousse" and "LuneXRousse", `?recherche=Lune_` returns only "Lune_Rousse".
+
+## The ranking: computing with the database
+
+The player ranking isn't stored: it is deduced from the participations. An aggregation query counts, for each player, their games and the ones where they survived:
+
+```ts title="src/classement/classement.controller.ts"
+@Get()
+@ApiOperation({ summary: 'Classement des joueurs par nombre de parties survécues' })
+@ApiPage(LigneClassementDto)
+async classement(@Query() { page, limite }: PaginationDto) {
+	const lignes = await this.participations
+		.createQueryBuilder('p')
+		.innerJoin('p.utilisateur', 'u')
+		.select('u.pseudo', 'pseudo')
+		.addSelect('COUNT(*)::int', 'parties')
+		.addSelect('COUNT(*) FILTER (WHERE p.vivant)::int', 'survies')
+		.groupBy('u.id')
+		.orderBy('survies', 'DESC')
+		.addOrderBy('parties', 'DESC')
+		.addOrderBy('u.id', 'ASC')
+		.offset((page - 1) * limite)
+		.limit(limite)
+		.getRawMany<{ pseudo: string; parties: number; survies: number }>();
+
+	const total = await this.participations
+		.createQueryBuilder('p')
+		.select('COUNT(DISTINCT p."utilisateurId")::int', 'n')
+		.getRawOne<{ n: number }>();
+
+	const donnees = lignes.map((l, i) => ({ rang: (page - 1) * limite + i + 1, ...l }));
+	return creerPage(donnees, total?.n ?? 0, page, limite);
+}
+```
+
+Here `pseudo` is the player's username, `parties` the number of games played, `survies` the number of games survived, and `rang` the rank. Several things change compared to the village list:
+
+- **`getRawMany` instead of `getMany`.** The result is no longer an entity, it's a computed row (`pseudo`, `parties`, `survies`). We use `offset` and `limit` (the equivalents of `skip` and `take` for raw rows) and **we count separately** the number of ranked players.
+- **`::int`.** PostgreSQL returns `COUNT` as text (`'3'`), because of its possible size; we convert it so that the JSON contains a number.
+- **`COUNT(*) FILTER (WHERE p.vivant)`** counts only the living rows of the group (`vivant` means alive): a single query gives games **and** survivals.
+- **The ranking has three criteria** (survivals, then games, then identifier): two tied players are always in the same order, so the pages stay stable.
+- **The rank** is computed from the position: the first item of page 2 with 20 per page is 21st.
+
+On a hand-made dataset, the test checks the ranking rule:
+
+```ts title="test/classement.e2e-spec.ts"
+// ana: 3 games, 3 survivals; bob: 3 games, 1 survival; cleo: 2 games, 1 survival; dan: 1 game, 1 survival
+it('classe par survies, puis parties, puis ancienneté', async () => {
+	const r = await http().get('/api/classement').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([
+		{ rang: 1, pseudo: 'ana', parties: 3, survies: 3 },
+		{ rang: 2, pseudo: 'bob', parties: 3, survies: 1 },
+		{ rang: 3, pseudo: 'cleo', parties: 2, survies: 1 },
+		{ rang: 4, pseudo: 'dan', parties: 1, survies: 1 },
+	]);
+});
+
+it('pagine sans perdre les rangs', async () => {
+	const r = await http().get('/api/classement?limite=2&page=2').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((l: { rang: number; pseudo: string }) => [l.rang, l.pseudo])).toEqual([[3, 'cleo'], [4, 'dan']]);
+	expect(r.body.meta).toEqual({ page: 2, limite: 2, total: 4, totalPages: 2 });
+});
+```
+
+With `bob` and `cleo`, both have **one** survival: it's the number of games (3 against 2) that separates them. Without this second criterion, their order wouldn't be guaranteed.
+
+## Testing the filters
+
+```ts title="test/villages.e2e-spec.ts"
+it('filtre par phase et compte le total filtré', async () => {
+	const r = await http().get('/v2/api/villages?phase=nuit&limite=100').set('Authorization', entete).expect(200);
+	expect(r.body.meta.total).toBe(12);
+	expect(r.body.donnees.every((v: { phase: string }) => v.phase === 'nuit')).toBe(true);
+});
+
+it('tri par id décroissant est bien décroissant', async () => {
+	const r = await http().get('/v2/api/villages?tri=id&ordre=desc&limite=5').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((v: { id: number }) => v.id)).toEqual([25, 24, 23, 22, 21]);
+});
+
+it.each(['tri=motdepasse', 'ordre=up', 'phase=aube'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+```
+
+<Exercices partie={9} de={10} a={12}>
+
+<Exercice numero="9.10" titre="Filter the catalog">
+Add the filters `categorie` (category), `prixMin` and `prixMax` (positive numbers, in the same unit as your price) to `GET /v2/api/produits`, and only show active products. A `prixMin` greater than `prixMax` must give a `400` with an explicit message (`prixMin ne peut pas dépasser prixMax`, "prixMin cannot exceed prixMax"). Write the tests: a combined filter, a total that follows the filter, and the `400`.
+</Exercice>
+
+<Exercice numero="9.11" titre="Sort with an allowlist">
+Add `tri` (`id`, `nom`, `prix`) and `ordre` with an allowlist, like `COLONNES_DE_TRI`. Write a test for `?tri=prix&ordre=desc` and one for `?tri=motdepasse` (`400`). Then, **in a throwaway branch**, paste `tri` directly into `orderBy` and send `id DESC, (SELECT 1/0)`: note the error and explain why it proves a problem. Finally, remove the `if (q.tri !== 'id')` from your tiebreaker and write the test that fails.
+</Exercice>
+
+<Exercice numero="9.12" titre="The vendor ranking">
+Write `GET /api/classement-vendeurs`: for each vendor, the number of orders and the total revenue, from highest to lowest, paginated, with the rank. Use an aggregation (`COUNT`, `SUM`, `groupBy`) and `getRawMany`. Write a test on a hand-made dataset, with two vendors tied on revenue to check your tiebreaker criterion.
+</Exercice>
+
+</Exercices>

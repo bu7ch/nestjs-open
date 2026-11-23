@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { numerosDExercices } from '../src/verifierExercices.ts';
 import { verifierReferences, type PageReference } from '../src/verifierReferences.ts';
 
 const exercice = (n: string) => `<Exercice numero="${n}" titre="T">x</Exercice>`;
@@ -47,16 +48,65 @@ test('les exemples dans des blocs de code sont ignorés', () => {
 	assert.deepEqual(verifierReferences([...base, page('partie-4/a-dto', body)]), []);
 });
 
-test('tout le contenu français du cours a des renvois valides', () => {
-	const racine = join(import.meta.dirname, '..', 'src', 'content', 'docs');
+test('renvois en anglais : formules anglaises vérifiées dans la langue de la page', () => {
+	const baseEn = [
+		page('en/partie-3/a-installer', exercice('3.1')),
+		page('en/partie-3/d-injection', exercice('3.12')),
+	];
+	const valides = [
+		...baseEn,
+		page('en/partie-3/e-suite', 'See exercises 3.1 and 3.12, part 3, section d, and section a of part 3.', 'Sections a and d.'),
+	];
+	assert.deepEqual(verifierReferences(valides), []);
+	const erreurs = verifierReferences([
+		...baseEn,
+		page('en/partie-4/a-dto', 'See exercise 3.99, exercises 3.1 to 3.50 and part 3, section z.', 'Section q.'),
+	]);
+	assert.equal(erreurs.length, 4);
+});
+
+test('les renvois ne passent pas d\'une langue à l\'autre', () => {
+	const erreurs = verifierReferences([
+		page('partie-3/a-installer', exercice('3.1')),
+		page('en/partie-4/a-dto', 'See exercise 3.1.'),
+	]);
+	assert.deepEqual(erreurs, ['en/partie-4/a-dto : l\'exercice 3.1 n\'existe pas.']);
+});
+
+/** Pages d'une langue : le français à la racine de `docs`, l'anglais sous `docs/en`. */
+function pagesDuCours(langue: 'fr' | 'en'): PageReference[] {
+	const racine = join(import.meta.dirname, '..', 'src', 'content', 'docs', langue === 'en' ? 'en' : '.');
+	const prefixe = langue === 'en' ? 'en/' : '';
 	const pages: PageReference[] = [];
 	for (const nom of readdirSync(racine).filter((n) => /^partie-\d+$/.test(n))) {
 		for (const fichier of readdirSync(join(racine, nom)).filter((f) => /\.mdx?$/.test(f))) {
 			const source = readFileSync(join(racine, nom, fichier), 'utf8');
 			const prerequis = /^prerequis: (.*)$/m.exec(source)?.[1];
-			pages.push({ id: `${nom}/${fichier.replace(/\.mdx?$/, '')}`, body: source, prerequis });
+			pages.push({ id: `${prefixe}${nom}/${fichier.replace(/\.mdx?$/, '')}`, body: source, prerequis });
 		}
 	}
+	return pages;
+}
+
+test('tout le contenu français du cours a des renvois valides', () => {
+	const pages = pagesDuCours('fr');
 	assert.ok(pages.length > 50, 'le contenu du cours doit être trouvé');
 	assert.deepEqual(verifierReferences(pages), []);
+});
+
+test('tout le contenu anglais du cours a des renvois valides', () => {
+	const pages = pagesDuCours('en');
+	assert.ok(pages.length > 50, 'le contenu anglais du cours doit être trouvé');
+	assert.deepEqual(verifierReferences(pages), []);
+});
+
+test('le cours anglais couvre les mêmes pages et les mêmes exercices que le français', () => {
+	const cle = (p: PageReference) => p.id.replace(/^en\//, '');
+	const fr = new Map(pagesDuCours('fr').map((p) => [cle(p), p]));
+	const en = new Map(pagesDuCours('en').map((p) => [cle(p), p]));
+	assert.deepEqual([...fr.keys()].filter((k) => !en.has(k)), [], 'pages françaises sans version anglaise');
+	assert.deepEqual([...en.keys()].filter((k) => !fr.has(k)), [], 'pages anglaises sans version française');
+	for (const [id, page] of fr) {
+		assert.deepEqual(numerosDExercices(en.get(id)!.body), numerosDExercices(page.body), `exercices différents dans ${id}`);
+	}
 });

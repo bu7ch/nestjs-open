@@ -1,0 +1,97 @@
+---
+title: "b · Asynchronous code: callbacks, promises and async/await"
+description: "Why JavaScript is asynchronous, promises, then async/await."
+duree: 45
+prerequis: Section a (modern JavaScript).
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Reading a file, querying a database, calling another API: these operations take time. A backend server can't stay stuck waiting. It has to be able to handle other requests in the meantime. That is why these operations are **asynchronous**.
+
+## Callbacks, and their problem
+
+The first way to handle asynchronous code in JavaScript: pass a function to run once the result is ready.
+
+```js
+chargerJoueur(id, (joueur) => {
+	console.log(joueur.pseudo);
+});
+```
+
+Here `chargerJoueur` means "load player", and `joueur` and `pseudo` are the player and their nickname. This works, but chaining several asynchronous calls inside each other quickly becomes unreadable. This is called *callback hell*. Modern JavaScript has a better solution.
+
+## Promises
+
+A **promise** (`Promise`) represents a value that will be available later. It has three states: pending, *fulfilled* (with a value) or *rejected* (with an error).
+
+Let's rewrite `chargerJoueur` so that it returns a promise, instead of waiting for a callback:
+
+```js
+function chargerJoueur(id) {
+	return new Promise((resolve, reject) => {
+		setTimeout(() => {
+			if (id) resolve({ id, pseudo: 'Clémence' });
+			else reject(new Error('id manquant'));
+		}, 100);
+	});
+}
+
+chargerJoueur(1)
+	.then((joueur) => console.log(joueur.pseudo))
+	.catch((erreur) => console.error(erreur.message));
+```
+
+`.then()` runs if the promise is fulfilled, `.catch()` if it is rejected.
+
+## `async`/`await`
+
+`async`/`await` is a syntax that makes asynchronous code as readable as synchronous code. An `async` function always returns a promise, and `await` waits for a promise to be fulfilled before moving on.
+
+```js
+async function afficherJoueur(id) {
+	try {
+		const joueur = await chargerJoueur(id);
+		console.log(joueur.pseudo);
+	} catch (erreur) {
+		console.error(erreur.message);
+	}
+}
+```
+
+`await` can only be used inside an `async` function. Errors are handled with a plain `try`/`catch`, just like synchronous code.
+
+## Running several promises in parallel
+
+If you are waiting for several independent promises, don't chain them with several `await`s: they would wait one after the other. `Promise.all` starts them at the same time.
+
+```js
+async function chargerVillage(idsJoueurs) {
+	const joueurs = await Promise.all(idsJoueurs.map((id) => chargerJoueur(id)));
+	return joueurs;
+}
+```
+
+<Exercices partie={1} de={4} a={7}>
+
+<Exercice numero="1.4" titre="A simulated promise">
+Write a function `attendre(ms)` that returns a promise fulfilled after `ms` milliseconds (use `setTimeout` and `resolve`, with no value). Use it with `.then()` to print a message after one second.
+</Exercice>
+
+<Exercice numero="1.5" titre="async/await and Promise.all">
+Rewrite the previous exercise with `async`/`await`. Then write a function that waits for *two* different delays (for example 500 ms and 800 ms) **in parallel** with `Promise.all`, and prints the total elapsed time. It should be close to 800 ms, not 1300 ms.
+</Exercice>
+
+<Exercice numero="1.6" titre="Promisify a callback">
+Write a callback-style function `chargerJoueur(id, callback)`, modeled on the example at the start of the section: it simulates a delay with `setTimeout`, then calls `callback(joueur)`. Then write `chargerJoueurPromesse(id)`, which does the same thing but returns a `Promise` instead of taking a callback. This is called *promisifying*. Use it with `await`.
+</Exercice>
+
+<Exercice numero="1.7" titre="Handle an error">
+Write an `async` function `chargerJoueurAvecRepli(id)` that calls the `chargerJoueurPromesse` from the previous exercise. If the promise is rejected (for example because `id` is missing), catch the error with `try`/`catch` and return `{ pseudo: 'Invité' }` instead, rather than letting the program crash.
+</Exercice>
+
+</Exercices>

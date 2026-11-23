@@ -1,0 +1,104 @@
+---
+title: "c · TypeScript, the basics"
+description: "Install TypeScript, basic types, interfaces."
+duree: 45
+prerequis: Section b (asynchronous code).
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**TypeScript** adds types to JavaScript. It doesn't run directly: a compiler (`tsc`) turns it into JavaScript, checking along the way that the types are respected. The benefit: a mistake like calling `.toUpperCase()` on a number is caught before you even run the program, not in production. NestJS is written entirely in TypeScript.
+
+## Installing TypeScript
+
+In a folder of your choice, install the compiler:
+
+```bash
+npm install --save-dev typescript
+```
+
+Then write a `.ts` file, compile it, and run the resulting JavaScript:
+
+```bash
+npx tsc mon-fichier.ts
+node mon-fichier.js
+```
+
+You don't need a `tsconfig.json` for these exercises: without one, `tsc` compiles a single file with default settings that work just fine. You will create one with the NestJS CLI in part 3, and its own settings will replace these.
+
+## Basic types
+
+```ts
+const pseudo: string = 'Clémence';
+const tour: number = 3;
+const estVivant: boolean = true;
+const joueurs: string[] = ['Clémence', 'Yanis'];
+```
+
+In practice, you will rarely write these annotations on simple variables: TypeScript **infers** the type from the value. Annotations become useful on function parameters, which TypeScript can't guess:
+
+```ts
+function crier(message: string): string {
+	return message.toUpperCase();
+}
+```
+
+Here, the first `string` types the `message` parameter, and the one after the parentheses types what the function returns (`crier` means "shout").
+
+## Unions and type aliases
+
+A **union** allows several possible types, with `|`:
+
+```ts
+type Role = 'loup-garou' | 'villageois' | 'voyante' | null;
+```
+
+`Role` (the in-game role) is a **type alias**: a reusable name for a type, here a closed list of possible values (with fewer typos than if `role` were just a `string`).
+
+## Interfaces
+
+An **interface** describes the shape of an object: which fields, with which types.
+
+```ts
+interface Joueur {
+	pseudo: string;
+	role: Role;
+	votes?: number; // the ? makes the field optional
+}
+
+function presenter(joueur: Joueur): string {
+	return `${joueur.pseudo} (${joueur.role ?? 'rôle inconnu'})`;
+}
+```
+
+If you call `presenter({ pseudo: 'Clémence' })`, without a `role`, TypeScript refuses to compile: `role` is not optional in the interface. This is the kind of error you would rather see right away than in the middle of a game.
+
+<Exercices partie={1} de={8} a={11}>
+
+<Exercice numero="1.8" titre="Type a village">
+Write an interface `Village` with a `nom` field (`string`) and a `joueurs` field (an array of `Joueur`, the interface above). Write a function `compterLoups(village: Village): number` that returns the number of players whose `role` is `'loup-garou'`.
+</Exercice>
+
+<Exercice numero="1.9" titre="Fix the types">
+This file doesn't compile. Fix the type annotations without changing the behavior:
+
+```ts
+function ajouterVote(votes: string): number {
+  return votes + 1;
+}
+```
+</Exercice>
+
+<Exercice numero="1.10" titre="A union of phases">
+Declare a type alias `Phase`: `'jour' | 'nuit'`. Write a function `phaseSuivante(phase: Phase): Phase` that returns the other phase (`'jour'` gives `'nuit'`, and the other way around). Check that TypeScript rejects `phaseSuivante('matin')`.
+</Exercice>
+
+<Exercice numero="1.11" titre="An optional parameter">
+Write a function `presenterVillage(nom: string, tour?: number): string` that returns `` `${nom}, tour ${tour}` `` if `tour` is provided, and just `nom` otherwise. Check that calling it with a single argument compiles without errors.
+</Exercice>
+
+</Exercices>

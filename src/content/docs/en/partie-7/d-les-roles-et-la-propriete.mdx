@@ -1,0 +1,189 @@
+---
+title: "d · Roles and ownership"
+description: "Authorize based on the user's role, and on what belongs to them."
+projet: loup-garou
+duree: 60
+prerequis: Section c (protecting routes).
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+The guard from section c knows **who** is calling. It doesn't yet know what that person is allowed to do: for now, a logged-in player can do everything an administrator can. This is the step from authentication to **authorization**, and you need to tell two refusals apart:
+
+- **`401 Unauthorized`**: we don't know who you are (no token, invalid token). Despite its name, this is an identification problem.
+- **`403 Forbidden`**: we know who you are, and you aren't allowed. Logging in again won't change anything.
+
+## A decorator and a guard for roles
+
+The principle is the same as `@Public()`: a decorator attaches a piece of information to the route, and a guard reads it.
+
+```ts title="src/auth/roles.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+
+export const ROLES_CLE = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES_CLE, roles);
+```
+
+```ts title="src/auth/roles.guard.ts" {16,18,19,20}
+import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+import { ROLES_CLE } from './roles.decorator.js';
+import type { RequeteAuthentifiee } from './types.js';
+
+@Injectable()
+export class RolesGuard implements CanActivate {
+	constructor(private readonly reflector: Reflector) {}
+
+	canActivate(contexte: ExecutionContext): boolean {
+		const rolesAutorises = this.reflector.getAllAndOverride<Role[] | undefined>(ROLES_CLE, [
+			contexte.getHandler(),
+			contexte.getClass(),
+		]);
+		if (!rolesAutorises) return true;
+
+		const utilisateur = contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur;
+		if (!utilisateur || !rolesAutorises.includes(utilisateur.role)) {
+			throw new ForbiddenException('Rôle insuffisant');
+		}
+		return true;
+	}
+}
+```
+
+- Line 16: a route without `@Roles(...)` requires no role: the guard lets it through (authentication, for its part, is still required by `AuthGuard`).
+- Lines 18 to 20: the identity that `AuthGuard` stored on the request must exist **and** have a role from the list, otherwise `403`. The message `Rôle insuffisant` means "insufficient role".
+
+We register it next to the first one, with `APP_GUARD`:
+
+```ts title="src/auth/auth.module.ts" {4}
+providers: [
+	AuthService,
+	{ provide: APP_GUARD, useClass: AuthGuard },
+	{ provide: APP_GUARD, useClass: RolesGuard },
+],
+```
+
+**Order matters.** Global guards run in the order they're declared, and `RolesGuard` reads `requete.utilisateur`, which only `AuthGuard` fills in. Swap the two lines, and `RolesGuard` goes first, finds nobody, and refuses everyone, administrators included:
+
+```text
+Error: expected 401 "Unauthorized", got 403 "Forbidden"
+Error: expected 200 "OK", got 403 "Forbidden"
+```
+
+To restrict a route to administrators, you now just decorate it:
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Controller('api/utilisateurs')
+export class UtilisateursController {
+	constructor(private readonly utilisateursService: UtilisateursService) {}
+
+	@Roles('admin')
+	@Get()
+	lister() {
+		return this.utilisateursService.lister();
+	}
+}
+```
+
+There is deliberately no route to promote yourself to administrator: that would be the perfect vulnerability. The first administrator is created directly in the database, or in your test-data script:
+
+```sql
+UPDATE utilisateurs SET role = 'admin' WHERE pseudo = 'Chef';
+```
+
+## The role is frozen in the token
+
+A subtle point: the role that `RolesGuard` reads comes from the **token**, issued at login. Promote a player to administrator in the database, and their current token keeps saying `joueur` until it expires: they'll have to log in again to get an up-to-date token. Conversely, a demoted administrator keeps their rights until their token expires. That's one more reason for a short lifetime, and the trade-off to know about with stateless JWT: you save a database query on every call, and you lose the freshness of the information.
+
+## What belongs to you
+
+The role answers "are you allowed to do this **kind** of action?". It doesn't answer "are you allowed to do it on **this resource**?". A player can join a village, but only for themselves.
+
+Look at the `rejoindre` route (the "join" route) from part 5: it received `utilisateurId` in the request body. With authentication, that's a vulnerability: any logged-in player could sign up **anyone** to a village, just by changing that number. The rule is to **never** trust an identity supplied by the client when the server already knows it, and the token tells the server:
+
+```ts title="src/villages/villages.controller.ts" {1,9,11}
+@Roles('admin')
+@Post()
+creer(@Body() dto: CreerVillageDto) { /* … */ }
+
+@Post(':id/rejoindre')
+rejoindre(
+	@Param('id', ParseIntPipe) id: number,
+	@Body() dto: RejoindreVillageDto,
+	@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees,
+) {
+	return this.villagesService.rejoindre(id, utilisateur.id, dto.role);
+}
+```
+
+```ts title="src/villages/dto/rejoindre-village.dto.ts"
+import { IsIn } from 'class-validator';
+
+export class RejoindreVillageDto {
+	@IsIn(['loup-garou', 'villageois', 'voyante'])
+	role: string;
+}
+```
+
+Creating a village is now restricted to administrators (line 1), and the identity of whoever joins comes from the token (lines 9 and 11). The DTO no longer contains `utilisateurId`: thanks to `forbidNonWhitelisted` (part 4), a client that tries to send it anyway gets `property utilisateurId should not exist`.
+
+## Testing
+
+```ts title="test/roles.e2e-spec.ts"
+it('refuse un joueur sur une route réservée aux admins (403)', async () => {
+	await creerCompte('Joueur1');
+	const jeton = await jetonDe('Joueur1');
+	const reponse = await http().get('/api/utilisateurs').set('Authorization', jeton).expect(403);
+	expect(reponse.body.message).toBe('Rôle insuffisant');
+});
+
+it('répond 401, pas 403, à quelqu\'un qui n\'est pas connecté', async () => {
+	await http().get('/api/utilisateurs').expect(401);
+});
+
+it('garde l\'ancien rôle dans un jeton déjà émis, jusqu\'à la prochaine connexion', async () => {
+	await creerCompte('Promu');
+	const ancien = await jetonDe('Promu');
+	await promouvoirAdmin('Promu');
+
+	await http().get('/api/utilisateurs').set('Authorization', ancien).expect(403);
+	const recent = await jetonDe('Promu');
+	await http().get('/api/utilisateurs').set('Authorization', recent).expect(200);
+});
+
+it('inscrit le joueur connecté, jamais celui qu\'on désigne dans le corps', async () => {
+	// … Alice and Bob exist, a village exists
+	await http().post('/api/villages/1/rejoindre').set('Authorization', jetonAlice).send({ role: 'voyante' }).expect(201);
+
+	const reponse = await http().post('/api/villages/1/rejoindre').set('Authorization', jetonBob)
+		.send({ role: 'villageois', utilisateurId: 2 }).expect(400);
+	expect(reponse.body.message).toContain('property utilisateurId should not exist');
+
+	const village = await http().get('/api/villages/1').set('Authorization', jetonBob).expect(200);
+	expect(village.body.participations.map((p: { utilisateur: { pseudo: string } }) => p.utilisateur.pseudo)).toEqual(['Alice']);
+});
+```
+
+`creerCompte`, `jetonDe` and `promouvoirAdmin` are small functions in the test file: the first signs a player up, the second logs them in and returns `Bearer <token>`, and the third changes their role in the database with an `UPDATE`. The third test documents the trade-off from the previous section: it's a behavior we choose to accept, so we might as well write it down.
+
+<Exercices partie={7} de={12} a={14}>
+
+<Exercice numero="7.12" titre="Three roles">
+Add `@Roles()` and `RolesGuard` to your marketplace, registered with `APP_GUARD` **after** `AuthGuard`. Add `GET /api/comptes`, restricted to `admin`, which lists the accounts (never returning the hashes). Write the e2e tests: a buyer gets `403`, a visitor without a token gets `401` (and not `403`), an admin gets `200`. Switch an account to admin with a SQL `UPDATE`, then log in again.
+</Exercice>
+
+<Exercice numero="7.13" titre="Guard order">
+Swap the two `APP_GUARD`s and rerun the e2e tests. Note the codes you get in place of the expected `401`s and `200`s, and explain why an administrator is refused. Put the order back.
+</Exercice>
+
+<Exercice numero="7.14" titre="Only edit your own products">
+A product belongs to a vendor, who belongs to an account (add this relationship to `Vendeur`, with its migration; the course has no route to attach a vendor to an account: in your tests, do it with `save` or an `UPDATE`). Add `PATCH /api/produits/:id`, which renames a product: the owner and an `admin` can do it, another vendor gets `403` (`Ce produit ne t'appartient pas`, meaning "this product doesn't belong to you"), and an unknown product gets `404`. Test with two vendor accounts, and with a third one switched to `admin`. Accept no owner identifier in the request body.
+</Exercice>
+
+</Exercices>

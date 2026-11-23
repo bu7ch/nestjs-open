@@ -1,0 +1,123 @@
+---
+title: "b · The repository"
+description: "Create, read, update and delete rows with TypeORM's repository."
+projet: loup-garou
+duree: 55
+prerequis: Section a (PostgreSQL and TypeORM).
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+An entity's repository offers everything you need to read and write its rows. All its methods are **asynchronous**: they talk to the database, which takes time, so they return a promise. Part 1, section b, comes in handy again.
+
+First add a DTO to create a user (part 4: `@IsString()` and `@IsNotEmpty()`), then complete the service:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {16,22,23,28,29,33}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { CreerUtilisateurDto } from './dto/creer-utilisateur.dto.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+
+	async trouverUn(id: number) {
+		const utilisateur = await this.utilisateurs.findOneBy({ id });
+		if (!utilisateur) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+		return utilisateur;
+	}
+
+	creer(dto: CreerUtilisateurDto) {
+		const utilisateur = this.utilisateurs.create(dto);
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async modifierPseudo(id: number, pseudo: string) {
+		const utilisateur = await this.trouverUn(id);
+		utilisateur.pseudo = pseudo;
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async supprimer(id: number) {
+		const resultat = await this.utilisateurs.delete(id);
+		if (resultat.affected === 0) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+	}
+}
+```
+
+Each highlighted method deserves a word (the method names mean: find all, find one, create, change the username, delete):
+
+- `findOneBy({ id })` returns the row, or `null` if it doesn't exist. It's up to you to turn that `null` into a `404`, as with the in-memory array in part 3.
+- `create(dto)` builds an instance of the entity **without** touching the database. `save(...)` writes it, and hands it back with its freshly assigned `id`.
+- Called on an instance that already has an `id`, `save` doesn't create a new row: it **updates** the existing one. That's what `modifierPseudo` does.
+- `delete(id)` returns an object whose `affected` counts the deleted rows: `0` means no row had that `id`.
+
+The controller brings nothing new compared to part 3: `@Get(':id')`, `@Post()`, `@Patch(':id')` and `@Delete(':id')` call these methods, with `ParseIntPipe` on the `id`. For `DELETE`, add `@HttpCode(204)`: "deleted, nothing to return".
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Delete(':id')
+@HttpCode(204)
+async supprimer(@Param('id', ParseIntPipe) id: number) {
+	await this.utilisateursService.supprimer(id);
+}
+```
+
+Notice what this switch to the database does **not** change: the controller didn't move. `trouverTous()` now returns a promise instead of an array, and NestJS waits for it on its own before responding. That's the point of the controller/service separation from part 3: only the service knows where the data comes from.
+
+## Filter, sort, limit
+
+`find` accepts options so you only fetch what you need:
+
+```ts
+this.utilisateurs.find({
+	where: { pseudo: 'LouveGrise' },
+	order: { id: 'ASC' },
+	take: 10,
+});
+```
+
+`where` filters, `order` sorts, `take` limits the number of rows (the `limite` (limit) query parameter of the `DefaultValuePipe` from part 4, section c, finally finds its place here). And to read only some columns, use `select: { pseudo: true }`.
+
+## Columns have options
+
+`@Column()` accepts an options object. You've already seen the simple case; here are two others:
+
+```ts
+@Column({ default: true })
+vivant: boolean;
+
+@Column({ type: 'numeric', precision: 10, scale: 2 })
+prix: number;
+```
+
+`default` gives a value to rows created without one (`vivant` means alive). `type: 'numeric'` asks for an exact decimal, with `precision` digits in total, `scale` of them after the decimal point. It's the right type for money, unlike a floating-point number, which rounds. A surprise awaits you: PostgreSQL returns this type as a **string** (`"129.90"`), not a number, so it never loses precision. It's not a bug.
+
+<Exercices partie={5} de={5} a={8}>
+
+<Exercice numero="5.5" titre="A vendor by its identifier">
+Add `GET /api/vendeurs/:id`, with `findOneBy` and `ParseIntPipe`. Return a `NotFoundException` if the vendor doesn't exist. Check that an unknown identifier gives a `404`, and that an identifier that isn't a number gives a `400`.
+</Exercice>
+
+<Exercice numero="5.6" titre="Rename a vendor">
+Add `PATCH /api/vendeurs/:id`, which changes the `nom`: find the vendor (with a `404` if it doesn't exist), change its property, then call `save`. Check with a `GET` that the new name is really in the database.
+</Exercice>
+
+<Exercice numero="5.7" titre="Delete a vendor">
+Add `DELETE /api/vendeurs/:id` with `@HttpCode(204)`, relying on `affected` to return a `404` if nothing was deleted. Check that a second `DELETE` on the same `id` does give a `404`.
+</Exercice>
+
+<Exercice numero="5.8" titre="Products leave memory">
+Create the `Produit` entity (`id`, `nom`, `prix` as `numeric`, `categorie`) and replace the in-memory array in `ProduitsService` with its repository. **All** the routes from parts 3 and 4 must keep working: the list with `?limite=` (`take`), `GET /api/produits/:id`, `GET /api/produits/categorie/:categorie` (`where`), the list of categories without duplicates (exercise 3.11: `find` with `select`, then `Set`), and the validated creation with its `NOMBRE_MAX_PRODUITS` limit (hint: `count()`). Remove `variantes` from the DTO: they will come back in 5.11, as a real table (the checks from exercises 4.2, 4.5 and 4.7 on that field no longer apply until then). Name the table `produits` (`@Entity('produits')`) and put the entity in a `*.entity.ts` file; do the same for `variantes` (5.11) and `lignes_commande` (5.12). Check that `prix` comes back as a string, and write down why.
+</Exercice>
+
+</Exercices>

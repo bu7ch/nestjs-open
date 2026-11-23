@@ -1,0 +1,191 @@
+---
+title: "a · Documenting with Swagger"
+description: "Documentation generated from your code, tested, that any developer can try in their browser."
+projet: loup-garou
+duree: 50
+prerequis: Part 4 (DTOs and validation), part 7 (token authentication), part 6 (end-to-end tests).
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Your API now has villages, participations and authentication. To use it, a front-end developer needs to know: which routes exist, which parameters they accept, what they return, which errors to expect. As long as that lives in your head or in your code, they have to ask you every time.
+
+**OpenAPI** is a standard format (a JSON file) that describes an HTTP API. **Swagger UI** is a web page that reads that file and makes it readable, with a "Try it out" button on every route. The `@nestjs/swagger` module builds the file **from your code**: your controllers and your DTOs. So the documentation can't, in principle, say anything other than what the API does.
+
+## Installing and publishing
+
+```bash
+npm install @nestjs/swagger
+```
+
+The module relies on `class-validator` and `class-transformer`, already installed since part 4. We isolate its configuration in a function, like `configurerApp` in part 6 (the function that configures the app), so that tests can call it too:
+
+```ts title="src/configurer-swagger.ts"
+import { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+
+export function configurerSwagger(app: INestApplication) {
+	const config = new DocumentBuilder()
+		.setTitle('API Loup-Garou')
+		.setDescription('Villages, participations et classement.')
+		.setVersion('2.0')
+		.addBearerAuth()
+		.build();
+	const document = SwaggerModule.createDocument(app, config);
+	SwaggerModule.setup('docs', app, document);
+	return document;
+}
+```
+
+```ts title="src/main.ts" {3,4}
+const app = await NestFactory.create(AppModule);
+configurerApp(app);
+configurerSwagger(app);
+await app.listen(process.env.PORT ?? 3000);
+```
+
+Start the application: the interface is at `http://localhost:3000/docs`, and the raw OpenAPI file at `http://localhost:3000/docs-json`. `addBearerAuth()` adds an **Authorize** button where you paste a JWT (part 7): Swagger UI will then send it in the `Authorization: Bearer …` header of every attempt.
+
+Two things to know right away, checked on a real project:
+
+- **Order matters.** `configurerSwagger` must be called **before** the application starts. Called after `app.init()`, it generates the document but `/docs` answers `404`. In `main.ts`, before `listen`, all is well; in a test, you call it before `init` (we do it below).
+- **`/docs` is not protected by your `AuthGuard`.** The interface and the file answer `200` without a token, even with the global guard from part 7. That's expected: Swagger registers its routes itself, outside the controllers. It's up to you to decide whether the documentation should be public. A simple solution: only call `configurerSwagger` if `process.env.NODE_ENV !== 'production'`.
+
+## Describing the routes
+
+With no decorators at all, Swagger already lists your routes and their parameters. But it doesn't know what they do, or what they return. We help it with decorators:
+
+```ts title="src/villages/villages.controller.ts" {1,2,8,9}
+@ApiTags('villages')
+@ApiBearerAuth()
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly service: VillagesService) {}
+
+	@Get(':id')
+	@ApiOperation({ summary: 'Détail d\'un village' })
+	@ApiOkResponse({ type: VillageReponseDto })
+	trouver(@Param('id', ParseIntPipe) id: number) {
+		return this.service.trouver(id);
+	}
+}
+```
+
+- Line 1: `@ApiTags` groups the routes in the interface.
+- Line 2: `@ApiBearerAuth` says that the routes of this controller require a token (it only **documents**: it's your `AuthGuard` that actually protects them). Don't put it on a route marked `@Public()`.
+- Lines 8 and 9: a summary and the type of the successful response.
+
+The response type is a class, described with `@ApiProperty`:
+
+```ts title="src/villages/dto/village-reponse.dto.ts"
+export class VillageReponseDto {
+	@ApiProperty({ example: 12 }) id: number;
+	@ApiProperty({ example: 'Village de Tercelieu' }) nom: string;
+	@ApiProperty({ enum: ['jour', 'nuit'], example: 'jour' }) phase: 'jour' | 'nuit';
+	@ApiProperty({ type: String, format: 'date-time' }) creeLe: Date;
+}
+```
+
+Why a class separate from the `Village` entity? Because the response is a **contract** with the clients, and the entity is a detail of your database. If tomorrow you add an internal column to `Village`, the documentation doesn't have to mention it.
+
+For **input** DTOs (the body of a `POST`, the query parameters), it's the same thing:
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	@ApiProperty({ description: 'Nom affiché du village', minLength: 3, maxLength: 40, example: 'Village de Tercelieu' })
+	@IsString()
+	@MinLength(3)
+	@MaxLength(40)
+	nom: string;
+
+	@ApiProperty({ enum: ['jour', 'nuit'], default: 'jour' })
+	@IsIn(['jour', 'nuit'])
+	phase: 'jour' | 'nuit' = 'jour';
+}
+```
+
+Without `@ApiProperty`, the class shows up in the document with `"properties": {}`: it exists, but it's empty, and Swagger UI will show a `{}` body to send. The `class-validator` decorators (`@MinLength`…) have **no** effect on the documentation: they validate, but they don't describe. So you have to say `minLength: 3` twice (see below for a way to avoid the repetition).
+
+A DTO that **inherits** from another one also inherits its documentation: `ListerVillagesDto extends PaginationDto` (sections c and d) shows `page` and `limite` in the interface, without copying anything.
+
+## The CLI plugin: handy, but double-edged
+
+The Nest CLI can fill in these decorators for you, at compile time: it reads the TypeScript types, the `class-validator` decorators and the comments. You enable it in `nest-cli.json`:
+
+```json title="nest-cli.json" {5}
+{
+	"collection": "@nestjs/schematics",
+	"sourceRoot": "src",
+	"compilerOptions": {
+		"plugins": [{ "name": "@nestjs/swagger", "options": { "introspectComments": true } }]
+	}
+}
+```
+
+With that, a DTO without any `@ApiProperty`:
+
+```ts
+export class CreerVillageDto {
+	/** Displayed name of the village */
+	@IsString() @MinLength(3) @MaxLength(40)
+	nom: string;
+
+	@IsIn(['jour', 'nuit'])
+	phase: 'jour' | 'nuit' = 'jour';
+}
+```
+
+gives, after `nest build`, the `nom` schema (with its description taken from the comment, `minLength: 3` and `maxLength: 40` taken from the decorators) and `phase` (with its `default` and its `enum`).
+
+The catch: **the plugin only runs in the CLI's compilation.** Vitest compiles your code itself (part 6), without going through the CLI. The same DTO gives, in a test, `{"type":"object","properties":{}}`: empty. A test that compares the documentation to a reference (see below) would therefore see documentation **different** from that of the running application. In this course, we write the `@ApiProperty` decorators by hand: it's longer, but the result is the same everywhere. The plugin remains an option if you accept testing the documentation only on the compiled code.
+
+## Testing the documentation
+
+The documentation is part of your API, so it gets tested like the rest. We generate the document in a test (before `init`, as we saw) and check what matters:
+
+```ts title="test/swagger.e2e-spec.ts"
+beforeAll(async () => {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	configurerApp(app);
+	document = configurerSwagger(app);
+	await app.init();
+});
+
+it('décrit les routes', () => {
+	expect(Object.keys(document.paths)).toContain('/api/villages/{id}');
+	expect(document.paths['/api/villages/{id}']?.get?.summary).toBe('Détail d\'un village');
+});
+
+it('déclare l\'authentification par jeton', () => {
+	expect(document.components?.securitySchemes).toHaveProperty('bearer');
+});
+
+it('sert l\'interface sur /docs et le JSON sur /docs-json, sans jeton', async () => {
+	await request(app.getHttpServer()).get('/docs').expect(200);
+	const json = await request(app.getHttpServer()).get('/docs-json').expect(200);
+	expect(json.body.info.title).toBe('API Loup-Garou');
+});
+```
+
+The last section of this part goes further: freezing the whole document in a file, so that **any** change to the API is visible in code review.
+
+<Exercices partie={9} de={1} a={3}>
+
+<Exercice numero="9.1" titre="Publish the marketplace documentation">
+Install `@nestjs/swagger`, write `configurerSwagger` for your marketplace (title, description, token authentication) and call it in `main.ts`. Open `/docs`, click **Authorize**, paste a token obtained from your login route (part 7) and try a protected route from the interface.
+</Exercice>
+
+<Exercice numero="9.2" titre="Describe the catalog data">
+Create a `ProduitReponseDto` (the product response) with `@ApiProperty` (description and example for each field, including the price) and wire it to the catalog routes with `@ApiOkResponse`. Add `@ApiTags` and `@ApiBearerAuth` to your controllers, except on the `@Public()` routes. Then deliberately remove the `@ApiProperty` decorators from a DTO, look at `/docs-json`, and note what becomes of its schema.
+</Exercice>
+
+<Exercice numero="9.3" titre="Test the documentation">
+Write an end-to-end test that generates the document before `app.init()` and checks: the title, the presence of three of your routes, the authentication scheme, and the fact that `/docs` answers without a token. Then move the `configurerSwagger` call **after** `app.init()` and note what `/docs` returns. Finally, decide your marketplace's policy (documentation public or not in production) and apply it with `NODE_ENV`.
+</Exercice>
+
+</Exercices>

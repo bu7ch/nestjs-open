@@ -35,7 +35,7 @@ const gabaritCompte = {
 	<div class="entete">
 		<h2 id={id}>{titre}</h2>
 		<div class="etiquettes">
-			<span class="compte-fait">{gabaritCompte.plusieurs.replace('__N__', '0')}</span>
+			<span class="compte-fait" aria-live="polite">{gabaritCompte.plusieurs.replace('__N__', '0')}</span>
 			{projet && <span class:list={['badge', projet]}>{t(`lecon.projet.${projet}`)}</span>}
 		</div>
 	</div>
@@ -172,10 +172,10 @@ const gabaritCompte = {
 		border-radius: 10px;
 		font-family: var(--sl-font-mono);
 		font-size: 0.875rem;
-		color: #e6e9f2;
+		color: var(--nj-code-text);
 	}
 	.test-label {
-		color: #a3abc0;
+		color: var(--nj-code-text-muted);
 	}
 	.test code {
 		padding: 0;

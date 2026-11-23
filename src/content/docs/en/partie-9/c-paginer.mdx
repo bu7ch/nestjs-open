@@ -1,0 +1,227 @@
+---
+title: "c · Paginating lists"
+description: "Splitting a list into pages, returning the total, and knowing when cursor pagination is better."
+projet: loup-garou
+duree: 60
+prerequis: Sections a and b (documentation, versions); part 4 (validation); part 5 (TypeORM).
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`GET /api/villages` returns **all** the villages. With 25, nobody complains. With 100,000, the response is huge, slow to build, and the front end only displays twenty of them. **Pagination** splits the list: the client asks for a page, with a size, and receives that chunk plus enough information to know how many are left.
+
+Thanks to section b, we can change the shape of the response without breaking anyone: everything that follows lives under **`/v2/api/villages`**.
+
+## The parameters: `page` and `limite`
+
+The `limite` parameter is the page size (the limit):
+
+```ts title="src/commun/pagination.dto.ts"
+export class PaginationDto {
+	@ApiPropertyOptional({ description: 'Numéro de la page, à partir de 1', minimum: 1, default: 1 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	page: number = 1;
+
+	@ApiPropertyOptional({ description: 'Nombre d\'éléments par page', minimum: 1, maximum: 100, default: 20 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	@Max(100)
+	limite: number = 20;
+}
+```
+
+Three details matter:
+
+- **`@Type(() => Number)`.** In a URL, `?page=2` arrives as the **text** `"2"`. Without this line, `@IsInt()` rejects the value, with a baffling message: the request `page=2` fails with `page must not be less than 1` **and** `page must be an integer number`.
+- **The default values** (`= 1`, `= 20`): a client that sends nothing gets the first page of twenty items.
+- **A ceiling, `@Max(100)`.** Without it, `?limite=1000000` recreates the problem we wanted to solve. Beyond the ceiling, we answer `400` rather than silently correcting: the client learns right away that its request is refused.
+
+## The shape of the response
+
+We wrap the items and add metadata:
+
+```json
+{
+  "donnees": [ { "id": 11, "nom": "Brume" } ],
+  "meta": { "page": 2, "limite": 10, "total": 25, "totalPages": 3 }
+}
+```
+
+```ts title="src/commun/page.ts"
+export class MetaPage {
+	@ApiProperty({ example: 2 }) page: number;
+	@ApiProperty({ example: 20 }) limite: number;
+	@ApiProperty({ example: 57 }) total: number;
+	@ApiProperty({ example: 3 }) totalPages: number;
+}
+
+export interface Page<T> {
+	donnees: T[];
+	meta: MetaPage;
+}
+
+export function creerPage<T>(donnees: T[], total: number, page: number, limite: number): Page<T> {
+	return { donnees, meta: { page, limite, total, totalPages: Math.ceil(total / limite) } };
+}
+```
+
+Here `donnees` is the data (the items of the page) and `meta` holds the page information. The `total` lets you display "page 2 of 3" or disable the "next" button. `Math.ceil` rounds up: 57 items at 20 per page make 3 pages (2.85 rounded up), and 60 items make exactly 3.
+
+## The query
+
+TypeORM does the splitting with `skip` (how many items to skip) and `take` (how many to keep), and `findAndCount` also returns the total count, in one method:
+
+```ts title="src/villages/villages.service.ts" {3,4,5}
+async lister({ page, limite }: PaginationDto) {
+	const [donnees, total] = await this.villages.findAndCount({
+		order: { creeLe: 'DESC', id: 'ASC' },
+		skip: (page - 1) * limite,
+		take: limite,
+	});
+	return creerPage(donnees, total, page, limite);
+}
+```
+
+- Line 3: **sorting is essential.** Without an `ORDER BY`, SQL guarantees no order, and two consecutive pages can overlap or leave gaps. Sorting on `id` second acts as a **tiebreaker**: two villages created in the same second will always keep the same order relative to each other.
+- Lines 4 and 5: page 1 skips 0 items, page 3 skips `2 × limite`.
+
+```ts title="src/villages/villages.controller.ts"
+@Version('2')
+@Get()
+@ApiOperation({ summary: 'Liste les villages, paginés' })
+@ApiPage(VillageReponseDto)
+lister(@Query() pagination: PaginationDto) {
+	return this.service.lister(pagination);
+}
+```
+
+`@Query()` with a class: the `ValidationPipe` (part 4) transforms and validates the parameters the way it does for a request body. Your `@Query()` then receives an object with `page` and `limite` **as numbers**, default values included, even if your `ValidationPipe` doesn't have the `transform: true` option (we checked this with the part 6 configuration: `whitelist` and `forbidNonWhitelisted`). Thanks to `whitelist` and `forbidNonWhitelisted`, an unknown parameter (`?colonne=x`) is rejected with `property colonne should not exist`.
+
+### Documenting a generic response
+
+`@ApiOkResponse({ type: Page<VillageReponseDto> })` is impossible: TypeScript erases generic types at runtime, so Swagger can't read `<VillageReponseDto>`. So we build the schema by hand, in a reusable decorator:
+
+```ts title="src/commun/page.ts" {3,8,9}
+export const ApiPage = <M extends Type<unknown>>(modele: M) =>
+	applyDecorators(
+		ApiExtraModels(MetaPage, modele),
+		ApiOkResponse({
+			schema: {
+				required: ['donnees', 'meta'],
+				properties: {
+					donnees: { type: 'array', items: { $ref: getSchemaPath(modele) } },
+					meta: { $ref: getSchemaPath(MetaPage) },
+				},
+			},
+		}),
+	);
+```
+
+`ApiExtraModels` (line 3) is not optional. Without it, `getSchemaPath` does write a `#/components/schemas/Item` reference, but the `Item` schema is **never added** to the document: the reference points to nothing (measured: `components.schemas` stays empty). Tools that generate client code from the file then fail, while Swagger UI itself displays with no visible error.
+
+## What an out-of-range page does
+
+What does `?page=99` return for 25 items? We have a choice. Here: **`200` and an empty list**, with the correct `meta` (`total: 25`). An empty page is not an error, it's an exact answer: there is nothing at that spot. It also prevents a client that deletes items between two calls from suddenly receiving a `404`. For impossible values (`page=0`, `limite=101`, `limite=2.5`, `page=abc`), it's `400`.
+
+## When page-based pagination is no longer enough
+
+Pagination by page number has two flaws, which we measured:
+
+**1. The data moves between two pages.** The client reads page 1 (the ten most recent villages), then someone creates a village, then it reads page 2. Everything has shifted by one: the last item of page 1 ends up **first** on page 2, and the client sees it twice. With identifiers 25 to 16 on page 1, adding village 26 makes page 2 start with 16.
+
+**2. Skipping items has a cost.** `OFFSET` forces the database to walk through and then throw away all the skipped items. On 300,000 villages, reading the page that starts at item 290,000 took about 12 ms, against 1 ms for the first page. That's modest here; it grows with depth and table size.
+
+**Cursor pagination** (also called "keyset") fixes both: instead of saying "skip 290,000 items", the client says "give me what comes **after** item 290,000".
+
+```ts title="src/commun/curseur.dto.ts"
+export class CurseurDto {
+	@ApiPropertyOptional({ description: 'Identifiant du dernier élément déjà reçu (0 pour commencer)', minimum: 0, default: 0 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(0)
+	apres: number = 0;
+
+	@ApiPropertyOptional({ minimum: 1, maximum: 100, default: 20 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	@Max(100)
+	limite: number = 20;
+}
+```
+
+```ts title="src/villages/villages.service.ts" {2,5}
+async apresCurseur(apres: number, limite: number) {
+	const lignes = await this.villages.find({ where: { id: MoreThan(apres) }, order: { id: 'ASC' }, take: limite + 1 });
+	const suite = lignes.length > limite;
+	const donnees = suite ? lignes.slice(0, limite) : lignes;
+	return { donnees, curseurSuivant: suite ? donnees[donnees.length - 1]!.id : null };
+}
+```
+
+- Line 2: we ask for **one item too many** (`limite + 1`). If it's there, items remain after this page; otherwise, this is the last page. No need for a counting query.
+- Line 5: `curseurSuivant` (the next cursor, here) is the identifier of the last item returned, which the client will send back in `?apres=` (`apres` means "after"). `null` means "end".
+
+We have a separate `CurseurDto` class rather than reusing `PaginationDto`: writing `@Query() { limite }: PaginationDto` next to a `@Query('apres')` makes the request fail with `property apres should not exist`: `PaginationDto` receives **all** the URL parameters, and `apres` isn't declared in it.
+
+The trade-off: no `total`, no direct "page 7", and the ordering must rely on a column with unique values (here the identifier). It's the right tool for a scrolling feed; numbered pages remain the right tool for a table you browse through. Both can be tested:
+
+```ts title="test/villages.e2e-spec.ts"
+it('page 3 de 10 : les 5 derniers, avec le bon meta', async () => {
+	const r = await http().get('/v2/api/villages?limite=10&page=3').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toHaveLength(5);
+	expect(r.body.meta).toEqual({ page: 3, limite: 10, total: 25, totalPages: 3 });
+});
+
+it('page au-delà de la fin : 200 et liste vide', async () => {
+	const r = await http().get('/v2/api/villages?page=99').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([]);
+	expect(r.body.meta.total).toBe(25);
+});
+
+it.each(['page=0', 'page=abc', 'limite=0', 'limite=101', 'limite=2.5', 'inconnu=1'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+
+it('un ajout entre deux pages fait répéter un élément, mais pas avec le curseur', async () => {
+	// … descending order, a single duplicate with pages; none with the cursor
+});
+
+it('curseur : parcourt tout sans doublon ni oubli', async () => {
+	const vus: number[] = [];
+	let apres = 0;
+	for (let tour = 0; tour < 10; tour++) {
+		const r = await http().get(`/v2/api/villages/curseur?apres=${apres}&limite=10`).set('Authorization', entete).expect(200);
+		vus.push(...r.body.donnees.map((v: { id: number }) => v.id));
+		if (r.body.curseurSuivant === null) break;
+		apres = r.body.curseurSuivant;
+	}
+	expect(vus).toHaveLength(25);
+	expect(new Set(vus).size).toBe(25);
+});
+```
+
+And a unit test for the small `creerPage` function, with no database at all: 57 items at 20 per page give 3 pages, 60 at 20 too, and a total of 0 gives 0 pages.
+
+<Exercices partie={9} de={7} a={9}>
+
+<Exercice numero="9.7" titre="Paginate the catalog">
+Add `PaginationDto`, `creerPage` and `ApiPage` to your marketplace, then make `GET /v2/api/produits` a paginated list (`page`, `limite`, ceiling of 100). Write the end-to-end tests: page 3 of a list of 25 products at 10 per page, an out-of-range page (`200` and an empty list), and the rejected values (`page=0`, `limite=101`, `page=abc`). If an interceptor from part 8 transforms your responses, check that it handles the page correctly: the one from 8.11 must hide `prixAchat` (the purchase price) in `donnees` (it used to receive an array, it now receives a page), otherwise the field leaks in v2. With the `{ "data": … }` envelope from 8.13, the page arrives under `data` (`reponse.body.data.donnees`): document that too in `ApiPage`, by wrapping the schema in a `properties: { data: … }`.
+</Exercice>
+
+<Exercice numero="9.8" titre="The @Type trap">
+Remove `@Type(() => Number)` from your `PaginationDto` and note the exact error message that `?page=2` receives. Put it back. Then remove `ApiExtraModels` from `ApiPage` and look at `/docs-json`: what becomes of `components.schemas`? Write a test that would have caught it.
+</Exercice>
+
+<Exercice numero="9.9" titre="The cursor">
+Add `GET /v2/api/produits/curseur` (parameters `apres` and `limite`, response `{ donnees, curseurSuivant }`). Declare the route **before** `GET /api/produits/:id`, otherwise `curseur` is taken for an identifier. Write a test that walks through 25 products at 10 per page with no duplicate or omission, and a test that shows that a product added between two numbered pages, sorted by descending identifier, causes a duplicate while the cursor produces none.
+</Exercice>
+
+</Exercices>

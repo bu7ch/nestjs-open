@@ -1,0 +1,227 @@
+---
+title: "d · Interceptors"
+description: "Wrap the execution of a route: transform its response, cap its time, react to its errors."
+projet: loup-garou
+duree: 60
+prerequis: Section c (game guards).
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+An **interceptor** wraps around the handler: it acts **before** it runs, and **after**, on what it returned. It is the only layer that sees both the incoming request and the outgoing response, which makes it the ideal tool to transform a response, measure a time, or react to a failure.
+
+## A stream, not a value
+
+An interceptor does not return the response itself but an **Observable**, an object from the RxJS library, already installed with NestJS. A promise (part 1, section b) produces **one** value, once. An Observable produces a **stream** of values over time (zero, one, several). For an HTTP route, this stream holds only one value: the one your handler returns.
+
+Every interceptor has the same shape:
+
+```ts
+intercept(contexte: ExecutionContext, suivant: CallHandler): Observable<unknown> {
+	// 1. here: the code "before" the handler
+	return suivant.handle().pipe(/* 2. here: the "after" operators */);
+}
+```
+
+`suivant.handle()` ("next.handle()") starts the handler (or the next interceptor) and returns its stream. `.pipe(...)` plugs **operators** into it that transform the stream. Four are enough for almost everything:
+
+| Operator | What it does |
+|---|---|
+| `map(f)` | transforms the value passing through (the response) |
+| `tap(f)` | observes the value without changing it (log, measurement) |
+| `timeout(ms)` | fails if no value arrives within the delay |
+| `catchError(f)` | catches an error from the stream, to translate or replace it |
+
+An Observable is **lazy**: nothing runs until someone subscribes to it. NestJS takes care of that, you never have to, except in a test, where you get the value with `firstValueFrom`.
+
+## Hiding other players' roles
+
+In Werewolf, the secrecy of roles is the heart of the game. `GET /api/villages/:id` returns all the participants, with their role, but each player must only see what they are allowed to know: **their own role**, and that of the **dead** players (whose role is revealed on death), but not that of the living. The rule lives in an interceptor, applied to this route:
+
+```ts title="src/villages/interceptors/masquer-roles.interceptor.ts" {9,11,12,16}
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
+import { map, Observable } from 'rxjs';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Village } from '../village.entity.js';
+
+@Injectable()
+export class MasquerRolesInterceptor implements NestInterceptor {
+	intercept(contexte: ExecutionContext, next: CallHandler): Observable<unknown> {
+		const utilisateurId = contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur?.id;
+
+		return next.handle().pipe(
+			map((village: Village) => ({
+				...village,
+				participations: village.participations.map((participation) => ({
+					...participation,
+					role: participation.utilisateur.id === utilisateurId || !participation.vivant ? participation.role : null,
+				})),
+			})),
+		);
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2}
+@Get(':id')
+@UseInterceptors(MasquerRolesInterceptor)
+trouverUn(@Param('id', ParseIntPipe) id: number) {
+	return this.villagesService.trouverUn(id);
+}
+```
+
+- Line 9: **before** the handler, the interceptor reads who the token's user is (set by `AuthGuard`, which runs earlier, as section a showed).
+- Lines 11 and 12: `map` receives the value returned by the handler, here the village with its participations, and builds the final response.
+- Line 16: the role is only kept for yourself and for the dead. For everyone else, it becomes `null`.
+
+The service, for its part, always returns the full village: it does not know the user, and does not have to. The confidentiality rule is **in one place**, applicable to other routes in one line. The flip side: what comes out of the handler still contains the roles, and forgetting the decorator on a new route would let them through. NestJS also provides `ClassSerializerInterceptor` and the `@Exclude()` decorator to remove fields declaratively; the approach above remains useful whenever the rule depends on **who is looking**.
+
+## Reacting to errors too
+
+In section a, we saw that `tap(() => …)` does not run when the handler throws an exception. To observe failures too, `tap` accepts an object with both cases:
+
+```ts
+return suivant.handle().pipe(
+	tap({
+		next: () => journal.push('succès'),
+		error: (erreur: Error) => journal.push(`échec vu : ${erreur.message}`),
+	}),
+);
+```
+
+Here the interceptor **observes** the error but does not stop it: it keeps going to the filter, and the client gets its `418`. If you want instead to **replace** the error with another one, that is `catchError`:
+
+```ts
+return suivant.handle().pipe(
+	catchError((erreur: Error) => throwError(() => new HttpException(`traduit : ${erreur.message}`, 502))),
+);
+```
+
+We checked this on two failing routes: with `tap`, the log notes `échec vu : boum` ("failure seen: boom") and the response stays `418`; with `catchError`, the response becomes `502` with the translated message.
+
+## A maximum time
+
+A route that drags on blocks a client, and sometimes resources. An interceptor can impose a delay:
+
+```ts title="src/commun/delai-maximal.interceptor.ts" {6,10,11}
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor, RequestTimeoutException } from '@nestjs/common';
+import { catchError, Observable, throwError, timeout, TimeoutError } from 'rxjs';
+
+@Injectable()
+export class DelaiMaximalInterceptor implements NestInterceptor {
+	constructor(private readonly delaiEnMs: number) {}
+
+	intercept(_contexte: ExecutionContext, next: CallHandler): Observable<unknown> {
+		return next.handle().pipe(
+			timeout(this.delaiEnMs),
+			catchError((erreur) =>
+				throwError(() => (erreur instanceof TimeoutError ? new RequestTimeoutException('La requête a pris trop de temps') : erreur)),
+			),
+		);
+	}
+}
+```
+
+The delay is a constructor parameter (line 6), a number that NestJS would not know how to inject: so we create the interceptor ourselves, with `new`, at the moment we use it.
+
+```ts
+@Get('resume')
+@UseInterceptors(new DelaiMaximalInterceptor(2000))
+resume() { /* … */ }
+```
+
+`timeout` (line 10) makes the stream fail with a `TimeoutError` if the handler has not returned anything in time; `catchError` (line 11) turns it into a `RequestTimeoutException`, that is a `408` status. Other errors pass through unchanged.
+
+One important point, which we measured: the `408` is sent to the client, but **the handler keeps running**. With a handler that takes 200 ms and a delay of 50 ms, the response is an immediate `408`, and 300 ms later, the handler has finished its work. The interceptor **stops waiting**, it cancels nothing: a database write started by the handler will happen anyway.
+
+## Testing an interceptor
+
+Like a guard, an interceptor is a class with one method: you call it directly. `of(value)` builds a stream that emits that value, and `firstValueFrom` gets it back as a promise.
+
+```ts title="src/villages/interceptors/masquer-roles.interceptor.spec.ts"
+const contexteDe = (utilisateurId: number): ExecutionContext =>
+	({ switchToHttp: () => ({ getRequest: () => ({ utilisateur: { id: utilisateurId } }) }) }) as unknown as ExecutionContext;
+
+const village = {
+	id: 1,
+	participations: [
+		{ id: 1, role: 'villageois', vivant: true, utilisateur: { id: 10, pseudo: 'Alice' } },
+		{ id: 2, role: 'loup-garou', vivant: true, utilisateur: { id: 11, pseudo: 'Bob' } },
+		{ id: 3, role: 'voyante', vivant: false, utilisateur: { id: 12, pseudo: 'Clara' } },
+	],
+};
+
+describe('MasquerRolesInterceptor', () => {
+	const interceptor = new MasquerRolesInterceptor();
+	const suivant: CallHandler = { handle: () => of(village) };
+
+	it('garde le rôle du joueur qui regarde et celui des morts, masque les autres', async () => {
+		const resultat = (await firstValueFrom(interceptor.intercept(contexteDe(10), suivant))) as typeof village;
+		expect(resultat.participations.map((p) => p.role)).toEqual(['villageois', null, 'voyante']);
+	});
+
+	it('masque tous les vivants pour quelqu\'un qui ne joue pas', async () => {
+		const resultat = (await firstValueFrom(interceptor.intercept(contexteDe(99), suivant))) as typeof village;
+		expect(resultat.participations.map((p) => p.role)).toEqual([null, null, 'voyante']);
+	});
+
+	it('ne modifie pas la réponse d\'origine', async () => {
+		await firstValueFrom(interceptor.intercept(contexteDe(99), suivant));
+		expect(village.participations[1]?.role).toBe('loup-garou');
+	});
+});
+```
+
+For the maximum delay, a slow handler is built with `timer(200).pipe(map(() => 'lent'))`, a stream that only emits after 200 ms:
+
+```ts title="src/commun/delai-maximal.interceptor.spec.ts"
+const interceptor = new DelaiMaximalInterceptor(50);
+
+it('laisse passer une réponse rapide', async () => {
+	const suivant: CallHandler = { handle: () => of('rapide') };
+	await expect(firstValueFrom(interceptor.intercept(contexte, suivant))).resolves.toBe('rapide');
+});
+
+it('lève une RequestTimeoutException quand le handler dépasse le délai', async () => {
+	const suivant: CallHandler = { handle: () => timer(200).pipe(map(() => 'lent')) };
+	await expect(firstValueFrom(interceptor.intercept(contexte, suivant))).rejects.toThrow(new RequestTimeoutException('La requête a pris trop de temps'));
+});
+```
+
+Finally, an end-to-end test confirms the masking with the real guards and the real database:
+
+```ts title="test/jeu.e2e-spec.ts"
+it('montre son propre rôle, et celui des morts, mais masque les autres', async () => {
+	const alice = await creerJoueur('Alice');
+	const bob = await creerJoueur('Bob');
+	const clara = await creerJoueur('Clara');
+	const village = await creerVillage('jour');
+	await faireParticiper(village, alice.id, 'villageois');
+	await faireParticiper(village, bob.id, 'loup-garou');
+	await faireParticiper(village, clara.id, 'voyante', false);
+
+	const reponse = await http().get(`/api/villages/${village}`).set('Authorization', alice.entete).expect(200);
+	const roles = Object.fromEntries(reponse.body.participations.map((p: { utilisateur: { pseudo: string }; role: string | null }) => [p.utilisateur.pseudo, p.role]));
+	expect(roles).toEqual({ Alice: 'villageois', Bob: null, Clara: 'voyante' });
+});
+```
+
+<Exercices partie={8} de={11} a={13}>
+
+<Exercice numero="8.11" titre="Hide internal fields">
+Add an internal field to `Produit` (the product entity; for example `prixAchat`, the purchase price: what the vendor paid), which only the vendor who owns the product and an `admin` should see. Write an interceptor that removes it (`undefined`) from the response for everyone else, and apply it to `GET /api/produits` and `GET /api/produits/:id`. Unit test it with `of` and `firstValueFrom`: the owner sees the field, another vendor and a buyer do not, and the original response is not modified. Think about the list: the interceptor receives an array.
+</Exercice>
+
+<Exercice numero="8.12" titre="A maximum time">
+Write `DelaiMaximalInterceptor` and apply it to a demo route that waits 200 ms with a delay of 50 ms. Check that the response is a `408`, then, with a test, that the handler did finish its work a few hundred milliseconds later: note what this implies for a route that writes to the database.
+</Exercice>
+
+<Exercice numero="8.13" titre="Wrapping every response">
+Write a global interceptor (with `APP_INTERCEPTOR`) that returns every response in the form `{ "data": … }`, with `map`. Run your whole test suite: which tests fail, and why? Adapt them (keep this wrapper: part 9 takes it into account, so the paginated list then arrives in `data`). Finally, check that a route that answers `204` with no content still works.
+</Exercice>
+
+</Exercices>

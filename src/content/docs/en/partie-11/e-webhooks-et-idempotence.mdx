@@ -1,0 +1,270 @@
+---
+title: "e · Webhooks and idempotency"
+description: "Receive an event sent by another service: check its signature on the raw body, refuse replays, and process it only once, even when it is delivered three times at the same time."
+projet: loup-garou
+duree: 60
+prerequis: Part 7 (public routes); part 8 (exception filter); section d (job queues, for the end).
+exercices: 3
+bonus: true
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Werewolf offers a **premium pass**: 30 days of unlimited games. Payment happens at a payment provider, not with us: we never touch a bank card. But we still need to find out that the player has paid. The provider tells us by calling **our** API: that is a **webhook**. An ordinary route, except that the caller is not a player, it is another service.
+
+Three problems come up right away:
+
+- the route is public, so **anyone** can call it and give themselves a pass by sending a fake "payment succeeded";
+- someone who has intercepted a real message can **replay** it later;
+- the provider, for its part, may deliver the same event **several times**: if it didn't receive our response, it retries. And it will: that is what you expect from a reliable service.
+
+We take the example of the format of **Stripe**, a widely used payment provider, and of its SDK (the official development kit, here the npm package `stripe`). Everything that follows works **offline**, without a Stripe account, without an API key, without paying anything: the SDK knows how to verify a signature, and how to produce one for tests.
+
+## A signature on the body
+
+The provider and you share a **secret**, which you copy into `WEBHOOK_SECRET` (in `.env`, and a dummy value in `.env.test`). With each delivery, it adds a header:
+
+```text
+Stripe-Signature: t=1790342488,v1=640cac578db958adbeb4d7913043d3678c485a6f7299384a7f3aa6cd16b212aa
+```
+
+`t` is the sending time (in seconds since 1970) and `v1` is an **HMAC-SHA256 signature**: a fingerprint computed from the secret, from `t` and from the body of the request, **byte by byte**. Without the secret, it is impossible to produce a valid fingerprint; and changing a single character of the body changes the whole fingerprint. Here is the computation, to understand what the SDK does (we checked that it finds the same value):
+
+```ts
+import { createHmac } from 'node:crypto';
+
+const attendue = createHmac('sha256', secret).update(`${t}.${corpsBrut}`).digest('hex');
+```
+
+You don't have to write it yourself: the SDK does this computation, compares it to the header, and checks the time. (`attendue` means "expected", `corpsBrut` is the "raw body".)
+
+```bash
+npm install stripe
+```
+
+## The raw body
+
+"Byte by byte": that is where everything is decided. NestJS reads the request's JSON and turns it into an object **before** your route. So you have to ask it to keep the original body too, with the `rawBody` option, when the application is created:
+
+```ts title="src/main.ts" {1}
+const app = await NestFactory.create(AppModule, { rawBody: true });
+configurerApp(app);
+await app.listen(process.env.PORT ?? 3000);
+```
+
+This option can't go in `configurerApp`: it is given **at creation**, and `configurerApp` receives an application that is already created. The tests therefore have to repeat it: `module.createNestApplication({ rawBody: true })`. Otherwise, the test that sends a correctly signed webhook gets `expected 200 "OK", got 400 "Bad Request"`.
+
+## The route
+
+```ts title="src/webhooks/webhooks.controller.ts" {15,17,18,21,23}
+import { BadRequestException, Controller, Headers, HttpCode, Post, Req, type RawBodyRequest } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Request } from 'express';
+import Stripe from 'stripe';
+import { Public } from '../auth/public.decorator.js';
+import { WebhooksService, type EvenementDePaiement } from './webhooks.service.js';
+
+@Controller('api/webhooks')
+export class WebhooksController {
+	constructor(
+		private readonly webhooks: WebhooksService,
+		private readonly config: ConfigService,
+	) {}
+
+	@Public()
+	@Post('paiements')
+	@HttpCode(200)
+	recevoir(@Req() requete: RawBodyRequest<Request>, @Headers('stripe-signature') signature: string | undefined) {
+		let evenement: EvenementDePaiement;
+		try {
+			evenement = Stripe.webhooks.constructEvent(requete.rawBody as Buffer, signature ?? '', this.config.getOrThrow('WEBHOOK_SECRET')) as unknown as EvenementDePaiement;
+		} catch (erreur) {
+			throw new BadRequestException(`Signature refusée : ${(erreur as Error).message}`);
+		}
+		return this.webhooks.traiter(evenement);
+	}
+}
+```
+
+The route `paiements` is "payments", `recevoir` means "receive", `requete` is the request, `evenement` the event, and `EvenementDePaiement` a "payment event". `Signature refusée` means "signature rejected".
+
+- Line 15: the provider has no JWT token: the route is public as far as part 7's `AuthGuard` is concerned. The signature is what protects it.
+- Line 17: a `POST` answers `201` by default; a webhook simply expects a `2xx`, and `200` says "received".
+- Line 18: `RawBodyRequest<Request>` is the Express request with, in addition, `rawBody`: the original body, as a `Buffer` (a sequence of bytes).
+- Line 21: `Stripe.webhooks` is used **without** creating a Stripe client. `new Stripe('')` would have refused anyway: `Neither apiKey nor config.authenticator provided`. `constructEvent` verifies the signature and the time, then returns the event read from the body.
+- Line 23: any rejected signature gives a `400`, with the SDK's reason. Your part 8 filter gives it the usual format.
+
+Here is what we got by trying every possible error:
+
+| What happens to `constructEvent` | Message |
+|---|---|
+| `rawBody` missing (application created without the option) | `No webhook payload was provided.` |
+| the object already read by NestJS (`requete.body`) | `Webhook payload must be provided as a string or a Buffer […] Payload was provided as a parsed JavaScript object instead.` |
+| `JSON.stringify(requete.body)` | `No signatures found matching the expected signature for payload. […]` |
+| a modified body, or a wrong secret | `No signatures found matching the expected signature for payload. […]` |
+| no `Stripe-Signature` header | `No stripe-signature header value was provided.` |
+| a signature from 10 minutes ago | `Timestamp outside the tolerance zone` |
+
+The third row is a trap that wastes time. "I'll just rebuild the JSON from the object": we tried it, and it works... as long as the body sent has no spaces. `{"id":"evt_9",…}` passes, but `{ "id": "evt_9", … }`, the same JSON written with spaces, is refused: `JSON.stringify` doesn't put the spaces back, and the fingerprint no longer matches. Only the raw body is safe.
+
+The last row protects you from **replay**: a message intercepted and sent again later carries its old time `t`, which is part of what is signed. It can't be changed without breaking the signature, and the SDK refuses a time that is too old: a 10-minute-old signature, in our experiment.
+
+## Process only once
+
+The signature says "this message really comes from the provider". It doesn't say "this is the first time we receive it". The processing has to be **idempotent**, like the jobs of section d: receiving it one more time must change nothing. Each event has a unique identifier (`evt_…`): we **record it in the database**, and refuse what we have already seen.
+
+```ts title="src/webhooks/evenement-recu.entity.ts"
+@Entity('evenements_recus')
+export class EvenementRecu {
+	@PrimaryColumn()
+	id: string;
+
+	@Column()
+	type: string;
+
+	@CreateDateColumn()
+	recuLe: Date;
+}
+```
+
+(`EvenementRecu` is a "received event" and `recuLe` is "received on".) The identifier is the **primary key**: PostgreSQL itself will refuse a second record with the same one, even if two requests arrive in the same millisecond.
+
+The pass itself is counted in a new column of `Utilisateur` (the user entity), `@Column({ default: 0 }) joursPremium: number;` (`joursPremium` is "premium days"), added with its migration (part 5).
+
+```ts title="src/webhooks/webhooks.service.ts" {20,21,22,27}
+import { Injectable, Logger } from '@nestjs/common';
+import { DataSource, EntityManager, QueryFailedError } from 'typeorm';
+import { Utilisateur } from '../utilisateurs/utilisateur.entity.js';
+import { EvenementRecu } from './evenement-recu.entity.js';
+
+export interface EvenementDePaiement {
+	id: string;
+	type: string;
+	data: { object: { utilisateurId?: number; jours?: number } };
+}
+
+@Injectable()
+export class WebhooksService {
+	private readonly logger = new Logger('Webhooks');
+
+	constructor(private readonly dataSource: DataSource) {}
+
+	async traiter(evenement: EvenementDePaiement): Promise<{ doublon: boolean }> {
+		try {
+			return await this.dataSource.transaction(async (base) => {
+				await base.insert(EvenementRecu, { id: evenement.id, type: evenement.type });
+				if (evenement.type === 'pass_premium.achete') await this.crediter(base, evenement.data.object);
+				else this.logger.log(`Événement ignoré : ${evenement.type}`);
+				return { doublon: false };
+			});
+		} catch (erreur) {
+			if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23505') return { doublon: true };
+			throw erreur;
+		}
+	}
+
+	async crediter(base: EntityManager, { utilisateurId, jours }: { utilisateurId?: number; jours?: number }) {
+		await base.increment(Utilisateur, { id: utilisateurId }, 'joursPremium', jours ?? 0);
+	}
+}
+```
+
+`traiter` means "process", `crediter` "credit", and `doublon` "duplicate".
+
+- Line 20: a **transaction**, a new notion. It is a group of writes that the database treats as one: either all of them succeed, or none is kept. `dataSource.transaction` opens the transaction, gives you `base` to write into it, commits it if your function ends normally, and **rolls it back** entirely if it throws an exception.
+- Line 21: we record the event **first**. If another processing of the same event is in progress, PostgreSQL makes this one wait, then refuses it with the code `23505`, the duplicate code (part 8).
+- Line 22: the effect, here adding 30 days to the user's `joursPremium` counter. An event type we don't know is logged and ignored (`Événement ignoré` means "event ignored"): a provider can send other types than the ones we use.
+- Line 27: a duplicate is **not** an error. We answer `200` with `{ doublon: true }`. If we answered with an error, the provider would think the delivery failed and would retry, again and again.
+
+And if the credit fails (the database has a problem), the exception propagates, the transaction **also rolls back** the event's record, and the route answers `500`. The provider will retry, and this time the event will be processed: it was never marked as seen.
+
+### Why not "look, then write"
+
+The idea that comes first: `findOneBy` to see whether the event is known, then credit, then record the event. We tried it, with three **simultaneous** deliveries of the same event, five times in a row. Four times out of five, the three requests saw "not processed yet" at the same time, and the player received **90 days** instead of 30, with two `500` responses (the records refused, **after** the credit). With the version above, the same experiment always gives 30 days and three `200`s.
+
+## Testing, without a Stripe account
+
+`generateTestHeaderString` produces the header that the provider would send, with the same secret as the application (the one from the test environment). We send the body **as text**, so that it arrives exactly as is:
+
+```ts title="test/webhooks.e2e-spec.ts"
+const SECRET = process.env.WEBHOOK_SECRET!;
+
+const achat = (id: string, utilisateurId: number) =>
+	JSON.stringify({ id, type: 'pass_premium.achete', data: { object: { utilisateurId, jours: 30 } } });
+const livrer = (corps: string, signature = Stripe.webhooks.generateTestHeaderString({ payload: corps, secret: SECRET })) =>
+	request(app.getHttpServer()).post('/api/webhooks/paiements').set('Content-Type', 'application/json').set('Stripe-Signature', signature).send(corps);
+const joursDe = async (id: number) => (await dataSource.query('SELECT "joursPremium" FROM utilisateurs WHERE id = $1', [id]))[0].joursPremium;
+
+it('accepte un événement signé et crédite le joueur', async () => {
+	const alice = await o.creerJoueur('Alice');
+	const reponse = await livrer(achat('evt_1', alice.id)).expect(200);
+	expect(reponse.body).toEqual({ doublon: false });
+	expect(await joursDe(alice.id)).toBe(30);
+});
+
+it('refuse une signature fausse, absente, ou un corps modifié', async () => {
+	const alice = await o.creerJoueur('Alice');
+	const corps = achat('evt_1', alice.id);
+	const faux = await livrer(corps, 't=123,v1=abc').expect(400);
+	expect(faux.body.message).toContain('No signatures found matching the expected signature');
+	const absente = await request(app.getHttpServer()).post('/api/webhooks/paiements').set('Content-Type', 'application/json').send(corps).expect(400);
+	expect(absente.body.message).toBe('Signature refusée : No stripe-signature header value was provided.');
+	const signature = Stripe.webhooks.generateTestHeaderString({ payload: corps, secret: SECRET });
+	await livrer(corps.replace('"jours":30', '"jours":3000'), signature).expect(400);
+	expect(await joursDe(alice.id)).toBe(0);
+});
+
+it('refuse une livraison trop vieille (rejeu d\'un attaquant)', async () => {
+	const alice = await o.creerJoueur('Alice');
+	const corps = achat('evt_1', alice.id);
+	const vieille = Stripe.webhooks.generateTestHeaderString({ payload: corps, secret: SECRET, timestamp: Math.floor(Date.now() / 1000) - 600 });
+	const reponse = await livrer(corps, vieille).expect(400);
+	expect(reponse.body.message).toBe('Signature refusée : Timestamp outside the tolerance zone');
+});
+
+it('deux livraisons simultanées ne créditent qu\'une fois', async () => {
+	const alice = await o.creerJoueur('Alice');
+	const corps = achat('evt_1', alice.id);
+	const reponses = await Promise.all([livrer(corps), livrer(corps), livrer(corps)]);
+	expect(reponses.map((r) => r.status)).toEqual([200, 200, 200]);
+	expect(reponses.filter((r) => r.body.doublon === false)).toHaveLength(1);
+	expect(await joursDe(alice.id)).toBe(30);
+});
+
+it('après une panne pendant le traitement, la livraison suivante est traitée', async () => {
+	const alice = await o.creerJoueur('Alice');
+	vi.spyOn(app.get(WebhooksService), 'crediter').mockRejectedValueOnce(new Error('panne'));
+	await livrer(achat('evt_1', alice.id)).expect(500);
+	expect(await joursDe(alice.id)).toBe(0);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM evenements_recus');
+	expect(total).toBe(0);
+
+	await livrer(achat('evt_1', alice.id)).expect(200);
+	expect(await joursDe(alice.id)).toBe(30);
+});
+```
+
+Here `achat` ("purchase") builds the event body, `livrer` ("deliver") sends it with a signature, and `joursDe` ("days of") reads a user's premium days.
+
+The `beforeEach` adds `evenements_recus` to its `TRUNCATE`, and an `afterEach` calls `vi.restoreAllMocks()` (the pitfall of exercise 8.16). The "modified body" test keeps the original signature and changes `30` to `3000`: that is exactly the attack the signature stops. The last test simulates the outage by making `crediter` fail just once (`mockRejectedValueOnce`): the transaction rolls everything back, and the next delivery credits normally. The "simultaneous" test is the one that brought down the "look, then write" version.
+
+One last piece of advice, which section d makes possible: keep this route **fast**. The provider only waits for your acknowledgment. If the processing is long (sending a welcome email, for example), record the event, drop a job into a queue, and answer right away.
+
+<Exercices partie={11} de={13} a={15}>
+
+<Exercice numero="11.13" titre="Paying for an order">
+Add `POST /api/webhooks/paiements` to your marketplace: public route, `rawBody: true` in `main.ts` **and** in your tests, verification with `Stripe.webhooks.constructEvent` and the `WEBHOOK_SECRET` secret. A `paiement.reussi` event (payment succeeded) with `{ "data": { "object": { "commandeId": 12 } } }` moves the order to `payee` with `marquerPayee` (exercise 11.8), which cancels its expiration. Test with `generateTestHeaderString` (no Stripe account is needed): a signed event gives `200` and a `payee` order; a wrong signature, a missing header, or a signature from 10 minutes ago give `400`, and the order stays `en_attente`. Remove `rawBody: true` from your test application and note the message you get.
+</Exercice>
+
+<Exercice numero="11.14" titre="Delivered twice, paid once">
+Deliver the same `paiement.reussi` event twice, without deduplication: note the status of the second response, and explain what the provider would do on receiving it (hint: `transitionner` refuses `payee → payee`). Add the `evenements_recus` table and the section's transaction: the second delivery answers `200` with `{ "doublon": true }` (so that the payment is written in **the same transaction**, `marquerPayee` must accept the transaction's manager as a parameter). Also test three **simultaneous** deliveries with `Promise.all`: three `200`s, a single `doublon: false`, a single row in `evenements_recus`.
+</Exercice>
+
+<Exercice numero="11.15" titre="Outage, and unexpected event">
+Simulate an outage during processing (with `vi.spyOn(…).mockRejectedValueOnce`): the route answers `500`, the order stays `en_attente`, `evenements_recus` is empty, and a new delivery of the same event moves the order to `payee`. Then send a `paiement.reussi` for an order that doesn't exist: decide on the response (a `200` with the event recorded and ignored, or a `4xx`), write the corresponding test, and justify your choice in one sentence, thinking about what the provider will do.
+</Exercice>
+
+</Exercices>

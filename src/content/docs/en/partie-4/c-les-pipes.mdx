@@ -1,0 +1,86 @@
+---
+title: "c · Pipes"
+description: "The general mechanism behind ValidationPipe: transforming and validating an argument."
+projet: loup-garou
+duree: 35
+prerequis: Section b (class-validator).
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`ValidationPipe` is, in fact, a special case of a more general idea: a **pipe** transforms or validates an argument before it reaches your method. You can apply one to a single parameter, not just to the whole request body.
+
+## A pipe provided by NestJS
+
+`ParseIntPipe` converts a URL parameter — always a string — into a number, and rejects the request with a `400` if it isn't numeric:
+
+```ts
+import { Controller, Get, Param, ParseIntPipe } from '@nestjs/common';
+
+@Get(':id')
+trouverUn(@Param('id', ParseIntPipe) id: number) {
+	// id is already a number here, guaranteed
+}
+```
+
+Without it, `id` would have been the string `"1"`, not the number `1` — and `/api/villages/abc` would have reached your method as is, leaving it to you to detect.
+
+## Writing your own pipe
+
+A pipe is a class that implements `PipeTransform`, with a single method, `transform`. Here, `RoleValidePipe` is the "valid role" pipe, and `trouverParRole` means "find by role":
+
+```ts title="src/villages/pipes/role-valide.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+
+const ROLES = ['loup-garou', 'villageois', 'voyante'] as const;
+
+@Injectable()
+export class RoleValidePipe implements PipeTransform {
+	transform(valeur: string) {
+		if (!ROLES.includes(valeur as (typeof ROLES)[number])) {
+			throw new BadRequestException(`Rôle inconnu : ${valeur}`);
+		}
+		return valeur;
+	}
+}
+```
+
+```ts
+@Get('role/:role')
+trouverParRole(@Param('role', RoleValidePipe) role: string) {
+	// role is necessarily 'loup-garou', 'villageois' or 'voyante'
+}
+```
+
+## A default value
+
+`DefaultValuePipe` sets a value when the parameter is absent — useful for an optional query string, to combine with another pipe:
+
+```ts
+import { DefaultValuePipe, Query } from '@nestjs/common';
+
+@Get()
+trouverTous(@Query('limite', new DefaultValuePipe(10), ParseIntPipe) limite: number) {
+	// limite is 10 if absent, otherwise its value converted to a number
+}
+```
+
+<Exercices partie={4} de={8} a={10}>
+
+<Exercice numero="4.8" titre="ParseIntPipe">
+Apply `ParseIntPipe` to the `id` parameter of `GET /api/produits/:id`. Check that `/api/produits/1` still works, and that `/api/produits/abc` now fails with a `400` — without you writing a single `if`.
+</Exercice>
+
+<Exercice numero="4.9" titre="A custom pipe">
+Write `CategorieValidePipe`, modeled on `RoleValidePipe` above, with the same list of categories as your DTO (section b). Add a `GET /api/produits/categorie/:categorie` route that uses it, and returns the products of that category.
+</Exercice>
+
+<Exercice numero="4.10" titre="A default limit">
+Add `?limite=...` to `GET /api/produits`, with `DefaultValuePipe(10)` combined with `ParseIntPipe`, to return only the first `limite` products. Check that calling it without the parameter returns up to 10 products, and that with `?limite=1` only one is returned.
+</Exercice>
+
+</Exercices>

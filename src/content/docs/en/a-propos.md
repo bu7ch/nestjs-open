@@ -20,9 +20,19 @@ Both projects use the same concepts on different domains. You can't copy-paste: 
 
 Parts 0 to 2 lay the groundwork with small standalone exercises.
 
+## Bonus sections
+
+Some sections are marked "bonus" in their part's introduction. They present an alternative to what you just learned (Joi and Zod, Prisma, GraphQL, Passport, Clerk) or an extra project: the NBA mini-dashboard in part 4, on a third theme, to build on your own to check that you retained everything.
+
+You can skip them without missing anything later. Their exercises are numbered like the others and count towards your number of completed exercises, but they are **not** required to finish a part.
+
 ## Capstone projects
 
 Part 12 takes both projects to their full version, with professional specifications: microservices, message brokers, large-scale real time, payments. You get there already knowing the domain, since you built the simple version.
+
+## About the French names in the code
+
+The code in this course, and in the exercises repository, uses French names (`villages`, `RoleDeJeu`, `jour`, `nuit`…), because the tests of the exercises check them. When a French name first appears in a lesson, the text tells you what it means in English. Only the explanations, the comments and the instructions are translated.
 
 ## Submitting exercises
 

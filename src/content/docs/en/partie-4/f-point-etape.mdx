@@ -1,0 +1,100 @@
+---
+title: "f · Checkpoint: quiz"
+description: "Thirteen questions to check what you remember from parts 0 to 4, before the bonus project."
+duree: 15
+prerequis: Parts 0 to 4.
+sidebar:
+  order: 6
+---
+
+You've covered the web, JavaScript and TypeScript, a hand-made Node server, Express, then your first steps with NestJS and validation. Before the bonus project that follows, here are thirteen questions to check what stuck. Try to answer before opening each answer.
+
+## Part 0 — web fundamentals
+
+<details>
+<summary><strong>1.</strong> Your browser sends <code>GET /api/villages</code> and the server handles the request without any problem. What HTTP status code does it receive?</summary>
+
+`200`. It's the generic success code — you'll come across others later in the course (`201` on creation, `400` for an invalid request, `404` if the resource doesn't exist).
+</details>
+
+<details>
+<summary><strong>2.</strong> A NestJS controller method returns <code>\{ id, phase: 'nuit', tour: 3 \}</code> (<code>'nuit'</code> is night, <code>tour</code> is the turn). What does your code have to do for it to be sent to the client as JSON?</summary>
+
+Nothing more: NestJS automatically serializes to JSON any JavaScript object returned by a controller method.
+</details>
+
+## Part 1 — JavaScript and TypeScript
+
+<details>
+<summary><strong>3.</strong> What is the difference between <code>let</code> and <code>const</code>?</summary>
+
+`const` prevents reassigning the variable (`x = somethingElse` is rejected), `let` allows it. Neither makes an object or an array immutable: <code>const village = \{ nom: 'A' \}; village.nom = 'B'</code> is perfectly valid.
+</details>
+
+<details>
+<summary><strong>4.</strong> You wait for three independent requests with three <code>await</code>s in a row, rather than with <code>Promise.all</code>. What is the consequence?</summary>
+
+The three requests run one after the other instead of starting at the same time — your code waits three times longer than it should, with no error to tell you so.
+</details>
+
+<details>
+<summary><strong>5.</strong> What is a TypeScript <code>interface</code> like <code>interface Joueur \{ pseudo: string; role: Role \}</code> (<code>Joueur</code> is a player, <code>pseudo</code> the nickname) for?</summary>
+
+It describes the shape an object must have — at compile time only. It generates no code, checks nothing at runtime, and so can never replace real validation like the one in part 4.
+</details>
+
+<details>
+<summary><strong>6.</strong> Does a class decorator like <code>@Journal()</code> (part 1, section d) run when the class is declared, or each time an instance is created with <code>new</code>?</summary>
+
+At **declaration** — once, when the file is loaded. `@Controller(...)` or `@Injectable()` follow exactly the same principle: NestJS reads them to assemble your application, not on every request.
+</details>
+
+## Part 2 — Node.js and Express
+
+<details>
+<summary><strong>7.</strong> What is the difference between <code>app.use(middleware)</code> and <code>app.get(path, handler)</code>?</summary>
+
+`app.use` applies to **all** requests, in the order you add it. `app.get` only answers one specific route, for `GET`.
+</details>
+
+<details>
+<summary><strong>8.</strong> An Express middleware forgets to call <code>next()</code> and doesn't respond itself either. What happens?</summary>
+
+The request stays stuck indefinitely: nothing was sent back to the client, and nothing passed control to the next middleware or route.
+</details>
+
+## Part 3 — first steps with NestJS
+
+<details>
+<summary><strong>9.</strong> In <code>@Module(\{ controllers: [...], providers: [VillagesService], exports: [VillagesService] \})</code>, what is <code>exports</code> for?</summary>
+
+Without it, `VillagesService` stays invisible outside its own module — even a module that `imports` it couldn't inject it. `exports` makes it available to other modules.
+</details>
+
+<details>
+<summary><strong>10.</strong> <code>VillagesController</code> receives <code>VillagesService</code> through its constructor. Who actually calls <code>new VillagesService()</code>?</summary>
+
+NestJS itself — never you. That's the principle of dependency injection: you declare what your class needs, and the framework builds it and provides it.
+</details>
+
+## Part 4 — validating data
+
+<details>
+<summary><strong>11.</strong> Your DTO does have <code>@IsInt() @Min(3) nombreDeJoueurs: number</code>, but you still get a <code>201</code> even with <code>nombreDeJoueurs: 1</code>. What did you probably forget?</summary>
+
+To enable `app.useGlobalPipes(new ValidationPipe())` in `main.ts`. The decorators describe the rules; without `ValidationPipe`, nothing enforces them at runtime.
+</details>
+
+<details>
+<summary><strong>12.</strong> What does <code>forbidNonWhitelisted: true</code> change compared to <code>whitelist: true</code> alone?</summary>
+
+`whitelist: true` alone silently removes fields that are absent from the DTO. With `forbidNonWhitelisted: true` added, those extra fields make the request fail with a `400`, instead of being ignored without telling anyone.
+</details>
+
+<details>
+<summary><strong>13.</strong> Why validate environment variables at startup (with <code>validate</code> in <code>ConfigModule.forRoot</code>), rather than letting <code>ConfigService.get('NOMBRE_MAX_VILLAGES')</code> return <code>undefined</code>?</summary>
+
+An incomplete `.env` otherwise fails much later, at the first place where the missing value is used — potentially in the middle of a real user's request. Validating at startup fails immediately, with a message that names the variable at fault.
+</details>
+
+If most of these answers felt familiar, the bonus project that follows is made for you: a small API on the theme of NBA basketball, to build with exactly what you just reviewed.

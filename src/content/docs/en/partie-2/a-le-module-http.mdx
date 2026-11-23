@@ -1,0 +1,123 @@
+---
+title: "a · The built-in http module"
+description: "An HTTP server with no dependencies, using Node's http module."
+duree: 40
+prerequis: "Part 1 completed: modern JavaScript, asynchronous code and TypeScript basics."
+exercices: 4
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Node.js ships with an `http` module, with nothing to install, that can run a server. It is low level (you will see why nobody stops there), but understanding this layer helps you understand everything built on top of it, Express and NestJS included.
+
+## A first server
+
+```js title="serveur.mjs"
+import { createServer } from 'node:http';
+
+const serveur = createServer((req, res) => {
+	res.writeHead(200, { 'Content-Type': 'text/plain' });
+	res.end('Bonjour, NestJS Open !');
+});
+
+serveur.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+`createServer` takes a function called on **every request**, with two objects: `req` (the request) and `res` (the response, which you build yourself). `res.writeHead(status, headers)` sets the status code and the headers, and `res.end(body)` sends the response and ends the exchange. Run this file with `node serveur.mjs`, then visit `http://localhost:3000` in your browser, or in another terminal:
+
+```bash
+curl http://localhost:3000
+```
+
+## Routing by hand
+
+Nothing automatically sends a request to the right piece of code: it is up to you to read `req.method` and `req.url`.
+
+```js title="serveur.mjs" {6-10,12-15}
+import { createServer } from 'node:http';
+
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+const serveur = createServer((req, res) => {
+	if (req.method === 'GET' && req.url === '/api/villages') {
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify(villages));
+		return;
+	}
+
+	res.writeHead(404, { 'Content-Type': 'application/json' });
+	res.end(JSON.stringify({ message: 'Route inconnue' }));
+});
+
+serveur.listen(3000);
+```
+
+Imagine this `if` repeated for ten routes: it is unreadable, and easy to break when you add an eleventh. Keep that pain in mind for section c.
+
+## Reading the URL
+
+`req.url` is a plain string (`/api/villages/1?tri=nom`), not already split up. The built-in `URL` class helps you pull the pieces out:
+
+```js
+const url = new URL(req.url, 'http://localhost');
+url.pathname; // '/api/villages/1'
+url.searchParams.get('tri'); // 'nom'
+```
+
+For an identifier in the path (`/api/villages/1`), you have to split it yourself. Express will do that for you in section c:
+
+```js
+const segments = url.pathname.split('/'); // ['', 'api', 'villages', '1']
+const id = segments.at(-1); // '1'
+```
+
+## Reading a request body
+
+Unlike `req.url`, the **body** of a POST request doesn't arrive all at once: it arrives in pieces (`Buffer`s), as a stream. You have to accumulate them before you can read them.
+
+```js
+function lireCorps(req) {
+	return new Promise((resolve, reject) => {
+		let donnees = '';
+		req.on('data', (morceau) => (donnees += morceau));
+		req.on('end', () => resolve(donnees));
+		req.on('error', reject);
+	});
+}
+```
+
+`lireCorps` ("read body") returns a promise: you can use it with `await`, then pass the resulting string to `JSON.parse`.
+
+<Exercices partie={2} de={1} a={4}>
+
+<Exercice numero="2.1" titre="A minimal server">
+Write `serveur.mjs`: a server that answers `Bonjour !` as plain text, on any URL. Run it, then check with `curl http://localhost:3000`.
+</Exercice>
+
+<Exercice numero="2.2" titre="Route two routes">
+Add a `GET /api/villages` route that returns an array of villages as JSON (at least `id` and `nom`). Any other request must return a `404` status with `{ "message": "Route inconnue" }`, also as JSON.
+</Exercice>
+
+<Exercice numero="2.3" titre="A specific village, and a filter">
+Add `GET /api/villages/:id` (extract `id` from `req.url`): return the matching village, or `404` if none matches. Also add support for `?tri=nom` on `GET /api/villages`, which sorts the returned array alphabetically by name.
+</Exercice>
+
+<Exercice numero="2.4" titre="Create a village">
+Add `POST /api/villages`: read the request body with `lireCorps` (above), parse it as JSON, add the new village to the in-memory array, and return it with a `201` status. Check with:
+
+```bash
+curl -X POST http://localhost:3000/api/villages \
+	-H "Content-Type: application/json" \
+	-d '{"id":"3","nom":"Clairval"}'
+```
+</Exercice>
+
+</Exercices>

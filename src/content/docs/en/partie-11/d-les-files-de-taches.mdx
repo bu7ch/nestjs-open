@@ -1,0 +1,234 @@
+---
+title: "d · Job queues"
+description: "Take slow or fragile work out of the request: producer and consumer, retries with a growing delay, final failure, and a single job per request."
+projet: loup-garou
+duree: 60
+prerequis: Section c (BullMQ and Redis).
+exercices: 3
+bonus: true
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+In section c, the queue served as a **timer**. Its most common use is a different one: taking **slow** or **fragile** work out of the request. When a game ends, each player receives a recap email. The sending goes through an email provider, which sometimes takes several seconds to answer, and sometimes goes down. If the route that ends the game waited for these sends, the last player would watch their page spin, and an email outage would make the end of the game itself fail.
+
+With a queue, the route **drops** a request and answers right away. A worker, on the side, does the work, and **retries** on failure. This split has a name: the **producer** drops, the **consumer** processes. The two don't know each other: they only share the queue.
+
+## Retrying, but not too fast
+
+```ts title="src/recapitulatifs/recapitulatifs.service.ts" {18,19,20,21,22}
+import { InjectQueue } from '@nestjs/bullmq';
+import { Injectable } from '@nestjs/common';
+import type { Queue } from 'bullmq';
+
+export interface DemandeDeRecapitulatif {
+	villageId: number;
+}
+
+@Injectable()
+export class RecapitulatifsService {
+	constructor(@InjectQueue('recapitulatifs') private readonly file: Queue<DemandeDeRecapitulatif>) {}
+
+	demander(villageId: number) {
+		return this.file.add(
+			'recapitulatif',
+			{ villageId },
+			{
+				jobId: `recap-${villageId}`,
+				attempts: 4,
+				backoff: { type: 'exponential', delay: 100 },
+				removeOnComplete: { age: 7 * 24 * 3600 },
+				removeOnFail: { age: 30 * 24 * 3600 },
+			},
+		);
+	}
+}
+```
+
+The `recapitulatifs` queue holds recaps (`DemandeDeRecapitulatif` is a "recap request"), and `demander` means "request".
+
+- Line 19: `attempts: 4`, the job is allowed four attempts in all. By default, only one: the first failure is final.
+- Line 20: the **backoff** is the wait between two attempts. `exponential` doubles it each time: 100 ms, then 200, then 400. Retrying an email provider that is down right away is pointless, and flooding it with requests doesn't help it recover. We measured the gaps between attempts: 113 then 215 ms in one run, 174 then 300 ms in another. It is a **minimum**, never an exact time. In production, you would rather use a few seconds than 100 ms.
+- Line 18: the job's identifier says "the recap of this village". We come back to it below.
+- Lines 21 and 22: we **keep** finished jobs for a week, and failed ones for a month, instead of deleting them right away as in section c. You will see why.
+
+## The consumer, and final failure
+
+```ts title="src/recapitulatifs/recapitulatifs.processor.ts" {21,24,25,30,32}
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { UnrecoverableError, type Job } from 'bullmq';
+import { VillagesService } from '../villages/villages.service.js';
+import { MessagerieService } from './messagerie.service.js';
+import type { DemandeDeRecapitulatif } from './recapitulatifs.service.js';
+
+@Processor('recapitulatifs')
+export class RecapitulatifsProcessor extends WorkerHost {
+	private readonly logger = new Logger('Recapitulatifs');
+
+	constructor(
+		private readonly villages: VillagesService,
+		private readonly messagerie: MessagerieService,
+	) {
+		super();
+	}
+
+	async process(job: Job<DemandeDeRecapitulatif>) {
+		const village = await this.villages.trouverSansParticipants(job.data.villageId);
+		if (!village) throw new UnrecoverableError(`Village ${job.data.villageId} introuvable`);
+
+		const participants = await this.villages.participantsDe(village.id);
+		for (const { utilisateur } of participants) {
+			await this.messagerie.envoyer(utilisateur.pseudo, `La partie « ${village.nom} » est terminée`);
+		}
+		return participants.length;
+	}
+
+	@OnWorkerEvent('failed')
+	surEchec(job: Job<DemandeDeRecapitulatif>, erreur: Error) {
+		if (job.attemptsMade < (job.opts.attempts ?? 1) && !(erreur instanceof UnrecoverableError)) return;
+		this.logger.error(`Récapitulatif du village ${job.data.villageId} abandonné après ${job.attemptsMade} tentative(s) : ${erreur.message}`);
+	}
+}
+```
+
+`MessagerieService` (the messaging service) stands for the provider: its `envoyer(destinataire, sujet)` method ("send(recipient, subject)") throws an error when it is down.
+
+- Line 25: an error thrown during `process` makes the **attempt fail**. BullMQ then schedules the next one, after the backoff.
+- Line 21: some errors won't fix themselves by waiting: a village that doesn't exist won't exist any more in 400 ms (`introuvable` means "not found"). `UnrecoverableError`, provided by BullMQ, says "no point retrying". We checked: this job fails after **one** attempt, despite the four allowed.
+- Lines 30 and 32: `@OnWorkerEvent('failed')` makes the method get called when a job fails (`surEchec` means "on failure"). Careful, we counted: with four failed attempts, the event fires **four times**, once per attempt. Line 32 keeps only the **final** failure: no attempt left, or an unrecoverable error. That one deserves a trace in the log:
+
+```text
+ERROR [Recapitulatifs] Récapitulatif du village 1 abandonné après 4 tentative(s) : Messagerie indisponible
+ERROR [Recapitulatifs] Récapitulatif du village 999 abandonné après 1 tentative(s) : Village 999 introuvable
+```
+
+A job that has used up its attempts is not lost: it stays in Redis in the `failed` state, with the reason (`job.failedReason`) and the number of attempts (`job.attemptsMade`), for the month set by `removeOnFail`. You can examine it, and relaunch it once the outage is fixed, with `job.retry()`: we did it, it goes back into the queue and finishes normally.
+
+## Each attempt starts over
+
+Here is the most important observation of this section. We made the messaging fail twice, **only for Bob**, the second recipient. The job succeeded on the third attempt. And Alice received her email **three times**:
+
+```ts
+expect(envois.map((e) => e.destinataire)).toEqual(['Alice', 'Alice', 'Alice', 'Bob']);
+```
+
+A new attempt reruns `process` **from the start**. BullMQ doesn't know what your code had already done before the error. A job that retries must therefore be **idempotent**: replaying it one more time must change nothing. Here, there are two ways to get there: one job **per recipient** (`recap-12-alice`, `recap-12-bob`), which fails and retries on its own; or record in the database the emails that have already gone out, and skip them. Both are fine; what is not fine is ignoring the problem.
+
+## A single request, even when requested twice
+
+The end of a game can be triggered twice: two players clicking at the same time, a request replayed by the browser. Without precautions, two jobs, and two emails per player. That is the job of the `jobId` (line 18 of the service): we checked that a second `demander(12)` returns **the same job** (same `id`), without creating another one.
+
+But this protection only lasts as long as the job exists in Redis. In section c, `removeOnComplete: true` deleted the job as soon as it finished: the same identifier could then be reused, and that is what we wanted, to chain phases. Here, it is the opposite: we keep the finished job for a week (`removeOnComplete: { age: … }`, in seconds), and a new request, **after** the sending, is still ignored. The test checks it:
+
+```ts title="test/recapitulatifs.e2e-spec.ts"
+it('un même jobId ne crée qu\'un job, même demandé deux fois', async () => {
+	const village = await villageFini();
+	const fin = issue(`recap-${village}`);
+	const premier = await app.get(RecapitulatifsService).demander(village);
+	const second = await app.get(RecapitulatifsService).demander(village);
+	expect(second.id).toBe(premier.id);
+	await fin;
+	await app.get(RecapitulatifsService).demander(village); // already finished, and kept: ignored too
+	expect(await file.getJobCounts('completed', 'waiting', 'delayed', 'active')).toEqual({ completed: 1, waiting: 0, delayed: 0, active: 0 });
+	expect(envois).toHaveLength(2);
+});
+```
+
+Choosing `removeOnComplete` is therefore choosing **for how long** a duplicate is refused.
+
+## Testing with a fake messaging service
+
+We replace the provider with a test double (part 6), using `overrideProvider`. For that, `demarrer` ("start") accepts a function that modifies the test module before it is compiled:
+
+```ts title="test/aide.ts"
+export async function demarrer(surcharger: (constructeur: TestingModuleBuilder) => TestingModuleBuilder = (c) => c) {
+	const module = await surcharger(Test.createTestingModule({ imports: [AppModule] })).compile();
+	// … the rest doesn't change
+}
+```
+
+```ts title="test/recapitulatifs.e2e-spec.ts"
+const envois: { destinataire: string; a: number }[] = [];
+let pannes: (destinataire: string) => boolean = () => false;
+const fausseMessagerie = {
+	envoyer: async (destinataire: string) => {
+		if (pannes(destinataire)) throw new Error('Messagerie indisponible');
+		envois.push({ destinataire, a: Date.now() });
+	},
+};
+
+beforeAll(async () => {
+	({ app, dataSource } = await demarrer((c) => c.overrideProvider(MessagerieService).useValue(fausseMessagerie)));
+	file = app.get<Queue>(getQueueToken('recapitulatifs'));
+	o = outils(app, dataSource);
+});
+```
+
+`pannes` ("outages") decides, test by test, when the messaging service fails, and `envois` ("sends") keeps track of what went out. To wait for the end of a job **that can fail**, `completed` is no longer enough: we also listen to `failed`, keeping only the final failure. A job that ended in failure has an end date, `finishedOn`; a failed attempt followed by another doesn't have one yet.
+
+```ts title="test/recapitulatifs.e2e-spec.ts"
+/** Waits until the worker has finished this job, in success or in final failure. */
+const issue = (jobId: string) =>
+	new Promise<{ etat: 'termine' | 'echoue'; job: Job }>((resolve) => {
+		const worker = app.get(RecapitulatifsProcessor).worker;
+		const surFin = (job: Job) => {
+			if (job.id !== jobId) return;
+			arreter();
+			resolve({ etat: 'termine', job });
+		};
+		const surEchec = (job: Job | undefined) => {
+			if (!job || job.id !== jobId || (job.attemptsMade < (job.opts.attempts ?? 1) && job.finishedOn === undefined)) return;
+			arreter();
+			resolve({ etat: 'echoue', job });
+		};
+		const arreter = () => {
+			worker.off('completed', surFin);
+			worker.off('failed', surEchec);
+		};
+		worker.on('completed', surFin);
+		worker.on('failed', surEchec);
+	});
+
+it('abandonne après la dernière tentative', async () => {
+	const village = await villageFini();
+	pannes = () => true;
+	const fin = issue(`recap-${village}`);
+	await app.get(RecapitulatifsService).demander(village);
+	const { etat, job } = await fin;
+	expect(etat).toBe('echoue');
+	expect(job.attemptsMade).toBe(4);
+	expect(job.failedReason).toBe('Messagerie indisponible');
+	expect(await (await file.getJob(`recap-${village}`))?.getState()).toBe('failed');
+});
+
+it('n\'insiste pas sur une erreur définitive', async () => {
+	const fin = issue('recap-999');
+	await app.get(RecapitulatifsService).demander(999);
+	const { etat, job } = await fin;
+	expect(etat).toBe('echoue');
+	expect(job.attemptsMade).toBe(1);
+	expect(job.failedReason).toBe('Village 999 introuvable');
+});
+```
+
+`issue` is the "outcome" of the job, with `termine` ("finished") or `echoue` ("failed") as its state. `villageFini()` ("finished village") creates a village with two players, Alice and Bob. The retry test also measures the gaps between attempts, and checks that they exceed 100 then 200 ms: never that they equal **exactly** those durations, which would fail on a slightly loaded machine.
+
+<Exercices partie={11} de={10} a={12}>
+
+<Exercice numero="11.10" titre="Import a catalog from CSV">
+Add `POST /api/vendeurs/:vendeurId/imports`, restricted to the vendor's owner and to `admin`s (the guard from exercise 8.8), which receives `{ "csv": "nom;prix;categorie\nTable;120;mobilier\n…" }`. The route drops a job into the `imports` queue and answers `202` with `{ "importId": "…" }` (the job's identifier); the worker creates the products. `GET /api/imports/:importId` (restricted to a logged-in account: `401` otherwise) returns `{ "etat": …, "resultat": … }`, where `etat` is the job's BullMQ state (`waiting`, `active`, `completed`, `failed`…) and `resultat`, once finished, is `{ "crees": 3, "erreurs": [{ "ligne": 5, "message": "prix doit être un nombre positif" }] }` (the message means "price must be a positive number"). Test with three valid lines and one line with a negative price: wait for the job to finish, then check the `GET` response and the three products in the database.
+</Exercice>
+
+<Exercice numero="11.11" titre="Retry without duplicates">
+Give the imports `attempts: 3` and an exponential backoff of 200 ms. In a test, make the write of the **third** product fail just once (with `vi.spyOn(…)` and a call counter in `mockImplementation`, or a test double: `mockRejectedValueOnce` alone would make the **first** call fail): the job must succeed on the second attempt (`attemptsMade` is 2), and there must be **only** three products in the database, not five. If your first try creates five, make the import idempotent (a transaction for the whole file, or skipping products that are already there). Then send a CSV without the `nom;prix;categorie` header line: the job must fail after **one** attempt, with `UnrecoverableError`, and `GET /api/imports/:importId` must return `etat: "failed"` and the reason.
+</Exercice>
+
+<Exercice numero="11.12" titre="One import, not two">
+A vendor who clicks twice must not import twice. Build the `jobId` from the vendor and a fingerprint of the file: `import-<vendeurId>-<the first 16 characters of the SHA-256 of the csv>` (with `createHash('sha256')` from `node:crypto`). Test: two identical `POST`s return the same `importId`, `getJobCounts()` counts only one job, and the products are created only once; the same file sent again **after** the import has finished is still ignored; a file that differs by a single character creates a new import. Write in one sentence which `removeOnComplete` setting you chose, and for how long a duplicate is therefore refused.
+</Exercice>
+
+</Exercices>

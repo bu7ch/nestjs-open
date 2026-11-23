@@ -1,0 +1,210 @@
+---
+title: "h · Going further: Clerk"
+description: "Hand authentication over to a service, and keep only token verification on the API side."
+duree: 55
+prerequis: Section c (protecting routes). Bonus section, not required for the rest of the course.
+exercices: 3
+bonus: true
+sidebar:
+  order: 8
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Everything you wrote in this part (hashing, login, tokens, renewal, attempt limiting) has a cost: it's code to maintain, and a responsibility. Mishandle one password and it's your fault. Another approach is to **delegate** authentication to a specialized service. **Clerk** is one: it hosts the accounts, the sign-up and login pages, login with a Google or GitHub account, two-factor authentication, and it issues the tokens itself.
+
+:::caution[What was verified, and what wasn't]
+All the code in this section was run and tested, with **locally signed** tokens carrying the same information as a Clerk session token. However, creating a Clerk account, configuring its dashboard and getting real tokens could not be verified here: for that part, follow the service's up-to-date documentation, which changes faster than this course. Clerk is also a commercial service: check its current terms and pricing before committing to it.
+:::
+
+## What changes for your API
+
+With Clerk, your API no longer receives a password. The front end displays Clerk's components, which authenticate the visitor, then receives a **session token** from Clerk, which it sends to your API in `Authorization: Bearer …`, exactly as in section c. Your role boils down to **verifying that token**.
+
+There is a fundamental difference from your homemade token. Yours was signed with a **shared secret** (HS256): anyone who can verify a token can also forge one. Clerk's is signed with a **private key** that only Clerk holds (RS256). To verify it, your API only needs the **public key**: it lets you check a signature, not produce one. A leak from your API therefore doesn't let anyone forge tokens.
+
+```bash
+npm install @clerk/backend
+```
+
+`@clerk/backend` provides `verifyToken`, which checks a token's signature, expiration and origin. It needs three things, which you'll put in the `.env` file:
+
+- `CLERK_SECRET_KEY`: your application's secret key, which lets the library fetch Clerk's public keys.
+- `CLERK_AUTHORIZED_PARTIES`: the list of your front end's origins (for example `http://localhost:5173`), separated by commas.
+- `CLERK_JWT_KEY` (optional): the public key itself, in PEM format. When it is provided, verification happens **with no network call at all**, which lets you test without an account.
+
+## What `verifyToken` says
+
+Here is what happens, token by token, with a locally generated key pair:
+
+| Token | Result |
+|---|---|
+| Valid | `sub`: the user's identifier at Clerk, of the form `user_…` |
+| Expired | `token-expired`: `JWT is expired.` |
+| Signed with another key | `token-invalid-signature`: `JWT signature is invalid.` |
+| Issued for another origin | `token-invalid-authorized-parties`: `Invalid JWT Authorized party claim (azp) "http://mechant.example". Expected "http://localhost:5173".` |
+| No origin (`azp`) | `token-invalid-authorized-parties`, with `azp` equal to `undefined` |
+| Not a JWT | `token-invalid`: `Invalid JWT form. A JWT consists of three parts separated by dots.` |
+
+The origin (`azp`, for *authorized party*) says which site asked for the token. Rejecting tokens whose origin isn't in your list prevents a token obtained by another site from being accepted by your API.
+
+## The guard
+
+```ts title="src/clerk/clerk.guard.ts" {24,25,26,27,29,34}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { verifyToken } from '@clerk/backend';
+import type { Request } from 'express';
+import { ProfilsService } from './profils.service.js';
+import type { ProfilClerk } from './profil-clerk.entity.js';
+
+export type RequeteClerk = Request & { profil?: ProfilClerk };
+
+@Injectable()
+export class ClerkGuard implements CanActivate {
+	constructor(
+		private readonly config: ConfigService,
+		private readonly profils: ProfilsService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requete = contexte.switchToHttp().getRequest<RequeteClerk>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		let clerkId: string;
+		try {
+			const payload = await verifyToken(jeton, {
+				secretKey: this.config.get<string>('CLERK_SECRET_KEY'),
+				jwtKey: this.config.get<string>('CLERK_JWT_KEY'),
+				authorizedParties: this.config.getOrThrow<string>('CLERK_AUTHORIZED_PARTIES').split(','),
+			});
+			clerkId = payload.sub;
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+
+		requete.profil = await this.profils.trouverOuCreer(clerkId);
+		return true;
+	}
+}
+```
+
+The structure is the one from your guard in section c: read the token, verify it, put the identity on the request. Lines 24 to 27 replace all the homemade verification (`JwtService`, secret, expiration) with a single call. Line 29 gets the user's identity **at Clerk**, their `sub`.
+
+## A profile in your database
+
+Clerk knows the user, but your database must be able to attach **your** data to them: their participations, their products. So you need a row of your own, linked to the Clerk identifier. It is created on the user's **first** authenticated request:
+
+```ts title="src/clerk/profil-clerk.entity.ts"
+@Entity('profils_clerk')
+export class ProfilClerk {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	clerkId: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: string;
+}
+```
+
+```ts title="src/clerk/profils.service.ts"
+async trouverOuCreer(clerkId: string) {
+	await this.profils.upsert({ clerkId }, ['clerkId']);
+	return this.profils.findOneByOrFail({ clerkId });
+}
+```
+
+`upsert` inserts the row, or does nothing if it already exists, in a single statement that relies on the uniqueness constraint on `clerkId`. Why not "look it up, then create it if missing"? Because the application often receives **several requests at the same time** when a front end first starts, and all the checks would pass before the first creation: it's the problem of simultaneous sign-ups from section b. We measured it: with five simultaneous first requests, the "look up then create" version returned `500` errors in 2 runs out of 8, and the `upsert` version in none of the 8.
+
+One benefit along the way: the **role** lives in your database, and the guard rereads it on every request. Change it, and it applies immediately to the same token, whereas with a role written into the token (section d), you had to wait for it to expire.
+
+What this course doesn't cover: when a user deletes their account at Clerk, your local profile stays. Clerk can notify your API through **webhooks** so that you delete it in turn.
+
+## Testing without a Clerk account
+
+We generate a key pair, sign tokens that imitate Clerk's, and provide the public key through `CLERK_JWT_KEY`: no network call, no account.
+
+```ts title="test/clerk.e2e-spec.ts"
+const paire = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const etrangere = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const CLE_PUBLIQUE = paire.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+const ORIGINE = 'http://localhost:5173';
+
+const jetonDe = (extra: Record<string, unknown> = {}, cle = paire.privateKey, expiresIn = 60) =>
+	jwt.sign({ sub: 'user_2abcDEF', sid: 'sess_2xyz', azp: ORIGINE, iss: 'https://exemple.clerk.accounts.dev', ...extra }, cle, {
+		algorithm: 'RS256',
+		expiresIn,
+		notBefore: 0,
+	});
+```
+
+The test module declares `CLERK_JWT_KEY` and `CLERK_AUTHORIZED_PARTIES` with `ConfigModule.forRoot({ load: [...] })`, the connection to the test database, and a demo route protected by `@UseGuards(ClerkGuard)`. The tests cover the same cases as for your guard:
+
+```ts
+it('accepte un jeton valide et crée le profil local à la première requête', async () => {
+	const reponse = await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe()}`).expect(200);
+	expect(reponse.body).toEqual({ id: 1, clerkId: 'user_2abcDEF', role: 'joueur' });
+});
+
+it('ne crée qu\'un profil quand cinq premières requêtes arrivent en même temps', async () => {
+	const jeton = jetonDe();
+	const reponses = await Promise.all(
+		Array.from({ length: 5 }, () => http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`)),
+	);
+	expect(reponses.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM profils_clerk');
+	expect(total).toBe(1);
+});
+
+it('lit le rôle dans notre base : un changement vaut tout de suite, avec le même jeton', async () => {
+	const jeton = jetonDe();
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	await dataSource.query("UPDATE profils_clerk SET role = 'admin'");
+	const reponse = await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	expect(reponse.body.role).toBe('admin');
+});
+
+it('refuse sans jeton, jeton expiré, mauvaise clé ou mauvaise origine', async () => {
+	await http().get('/api/clerk/moi').expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({}, paire.privateKey, -60)}`).expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({}, etrangere.privateKey)}`).expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({ azp: 'http://mechant.example' })}`).expect(401);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM profils_clerk');
+	expect(total).toBe(0);
+});
+```
+
+The last test also checks that **no profile was created** by the four rejected requests: an invalid token should never leave a trace in your database.
+
+## So, which one should you choose?
+
+| | Your authentication (sections a to f) | Clerk |
+|---|---|---|
+| Passwords | on your side, hashed by you | at the service, never in your database |
+| What you write | hashing, login, tokens, renewal, limiting | a guard, and a local profile |
+| Sign-up and login pages | to build | provided by the service |
+| Login with Google, two-factor authentication… | to build | provided by the service |
+| Control and dependency | total | you depend on a third party (availability, pricing, changes) |
+| Cost | your time | a subscription beyond the free tier, if there is one |
+
+Neither is better in the absolute. Building it yourself teaches you how it works, and gives you control; delegating removes an attack surface, and frees up time for what makes your product valuable. Understanding sections a to f lets you **choose with full knowledge**, and check what a service does when you entrust it with this role.
+
+<Exercices partie={7} de={24} a={26}>
+
+<Exercice numero="7.24" titre="Verify a token without an account">
+Install `@clerk/backend`. Write a script that generates an RSA key pair, signs a token with `jsonwebtoken` (already present through `@nestjs/jwt`, otherwise `npm install jsonwebtoken`; `algorithm: 'RS256'`, with `sub`, `sid` and `azp`), then verifies it with `verifyToken(jeton, { jwtKey, authorizedParties })`. Try the six cases from the table (valid, expired, wrong key, wrong origin, no origin, malformed) and note, for each, the error's reason (`reason`).
+</Exercice>
+
+<Exercice numero="7.25" titre="The Clerk guard and its local profile">
+Write `ClerkGuard` (which puts the profile on the request, as in the lesson: `requete.profil`), the `ProfilClerk` entity (default role `joueur`, as in the lesson) and `ProfilsService.trouverOuCreer` with `upsert`, and test them with locally signed tokens: profile created on the first request, reused afterward, token rejected in the four cases with no profile created. Add the test with five simultaneous requests. Finally, replace `upsert` with "look up then create" and rerun that test several times: it may pass, then fail with `500`s. Put `upsert` back.
+</Exercice>
+
+<Exercice numero="7.26" titre="Plug in a real Clerk account (optional)">
+Create a free application on Clerk's website, note its secret key and your front end's origin, put them in `CLERK_SECRET_KEY` and `CLERK_AUTHORIZED_PARTIES` (without `CLERK_JWT_KEY`, so the library fetches the public keys itself), then call your protected route with a real session token. What you observe depends on the service's current documentation: note what works, what has changed compared to this section, and what surprises you.
+</Exercice>
+
+</Exercices>

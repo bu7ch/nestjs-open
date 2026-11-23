@@ -1,0 +1,58 @@
+---
+title: "b · The terminal, your new tool"
+description: Move around and act on folders from the command line.
+duree: 20
+prerequis: Section a (how the web works).
+exercices: 2
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+So far, you have probably used your computer with the mouse: windows, folders, double clicks. The **terminal** does the same thing by typing commands. It is slower at first, but it is the tool every backend developer uses: starting a server, installing a library or deploying all go through the terminal.
+
+Open a terminal (the Terminal app on macOS, or the command prompt / WSL on Windows). It shows a **prompt**, along with the folder you are in.
+
+```bash
+pwd
+```
+
+`pwd` (*print working directory*) shows the current folder. To see what it contains:
+
+```bash
+ls
+```
+
+To move into a folder:
+
+```bash
+cd nom-du-dossier
+```
+
+And to go up one level:
+
+```bash
+cd ..
+```
+
+Finally, to create a folder:
+
+```bash
+mkdir mon-dossier
+```
+
+These five commands are enough for now. You will learn more along the way, by using them.
+
+<Exercices partie={0} de={3} a={4} test={false}>
+
+<Exercice numero="0.3" titre="Move around">
+Open a terminal. Use `pwd` to see where you are, then `cd` to go to your home folder (`cd ~` works everywhere), and finally `ls` to see what it contains.
+</Exercice>
+
+<Exercice numero="0.4" titre="Create a folder tree">
+Create a folder `nestjs-open`, then a folder `partie-0` inside it. Hint: `mkdir -p nestjs-open/partie-0` does both in a single command.
+</Exercice>
+
+</Exercices>
