@@ -1,0 +1,232 @@
+---
+title: "d · 任务队列"
+description: "把慢的或容易出错的工作从请求里拿出来：生产者和消费者、间隔逐渐变长的重试、彻底失败，以及一个请求只对应一个任务。"
+projet: loup-garou
+duree: 60
+prerequis: "c 节（BullMQ 和 Redis）。"
+exercices: 3
+bonus: true
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+在 c 节里，队列被当作**定时器**来用。它更常见的用途是另一种：把**慢的**或**容易出错的**工作从请求里拿出来。对局结束时，每个玩家会收到一封总结邮件。发送要经过一家邮件服务商，它有时要好几秒才有回应，有时还会出故障。如果结束对局的那个路由要等这些邮件发完，最后一位玩家就会一直看着页面转圈；而邮件服务一出故障，连结束对局本身都会失败。
+
+有了队列，路由只需**投放**一个请求，然后立刻响应。旁边的 worker 负责干活，失败了就**重试**。这种分工有自己的名称：**生产者**投放，**消费者**处理。两者互不认识：它们唯一的共同点就是队列。
+
+## 重试，但别太急
+
+```ts title="src/recapitulatifs/recapitulatifs.service.ts" {18,19,20,21,22}
+import { InjectQueue } from '@nestjs/bullmq';
+import { Injectable } from '@nestjs/common';
+import type { Queue } from 'bullmq';
+
+export interface DemandeDeRecapitulatif {
+	villageId: number;
+}
+
+@Injectable()
+export class RecapitulatifsService {
+	constructor(@InjectQueue('recapitulatifs') private readonly file: Queue<DemandeDeRecapitulatif>) {}
+
+	demander(villageId: number) {
+		return this.file.add(
+			'recapitulatif',
+			{ villageId },
+			{
+				jobId: `recap-${villageId}`,
+				attempts: 4,
+				backoff: { type: 'exponential', delay: 100 },
+				removeOnComplete: { age: 7 * 24 * 3600 },
+				removeOnFail: { age: 30 * 24 * 3600 },
+			},
+		);
+	}
+}
+```
+
+- 第 19 行：`attempts: 4`，这个任务总共可以尝试四次。默认只有一次：第一次失败就是彻底失败。
+- 第 20 行：**backoff**（退避）是两次尝试之间的等待时间。`exponential` 每次把它翻倍：100 毫秒，然后 200，然后 400。邮件服务已经出故障了，立刻重试没有用，用大量请求轰炸它也不会让它恢复得更快。我们测过各次尝试之间的间隔：一次试验是 113 和 215 毫秒，另一次是 174 和 300 毫秒。这是一个**最小值**，绝不是精确的时刻。在生产环境里，最好用几秒，而不是 100 毫秒。
+- 第 18 行：任务的标识表示“这个村庄的总结”。稍后会再讲到。
+- 第 21 和 22 行：完成的任务**保留**一周，失败的保留一个月，而不是像 c 节那样立刻删除。你马上就会知道为什么。
+
+## 消费者，以及彻底失败
+
+```ts title="src/recapitulatifs/recapitulatifs.processor.ts" {21,24,25,30,32}
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { UnrecoverableError, type Job } from 'bullmq';
+import { VillagesService } from '../villages/villages.service.js';
+import { MessagerieService } from './messagerie.service.js';
+import type { DemandeDeRecapitulatif } from './recapitulatifs.service.js';
+
+@Processor('recapitulatifs')
+export class RecapitulatifsProcessor extends WorkerHost {
+	private readonly logger = new Logger('Recapitulatifs');
+
+	constructor(
+		private readonly villages: VillagesService,
+		private readonly messagerie: MessagerieService,
+	) {
+		super();
+	}
+
+	async process(job: Job<DemandeDeRecapitulatif>) {
+		const village = await this.villages.trouverSansParticipants(job.data.villageId);
+		if (!village) throw new UnrecoverableError(`Village ${job.data.villageId} introuvable`);
+
+		const participants = await this.villages.participantsDe(village.id);
+		for (const { utilisateur } of participants) {
+			await this.messagerie.envoyer(utilisateur.pseudo, `La partie « ${village.nom} » est terminée`);
+		}
+		return participants.length;
+	}
+
+	@OnWorkerEvent('failed')
+	surEchec(job: Job<DemandeDeRecapitulatif>, erreur: Error) {
+		if (job.attemptsMade < (job.opts.attempts ?? 1) && !(erreur instanceof UnrecoverableError)) return;
+		this.logger.error(`Récapitulatif du village ${job.data.villageId} abandonné après ${job.attemptsMade} tentative(s) : ${erreur.message}`);
+	}
+}
+```
+
+`MessagerieService`（“邮件服务”）代表那家服务商：出故障时，它的 `envoyer(destinataire, sujet)`（“发送(收件人, 主题)”）方法会抛出错误。
+
+- 第 25 行：在 `process` 中抛出的错误会让**这次尝试失败**。BullMQ 就会在退避时间之后安排下一次。
+- 第 21 行：有些错误等多久都不会好：一个不存在的村庄，400 毫秒之后还是不存在。BullMQ 提供的 `UnrecoverableError` 就表示“重试也没用”。我们验证过：尽管允许四次，这个任务在**一次**尝试后就失败了。
+- 第 30 和 32 行：`@OnWorkerEvent('failed')` 让任务失败时调用这个方法。注意，我们数过：四次尝试都失败时，这个事件会触发**四次**，每次尝试一次。第 32 行只留下**彻底**的失败：不能再尝试了，或者错误无法恢复。值得写进日志的是它：
+
+```text
+ERROR [Recapitulatifs] Récapitulatif du village 1 abandonné après 4 tentative(s) : Messagerie indisponible
+ERROR [Recapitulatifs] Récapitulatif du village 999 abandonné après 1 tentative(s) : Village 999 introuvable
+```
+
+用完所有尝试次数的任务并没有丢失：它以 `failed` 状态留在 Redis 里，带着原因（`job.failedReason`）和尝试次数（`job.attemptsMade`），保留时间就是 `removeOnFail` 设定的一个月。你可以检查它，等故障修好后用 `job.retry()` 重新启动它：我们这样做过，它会回到队列里，并正常完成。
+
+## 每次尝试都从头再来
+
+下面是这一节最重要的观察。我们让邮件服务失败两次，**只针对第二个收件人 Bob**。任务在第三次尝试时成功了。而 Alice 收到了**三封**同样的邮件：
+
+```ts
+expect(envois.map((e) => e.destinataire)).toEqual(['Alice', 'Alice', 'Alice', 'Bob']);
+```
+
+新的尝试会**从头**重新执行 `process`。BullMQ 不知道你的代码在出错之前已经做了什么。所以，会重试的任务必须是**幂等**的：再多执行一次，也不应该改变任何东西。这里有两种做法：**每个收件人**一个任务（`recap-12-alice`、`recap-12-bob`），各自失败、各自重试；或者在数据库里记下已经发出的邮件，然后跳过它们。两种都可以；不可以的是对这个问题视而不见。
+
+## 一个请求，哪怕提出了两次
+
+对局结束可能被触发两次：两个玩家同时点击，或者浏览器重发了请求。如果不加防范，就会有两个任务，每个玩家收到两封邮件。这正是 `jobId`（服务的第 18 行）的作用：我们验证过，第二次调用 `demander(12)`（“请求”）会返回**同一个任务**（相同的 `id`），不会再创建一个。
+
+但只有任务还在 Redis 里，这种保护才有效。在 c 节里，`removeOnComplete: true` 一完成就删除任务：同一个标识可以再次使用，而这正是我们想要的，因为阶段要一个接一个。这里正好相反：完成的任务保留一周（`removeOnComplete: { age: … }`，单位是秒），这样，在邮件发出**之后**再来的请求仍然会被忽略。测试验证了这一点：
+
+```ts title="test/recapitulatifs.e2e-spec.ts"
+it('un même jobId ne crée qu\'un job, même demandé deux fois', async () => {
+	const village = await villageFini();
+	const fin = issue(`recap-${village}`);
+	const premier = await app.get(RecapitulatifsService).demander(village);
+	const second = await app.get(RecapitulatifsService).demander(village);
+	expect(second.id).toBe(premier.id);
+	await fin;
+	await app.get(RecapitulatifsService).demander(village); // 已经完成，并且被保留：同样被忽略
+	expect(await file.getJobCounts('completed', 'waiting', 'delayed', 'active')).toEqual({ completed: 1, waiting: 0, delayed: 0, active: 0 });
+	expect(envois).toHaveLength(2);
+});
+```
+
+所以，选择 `removeOnComplete` 的值，就是选择在**多长时间内**拒绝重复。
+
+## 用假的邮件服务测试
+
+我们用 `overrideProvider` 把服务商换成测试替身（第 6 部分）。为此，`demarrer`（“启动”）接受一个函数，在编译测试模块之前对它进行修改：
+
+```ts title="test/aide.ts"
+export async function demarrer(surcharger: (constructeur: TestingModuleBuilder) => TestingModuleBuilder = (c) => c) {
+	const module = await surcharger(Test.createTestingModule({ imports: [AppModule] })).compile();
+	// … 其余部分不变
+}
+```
+
+```ts title="test/recapitulatifs.e2e-spec.ts"
+const envois: { destinataire: string; a: number }[] = [];
+let pannes: (destinataire: string) => boolean = () => false;
+const fausseMessagerie = {
+	envoyer: async (destinataire: string) => {
+		if (pannes(destinataire)) throw new Error('Messagerie indisponible');
+		envois.push({ destinataire, a: Date.now() });
+	},
+};
+
+beforeAll(async () => {
+	({ app, dataSource } = await demarrer((c) => c.overrideProvider(MessagerieService).useValue(fausseMessagerie)));
+	file = app.get<Queue>(getQueueToken('recapitulatifs'));
+	o = outils(app, dataSource);
+});
+```
+
+`pannes`（“故障”）让每个测试决定邮件服务什么时候失败，`envois`（“发送记录”）记下发出了什么。要等待一个**可能失败**的任务结束，`completed` 就不够了：还要监听 `failed`，并且只认彻底的失败。以失败告终的任务有一个结束时间 `finishedOn`；而失败后还会再试的那次尝试，则还没有这个值。
+
+```ts title="test/recapitulatifs.e2e-spec.ts"
+/** 等待 worker 处理完这个任务，无论成功还是彻底失败。 */
+const issue = (jobId: string) =>
+	new Promise<{ etat: 'termine' | 'echoue'; job: Job }>((resolve) => {
+		const worker = app.get(RecapitulatifsProcessor).worker;
+		const surFin = (job: Job) => {
+			if (job.id !== jobId) return;
+			arreter();
+			resolve({ etat: 'termine', job });
+		};
+		const surEchec = (job: Job | undefined) => {
+			if (!job || job.id !== jobId || (job.attemptsMade < (job.opts.attempts ?? 1) && job.finishedOn === undefined)) return;
+			arreter();
+			resolve({ etat: 'echoue', job });
+		};
+		const arreter = () => {
+			worker.off('completed', surFin);
+			worker.off('failed', surEchec);
+		};
+		worker.on('completed', surFin);
+		worker.on('failed', surEchec);
+	});
+
+it('abandonne après la dernière tentative', async () => {
+	const village = await villageFini();
+	pannes = () => true;
+	const fin = issue(`recap-${village}`);
+	await app.get(RecapitulatifsService).demander(village);
+	const { etat, job } = await fin;
+	expect(etat).toBe('echoue');
+	expect(job.attemptsMade).toBe(4);
+	expect(job.failedReason).toBe('Messagerie indisponible');
+	expect(await (await file.getJob(`recap-${village}`))?.getState()).toBe('failed');
+});
+
+it('n\'insiste pas sur une erreur définitive', async () => {
+	const fin = issue('recap-999');
+	await app.get(RecapitulatifsService).demander(999);
+	const { etat, job } = await fin;
+	expect(etat).toBe('echoue');
+	expect(job.attemptsMade).toBe(1);
+	expect(job.failedReason).toBe('Village 999 introuvable');
+});
+```
+
+`villageFini()`（“已结束的村庄”）创建一个有 Alice 和 Bob 两个玩家的村庄。重试测试还会测量各次尝试之间的间隔，并检查它们分别超过 100 和 200 毫秒：绝不检查它们**恰好**等于这些时长，否则在稍微有点负载的机器上就会失败。
+
+<Exercices partie={11} de={10} a={12}>
+
+<Exercice numero="11.10" titre="导入 CSV 商品目录">
+添加 `POST /api/vendeurs/:vendeurId/imports`，只允许该卖家的拥有者和 `admin` 使用（练习 8.8 的守卫），它接收 `{ "csv": "nom;prix;categorie\nTable;120;mobilier\n…" }`。路由把一个任务投放到 `imports` 队列，并返回 `202` 和 `{ "importId": "…" }`（任务的标识）；worker 负责创建商品。`GET /api/imports/:importId`（只允许已登录的账号：否则返回 `401`）返回 `{ "etat": …, "resultat": … }`，其中 `etat`（“状态”）是任务在 BullMQ 里的状态（`waiting`、`active`、`completed`、`failed`……），`resultat`（“结果”）在完成后是 `{ "crees": 3, "erreurs": [{ "ligne": 5, "message": "prix doit être un nombre positif" }] }`。用三行有效数据和一行负数价格来测试：等任务结束，再检查 `GET` 的响应和数据库里的三个商品。
+</Exercice>
+
+<Exercice numero="11.11" titre="重试，但不产生重复">
+给导入任务设置 `attempts: 3` 和 200 毫秒的指数退避。在一个测试里，让**第三个**商品的写入只失败一次（用 `vi.spyOn(…)`，并在 `mockImplementation` 里统计调用次数，或者用测试替身：单独使用 `mockRejectedValueOnce` 会让**第一次**调用失败）：任务应该在第二次尝试时成功（`attemptsMade` 为 2），并且数据库里应该**只有**三个商品，而不是五个。如果你的第一版创建了五个，就让导入变成幂等的（整个文件用一个事务，或者跳过已经存在的商品）。然后发送一个没有 `nom;prix;categorie` 表头行的 CSV：任务应该通过 `UnrecoverableError` 在**一次**尝试后失败，`GET /api/imports/:importId` 应该返回 `etat: "failed"` 和原因。
+</Exercice>
+
+<Exercice numero="11.12" titre="只导入一次，不是两次">
+卖家点击两次，不应该导入两次。用卖家和文件指纹来构造 `jobId`：`import-<vendeurId>-<les 16 premiers caractères du SHA-256 du csv>`（最后一段是“csv 的 SHA-256 的前 16 个字符”，用 `node:crypto` 的 `createHash('sha256')` 计算）。测试：两个相同的 `POST` 返回相同的 `importId`，`getJobCounts()` 只统计到一个任务，商品只创建一次；导入结束**之后**再次发送同一个文件，仍然会被忽略；只差一个字符的文件会创建新的导入。用一句话写下你为 `removeOnComplete` 选择了什么设置，以及重复请求因此会在多长时间内被拒绝。
+</Exercice>
+
+</Exercices>

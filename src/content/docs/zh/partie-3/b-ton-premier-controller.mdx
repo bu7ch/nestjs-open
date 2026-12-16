@@ -1,0 +1,86 @@
+---
+title: "b · 你的第一个控制器"
+description: "@Controller、@Get、@Param、@Query：处理路由，再也不用调用 res.json()。"
+projet: loup-garou
+duree: 40
+prerequis: "a 节（安装 NestJS）。"
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**控制器**（controller）把同一个领域的路由集中在一起。`@Controller('api/villages')` 设定所有路由共用的前缀；每个方法通过 `@Get()` 这样的装饰器变成一个路由。
+
+```ts title="src/villages/villages.controller.ts"
+import { Controller, Get } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Controller('api/villages')
+export class VillagesController {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	@Get()
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+}
+```
+
+和第 2 部分的 Express 比较一下：没有 `res.json(...)`，也不用设置响应头。你只要**返回**一个值，NestJS 就会自动把它序列化成 JSON。把这个控制器加到 `AppModule` 的 `controllers` 里，它才会生效（也可以直接用 `npx nest g controller villages` 生成，这条命令会替你加好）。
+
+## URL 中的参数
+
+`@Param('id')` 从路径中取出 `:id` 片段，并直接作为参数注入，你不用再自己读取 `req.params` 了：
+
+```ts
+import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
+
+@Get(':id')
+trouverUn(@Param('id') id: string): Village {
+	const village = this.villages.find((v) => v.id === id);
+	if (!village) throw new NotFoundException('Village introuvable');
+	return village;
+}
+```
+
+`NotFoundException` 是 NestJS 提供的一个类：用 `throw` 抛出它，就会返回状态码 `404` 和 JSON 响应体 `{ "message": "...", "statusCode": 404 }`。不用写 `res.status(404)`：对于每个常见的 HTTP 错误码，NestJS 都有对应的类（`BadRequestException`、`ForbiddenException`……）。
+
+## 查询字符串中的值
+
+`@Query('...')` 对 `?cle=valeur`（“键=值”）做同样的事：
+
+```ts
+import { Query } from '@nestjs/common';
+
+@Get()
+trouverTous(@Query('tri') tri?: string): Village[] {
+	if (tri === 'nom') return [...this.villages].sort((a, b) => a.nom.localeCompare(b.nom));
+	return this.villages;
+}
+```
+
+<Exercices partie={3} de={4} a={6}>
+
+<Exercice numero="3.4" titre="产品控制器">
+生成 `ProduitsController`（`npx nest g controller produits`），并在内存中放一个产品数组（`id`、`nom`、`categorie`，即“编号”“名称”“分类”）。添加 `GET /api/produits`，返回整个数组。
+</Exercice>
+
+<Exercice numero="3.5" titre="获取某个产品">
+用 `@Param('id')` 添加 `GET /api/produits/:id`。如果没有匹配的产品，抛出 `NotFoundException`。
+</Exercice>
+
+<Exercice numero="3.6" titre="按分类筛选">
+用 `@Query('categorie')` 让 `GET /api/produits` 支持 `?categorie=...`：如果提供了分类，就只返回该分类的产品。
+</Exercice>
+
+</Exercices>

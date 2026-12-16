@@ -1,0 +1,196 @@
+---
+title: "f · 더 알아보기: Prisma"
+description: "또 다른 ORM을 만나 보고 TypeORM의 자리를 이해하기."
+duree: 60
+prerequis: "섹션 e (테스트 데이터). 보너스 섹션이라 이후 강좌를 따라가는 데 꼭 필요하지는 않아요."
+exercices: 3
+bonus: true
+sidebar:
+  order: 6
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+TypeORM은 **데코레이터를 붙인 클래스**로 테이블을 설명해요. **Prisma**는 다른 생각에서 출발해요. 자체 언어로 쓴 스키마 파일이 있고, 그 파일에서 타입이 있는 클라이언트를 **생성**해요. 이 섹션에서는 섹션 c의 늑대인간 게임을 Prisma로 다시 만들어요. 다른 곳에서 마주쳤을 때 이 스타일을 알아볼 수 있을 거예요. 이 강좌는 Prisma 7로 작성했으니, 설치할 때 메이저 버전을 고정해요.
+
+별도의 NestJS 프로젝트와 별도의 데이터베이스에서 시험해 보세요. ORM 두 개가 같은 테이블을 두고 다투면 안 되니까요.
+
+```bash
+npm install @prisma/client@7 @prisma/adapter-pg@7 pg @nestjs/config
+npm install --save-dev prisma@7
+```
+
+어댑터 `@prisma/adapter-pg`는 Prisma가 이미 아는 `pg` 드라이버를 통해 PostgreSQL과 통신하게 해 줘요. 데이터베이스 URL은 `.env`에 넣어요.
+
+```bash title=".env"
+DATABASE_URL="postgresql://loupgarou:loupgarou@localhost:5432/loupgarou"
+```
+
+Prisma CLI는 프로젝트 루트의 `prisma.config.ts`에서 설정을 읽어요.
+
+```ts title="prisma.config.ts"
+import { defineConfig } from 'prisma/config';
+
+process.loadEnvFile();
+
+export default defineConfig({
+	schema: 'prisma/schema.prisma',
+	migrations: { path: 'prisma/migrations' },
+	datasource: { url: process.env.DATABASE_URL },
+});
+```
+
+## 스키마
+
+섹션 c의 세 테이블을 TypeScript 한 줄 없이 `prisma/schema.prisma`에 작성해요.
+
+```prisma title="prisma/schema.prisma"
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Utilisateur {
+  id             Int             @id @default(autoincrement())
+  pseudo         String
+  participations Participation[]
+}
+
+model Village {
+  id             Int             @id @default(autoincrement())
+  nom            String
+  participations Participation[]
+}
+
+model Participation {
+  id            Int         @id @default(autoincrement())
+  role          String
+  vivant        Boolean     @default(true)
+  village       Village     @relation(fields: [villageId], references: [id], onDelete: Cascade)
+  villageId     Int
+  utilisateur   Utilisateur @relation(fields: [utilisateurId], references: [id])
+  utilisateurId Int
+}
+```
+
+데코레이터로 쓴 모든 것에는 여기서도 대응하는 표현이 있어요. `@id @default(autoincrement())`는 자동 생성되는 기본 키, `@default(true)`는 기본값이고, `onDelete: Cascade`는 섹션 c에서와 똑같이 동작해요. 관계는 양쪽에서 선언해요. `Participation`에는 `village`와 `villageId`(외래 키. `fields`와 `references`를 써요)를, `Village`에는 `participations`(반대편. 컬럼은 없어요)를 둬요.
+
+## 마이그레이션하고, 생성하기
+
+```bash
+npx prisma migrate dev --name init
+npx prisma generate
+```
+
+`migrate dev`는 스키마와 데이터베이스를 비교해 `prisma/migrations/`에 마이그레이션을 **작성하고**(섹션 d에서처럼 읽어 봐야 할 SQL 파일이에요) **적용까지 해요**. TypeORM에서는 명령어 두 개가 필요하지만 Prisma에서는 하나면 돼요. 그다음 `generate`가 타입이 있는 클라이언트를 `src/generated/prisma`에 만들어요. `migrate dev`가 대신해 주지 않아요. 이 폴더는 사람이 아니라 도구가 만드는 것이니 `src/generated`를 `.gitignore`에 추가하고, 스키마를 바꿀 때마다(또는 프로젝트를 클론한 뒤에) `npx prisma generate`를 다시 실행하세요.
+
+## Prisma 서비스
+
+생성된 클라이언트는 NestJS 프로바이더가 아니에요. 서비스로 감싸야 하고, 프로젝트 전체에서 한 번만 작성하면 돼요.
+
+```ts title="src/prisma/prisma.service.ts" {7,9,12,13,16,17}
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../generated/prisma/client.js';
+
+@Injectable()
+export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+	constructor(config: ConfigService) {
+		super({ adapter: new PrismaPg({ connectionString: config.get<string>('DATABASE_URL') }) });
+	}
+
+	async onModuleInit() {
+		await this.$connect();
+	}
+
+	async onModuleDestroy() {
+		await this.$disconnect();
+	}
+}
+```
+
+`PrismaService`는 **그 자체로** 어댑터가 설정된 `PrismaClient`예요(`extends`). `onModuleInit`과 `onModuleDestroy`는 NestJS가 직접 호출하는 메서드예요. 하나는 모듈이 준비되었을 때, 다른 하나는 애플리케이션이 멈출 때 호출돼요. 여기서 연결을 열고 닫아요. `@Global()` 모듈로 이 서비스를 내보내면 다른 곳에서 일일이 가져오지 않아도 돼요.
+
+```ts title="src/prisma/prisma.module.ts"
+import { Global, Module } from '@nestjs/common';
+import { PrismaService } from './prisma.service.js';
+
+@Global()
+@Module({
+	providers: [PrismaService],
+	exports: [PrismaService],
+})
+export class PrismaModule {}
+```
+
+`AppModule`의 `imports`에 `PrismaModule`을 추가하세요(`ConfigModule.forRoot({ isGlobal: true })`도 함께요). 마을 서비스는 이렇게 작성해요.
+
+```ts title="src/villages/villages.service.ts" {9,13,15}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(private readonly prisma: PrismaService) {}
+
+	creer(nom: string) {
+		return this.prisma.village.create({ data: { nom } });
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.prisma.village.findUnique({
+			where: { id },
+			include: { participations: { include: { utilisateur: true } } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+}
+```
+
+`include`는 TypeORM의 `relations` 옵션과 같은 역할을 해요. 없으면 참가를 불러오지 않아요. `GET /api/villages/1`의 응답은 섹션 c의 응답과 모양이 똑같아요.
+
+## 스키마를 아는 클라이언트
+
+Prisma가 내세우는 장점은 컴파일할 때 드러나요. `data: { nom }` 대신 `data: { nam: nom }`이라고 쓰면, 서버를 실행하기도 전에 TypeScript가 거부해요.
+
+```text
+error TS2353: Object literal may only specify known properties, and 'nam' does not exist in type …
+```
+
+클라이언트는 스키마에서 **생성**되었어요. 그래서 어떤 테이블과 컬럼이 있는지 알고, 코드를 입력할 때마다 알려 줘요. TypeORM에서도 `create({ nam: … })`는 이미 거부돼요. 차이는 타입이 **어디에서 오느냐**예요. Prisma에서는 스키마 파일에서, TypeORM에서는 클래스에서 와요.
+
+## 그럼 무엇을 고를까?
+
+| | TypeORM | Prisma |
+|---|---|---|
+| 테이블 설명 | 데코레이터를 붙인 클래스(엔티티) | `schema.prisma` 파일 |
+| TypeScript 타입 | 직접 만든 클래스 | 스키마에서 생성된 클라이언트 |
+| NestJS 통합 | 공식 패키지(`@nestjs/typeorm`, `@InjectRepository`) | 직접 작성하는 `PrismaService` |
+| 마이그레이션 | `migration:generate`, 이어서 `migration:run` | `prisma migrate dev` 명령어 하나 |
+| 연결된 데이터 불러오기 | `relations` 옵션 | `include` 옵션 |
+| 잊지 말아야 할 단계 | CLI를 쓰기 전에 프로젝트 빌드 | 스키마를 바꿀 때마다 `prisma generate` |
+
+잘못된 선택은 없어요. 외래 키, 마이그레이션, 테스트 데이터 같은 이 파트의 개념은 어느 쪽에서나 **똑같아요**. 강좌에서는 NestJS와 더 잘 통합되는 TypeORM을 계속 써요.
+
+<Exercices partie={5} de={19} a={21}>
+
+<Exercice numero="5.19" titre="마켓플레이스용 Prisma 스키마">
+새 NestJS 프로젝트와 별도의 데이터베이스를 준비하고(`docker compose exec db psql -U marketplace -d marketplace -c 'CREATE DATABASE marketplace_prisma;'`), Prisma 7을 설치하세요. `prisma.config.ts`와 `prisma/schema.prisma`를 작성하고, `Vendeur`와 `Produit`을 넣으세요(`nom`, `Decimal @db.Decimal(10, 2)` 타입의 `prix`, `categorie`, 그리고 `onDelete: Cascade`가 있는 관계). `migrate dev`, 이어서 `generate`를 실행하고, 테이블이 있는지 `\dt`로 확인하세요. `prisma/migrations/`에 만들어진 SQL 파일을 열어 보세요. 섹션 d의 마이그레이션과 같은 것이에요.
+</Exercice>
+
+<Exercice numero="5.20" titre="Prisma로 읽기">
+`PrismaService`와 `PrismaModule`을 작성하세요. `POST /api/vendeurs`와, 판매자를 상품과 함께 돌려주는(`include`) `GET /api/vendeurs/:id`를 추가하세요. `findUnique`가 아무것도 찾지 못하면 `NotFoundException`을 던지세요.
+</Exercice>
+
+<Exercice numero="5.21" titre="상품 연결하기, 그리고 타입 깨뜨리기">
+`POST /api/vendeurs/:id/produits`를 추가하고, `vendeur: { connect: { id } }`로 상품을 판매자에 연결하세요. TypeORM에서처럼 `prix`가 문자열로 돌아오는지 확인하세요. 존재하지 않는 판매자에 상품을 연결해 보세요. Prisma가 코드 `P2025` 오류를 던져요(생성된 클라이언트에서 가져오는 `Prisma.PrismaClientKnownRequestError`예요). 이를 잡아서 `404`로 응답하세요. 마지막으로 필드 이름에 일부러 오타를 내고 컴파일 메시지를 적어 두세요.
+</Exercice>
+
+</Exercices>

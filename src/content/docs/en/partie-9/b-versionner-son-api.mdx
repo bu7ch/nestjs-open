@@ -30,7 +30,7 @@ As long as you have only made changes from the first half of the table, you don'
 
 ## Three ways to indicate the version
 
-NestJS offers three: in the **URL** (`/v2/api/villages`), in a **header** (`X-API-Version: 2`), or in the **media type** (`Accept: application/json;v=2`). We go with the URL: it is visible everywhere (logs, browser, documentation) and a link contains it entirely. The other two have pitfalls that we measured, further down.
+NestJS offers three: in the **URL** (`/v2/api/villages`), in a **header** (`X-API-Version: 2`), or in the **media type** (`Accept: application/json;v=2`). We go with the URL: it is visible everywhere (logs, browser, documentation) and a link contains it entirely. The header has a pitfall that we measured, further down.
 
 A sensible starting point: current clients call `/api/villages`, **without** a version. They shouldn't have to change anything. So we enable versioning with `VERSION_NEUTRAL` as the default version:
 

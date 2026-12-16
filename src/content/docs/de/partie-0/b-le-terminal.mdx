@@ -1,0 +1,58 @@
+---
+title: "b · Das Terminal, dein neues Werkzeug"
+description: "Sich auf der Kommandozeile durch Ordner bewegen und darin arbeiten."
+duree: 20
+prerequis: "Abschnitt a (wie das Web funktioniert)."
+exercices: 2
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Bisher hast du deinen Computer wahrscheinlich mit der Maus bedient: Fenster, Ordner, Doppelklicks. Im **Terminal** machst du dasselbe, indem du Befehle eintippst. Am Anfang geht das langsamer, aber alle Backend-Entwickler arbeiten damit: einen Server starten, eine Bibliothek installieren, eine Anwendung ausliefern – all das läuft über das Terminal.
+
+Öffne ein Terminal (die App „Terminal“ unter macOS, die Eingabeaufforderung oder WSL unter Windows). Es zeigt einen **Prompt** (eine Eingabezeile) mit dem Ordner, in dem du dich gerade befindest.
+
+```bash
+pwd
+```
+
+`pwd` (*print working directory*) zeigt den aktuellen Ordner an. Um zu sehen, was darin liegt:
+
+```bash
+ls
+```
+
+Um in einen Ordner zu wechseln:
+
+```bash
+cd nom-du-dossier
+```
+
+Und um eine Ebene nach oben zu gehen:
+
+```bash
+cd ..
+```
+
+Um schließlich einen Ordner anzulegen:
+
+```bash
+mkdir mon-dossier
+```
+
+Diese fünf Befehle reichen fürs Erste. Weitere lernst du im Laufe des Kurses, indem du sie benutzt.
+
+<Exercices partie={0} de={3} a={4} test={false}>
+
+<Exercice numero="0.3" titre="Sich durch Ordner bewegen">
+Öffne ein Terminal. Finde mit `pwd` heraus, wo du bist, wechsle dann mit `cd` in dein Benutzerverzeichnis (`cd ~` funktioniert überall) und sieh dir mit `ls` an, was darin liegt.
+</Exercice>
+
+<Exercice numero="0.4" titre="Eine Ordnerstruktur anlegen">
+Lege einen Ordner `nestjs-open` an und darin einen Ordner `partie-0`. Tipp: `mkdir -p nestjs-open/partie-0` erledigt beides mit einem einzigen Befehl.
+</Exercice>
+
+</Exercices>

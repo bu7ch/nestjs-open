@@ -1,0 +1,122 @@
+---
+title: "e · Zum Vertiefen: Joi und Zod"
+description: "Zwei weitere Validierungsbibliotheken, um class-validator unter seinen Alternativen einzuordnen."
+duree: 30
+prerequis: "Abschnitt d (die Konfiguration verwalten). Bonusabschnitt, für den weiteren Kurs nicht nötig."
+exercices: 3
+bonus: true
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`class-validator` ist nicht die einzige Validierungsbibliothek für JavaScript. In diesem Abschnitt lernst du zwei weitere Schwergewichte kennen – nicht, damit du sie bevorzugst, sondern damit du ihren Stil erkennst, wenn sie dir in einem anderen Projekt begegnen.
+
+## Joi: Schemas ohne Klassen
+
+**Joi** beschreibt die erwartete Form mit einem Objekt statt mit Decorators auf einer Klasse. Für **Umgebungsvariablen** wird es am häufigsten verwendet – `@nestjs/config` hat dafür sogar eine eigene Option, `validationSchema`, die genau das tut, was du in Abschnitt d mit `class-validator` von Hand geschrieben hast:
+
+```bash
+npm install joi
+```
+
+```ts title="src/app.module.ts" {3,8-11}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import Joi from 'joi';
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({
+			isGlobal: true,
+			validationSchema: Joi.object({
+				PORT: Joi.number().default(3000),
+				NOMBRE_MAX_PRODUITS: Joi.number().required(),
+			}),
+		}),
+	],
+})
+export class AppModule {}
+```
+
+Entferne `NOMBRE_MAX_PRODUITS` aus der `.env`, und du bekommst dieselbe Art Fehler wie in Abschnitt d, nur anders formuliert: `Config validation error: NOMBRE_MAX_PRODUITS: "NOMBRE_MAX_PRODUITS" is required`.
+
+## Zod: Schemas, gemacht für TypeScript
+
+Auch **Zod** beschreibt eine Form mit einem Objekt – aber es **leitet** den TypeScript-Typ direkt aus dem Schema **ab**. Du musst also nicht beides getrennt schreiben wie bei einer Klasse und ihren Decorators.
+
+```bash
+npm install zod
+```
+
+```ts title="src/produits/dto/creer-produit.schema.ts"
+import { z } from 'zod';
+
+export const creerProduitSchema = z.object({
+	nom: z.string().min(1),
+	prix: z.number().min(0),
+	categorie: z.enum(['arme', 'armure', 'potion']),
+});
+
+export type CreerProduitDto = z.infer<typeof creerProduitSchema>;
+```
+
+Die Felder von `CreerProduitDto` stehen nirgends ausgeschrieben: `z.infer<typeof creerProduitSchema>` leitet sie aus dem Schema ab. Änderst du das Schema, zieht der Typ von selbst nach – die beiden können gar nicht auseinanderlaufen.
+
+Anders als für `class-validator` hat NestJS für Zod keine eingebaute Integration: Du brauchst eine Pipe, wie du sie in Abschnitt c geschrieben hast.
+
+```ts title="src/common/zod-validation.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+import type { ZodType } from 'zod';
+
+@Injectable()
+export class ZodValidationPipe implements PipeTransform {
+	constructor(private readonly schema: ZodType) {}
+
+	transform(valeur: unknown) {
+		const resultat = this.schema.safeParse(valeur);
+		if (!resultat.success) {
+			throw new BadRequestException(resultat.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
+		}
+		return resultat.data;
+	}
+}
+```
+
+```ts title="src/produits/produits.controller.ts" {2}
+@Post()
+creer(@Body(new ZodValidationPipe(creerProduitSchema)) dto: CreerProduitDto) {
+	return this.produitsService.creer(dto);
+}
+```
+
+`safeParse` wirft nie eine Exception: Es gibt `{ success: true, data }` oder `{ success: false, error }` zurück, und du entscheidest, was du damit machst – hier eine `BadRequestException` mit Details zu jedem fehlerhaften Feld.
+
+## Also, was nehmen?
+
+| | class-validator | Joi | Zod |
+|---|---|---|---|
+| Stil | Decorators auf einer Klasse | Schema (Objekt) | Schema (Objekt) |
+| Der TypeScript-Typ | die Klasse **ist** der Typ | muss extra geschrieben werden | wird aus dem Schema abgeleitet |
+| Integration in NestJS | eingebaut (`ValidationPipe`) | eingebaut, für die Konfiguration (`validationSchema`) | keine, du schreibst eine Pipe |
+| Am häufigsten verwendet für | DTOs einer NestJS-API | Umgebungsvariablen | DTOs außerhalb des NestJS-Ökosystems |
+
+Eine falsche Wahl gibt es nicht – nur unterschiedliche Gewohnheiten im Team. Der Kurs geht mit `class-validator` weiter, der am besten in NestJS integrierten Option; merk dir vor allem: **Eingaben zu validieren ist Pflicht, egal mit welcher Bibliothek**.
+
+<Exercices partie={4} de={14} a={16}>
+
+<Exercice numero="4.14" titre="Umgebungsvariablen mit Joi">
+Ersetze `validerEnvironnement` (Abschnitt d) durch ein gleichwertiges Joi-Schema, das du an `validationSchema` übergibst. Prüfe, dass der Server mit deiner vollständigen `.env` weiterhin normal startet und ohne `NOMBRE_MAX_PRODUITS` den Start verweigert, mit einer Meldung, die die Variable nennt.
+</Exercice>
+
+<Exercice numero="4.15" titre="Ein Zod-Schema für die Produkte">
+Installiere `zod`. Schreibe `creerProduitSchema` mit `nom`, `prix` und `categorie` (ein Wert aus einer festen Liste, mit `z.enum`). Exportiere den mit `z.infer` abgeleiteten Typ.
+</Exercice>
+
+<Exercice numero="4.16" titre="Eine Zod-Pipe">
+Schreibe `ZodValidationPipe` (siehe oben). Wende sie statt `class-validator` auf `POST /api/produits` an, mit deinem Schema aus der vorigen Übung. Prüfe, dass ein ungültiges Produkt mit einem detaillierten `400` scheitert und ein gültiges Produkt normal erstellt wird.
+</Exercice>
+
+</Exercices>

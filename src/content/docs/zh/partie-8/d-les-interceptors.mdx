@@ -1,0 +1,227 @@
+---
+title: "d · 拦截器"
+description: "包裹路由的执行过程：转换它的响应、限制它的时间、对它的错误作出反应。"
+projet: loup-garou
+duree: 60
+prerequis: "c 节（游戏守卫）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**拦截器**（interceptor）包裹在处理函数外面：它在处理函数执行**之前**起作用，也在**之后**对返回的内容起作用。它是唯一既能看到进来的请求、又能看到出去的响应的一层，因此非常适合用来转换响应、测量时间或对失败作出反应。
+
+## 是流，而不是值
+
+拦截器返回的不是响应本身，而是一个 **Observable**，这是 RxJS 库中的一种对象，RxJS 已经随 NestJS 一起安装。Promise（第 1 部分 b 节）只产生**一个**值，而且只产生一次。Observable 则随着时间产生一个值的**流**（零个、一个或多个）。对 HTTP 路由来说，这个流只包含一个值：你的处理函数返回的那个值。
+
+所有拦截器都是同样的形式：
+
+```ts
+intercept(contexte: ExecutionContext, suivant: CallHandler): Observable<unknown> {
+	// 1. 这里：处理函数“之前”的代码
+	return suivant.handle().pipe(/* 2. 这里：“之后”的操作符 */);
+}
+```
+
+`suivant.handle()` 启动处理函数（或下一个拦截器），并返回它的流。`.pipe(...)` 在上面接入一些**操作符**，用来转换这个流。四个操作符几乎就够用了：
+
+| 操作符 | 它的作用 |
+|---|---|
+| `map(f)` | 转换经过的值（响应） |
+| `tap(f)` | 观察值但不改变它（日志、测量） |
+| `timeout(ms)` | 如果在规定时间内没有值到达，就失败 |
+| `catchError(f)` | 拦截流中的错误，把它转换或替换掉 |
+
+Observable 是**惰性的**：只要没有人订阅，就什么都不会执行。NestJS 会负责订阅，你永远不用自己动手，只有测试中例外：那里要用 `firstValueFrom` 取得值。
+
+## 隐藏其他玩家的角色
+
+在狼人杀中，角色保密是游戏的核心。`GET /api/villages/:id` 返回所有参与者及其角色，但每个玩家只应该看到他有权知道的内容：**自己的角色**，以及**已死亡**玩家的角色（死亡时会公开），但看不到其他活着的玩家的角色。这条规则放在一个拦截器里，应用到这个路由上：
+
+```ts title="src/villages/interceptors/masquer-roles.interceptor.ts" {9,11,12,16}
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
+import { map, Observable } from 'rxjs';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Village } from '../village.entity.js';
+
+@Injectable()
+export class MasquerRolesInterceptor implements NestInterceptor {
+	intercept(contexte: ExecutionContext, next: CallHandler): Observable<unknown> {
+		const utilisateurId = contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur?.id;
+
+		return next.handle().pipe(
+			map((village: Village) => ({
+				...village,
+				participations: village.participations.map((participation) => ({
+					...participation,
+					role: participation.utilisateur.id === utilisateurId || !participation.vivant ? participation.role : null,
+				})),
+			})),
+		);
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2}
+@Get(':id')
+@UseInterceptors(MasquerRolesInterceptor)
+trouverUn(@Param('id', ParseIntPipe) id: number) {
+	return this.villagesService.trouverUn(id);
+}
+```
+
+- 第 9 行：在处理函数**之前**，拦截器读取令牌中的用户是谁（由 `AuthGuard` 存放，a 节已经说明它更早执行）。
+- 第 11 和 12 行：`map` 接收处理函数返回的值，这里是村庄及其参与记录，并生成最终的响应。
+- 第 16 行：只有自己和死者的角色会保留。对其他所有人，角色都变成 `null`。
+
+服务则始终返回完整的村庄：它不知道用户是谁，也不需要知道。保密规则**只在一个地方**，只需一行就能用到其他路由上。代价是：处理函数输出的内容仍然包含角色，如果在新路由上忘了加装饰器，这些角色就会泄露出去。NestJS 还提供了 `ClassSerializerInterceptor` 和 `@Exclude()` 装饰器，以声明的方式移除字段；不过，只要规则取决于**谁在看**，上面的做法就依然有用。
+
+## 也对错误作出反应
+
+在 a 节我们看到，处理函数抛出异常时，`tap(() => …)` 不会执行。如果也想观察失败，`tap` 可以接收一个包含两种情况的对象：
+
+```ts
+return suivant.handle().pipe(
+	tap({
+		next: () => journal.push('succès'),
+		error: (erreur: Error) => journal.push(`échec vu : ${erreur.message}`),
+	}),
+);
+```
+
+这里的拦截器只是**观察**错误，并不阻止它：错误继续传到过滤器，客户端会收到 `418`。如果反过来想用另一个错误**替换**它，就用 `catchError`：
+
+```ts
+return suivant.handle().pipe(
+	catchError((erreur: Error) => throwError(() => new HttpException(`traduit : ${erreur.message}`, 502))),
+);
+```
+
+我们在两个会失败的路由上验证过：用 `tap` 时，日志记下 `échec vu : boum`（“看到失败：boum”），响应仍然是 `418`；用 `catchError` 时，响应变成 `502`，并带有转换后的消息。
+
+## 最长时间
+
+拖拖拉拉的路由会让客户端一直等待，有时还会占用资源。拦截器可以规定一个时限：
+
+```ts title="src/commun/delai-maximal.interceptor.ts" {6,10,11}
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor, RequestTimeoutException } from '@nestjs/common';
+import { catchError, Observable, throwError, timeout, TimeoutError } from 'rxjs';
+
+@Injectable()
+export class DelaiMaximalInterceptor implements NestInterceptor {
+	constructor(private readonly delaiEnMs: number) {}
+
+	intercept(_contexte: ExecutionContext, next: CallHandler): Observable<unknown> {
+		return next.handle().pipe(
+			timeout(this.delaiEnMs),
+			catchError((erreur) =>
+				throwError(() => (erreur instanceof TimeoutError ? new RequestTimeoutException('La requête a pris trop de temps') : erreur)),
+			),
+		);
+	}
+}
+```
+
+时限是构造函数的一个参数（第 6 行），它是一个数字，NestJS 不知道该怎么注入：所以我们在使用时自己用 `new` 创建拦截器。
+
+```ts
+@Get('resume')
+@UseInterceptors(new DelaiMaximalInterceptor(2000))
+resume() { /* … */ }
+```
+
+如果处理函数没有及时返回任何内容，`timeout`（第 10 行）就会让流以 `TimeoutError` 失败；`catchError`（第 11 行）再把它转换成 `RequestTimeoutException`，也就是状态码 `408`。其他错误原样通过。
+
+有一点很重要，我们也实测过：`408` 已经返回给客户端，但**处理函数仍在继续运行**。如果处理函数需要 200 毫秒，而时限是 50 毫秒，那么响应在时限一到就是 `408`，而 300 毫秒之后，处理函数也完成了它的工作。拦截器只是**不再等待**，并没有取消任何东西：处理函数发起的数据库写入照样会发生。
+
+## 测试拦截器
+
+和守卫一样，拦截器是一个带有方法的类：可以直接调用。`of(valeur)`（`valeur` 即“值”）制造一个发出该值的流，`firstValueFrom` 则以 Promise 的形式取得它。
+
+```ts title="src/villages/interceptors/masquer-roles.interceptor.spec.ts"
+const contexteDe = (utilisateurId: number): ExecutionContext =>
+	({ switchToHttp: () => ({ getRequest: () => ({ utilisateur: { id: utilisateurId } }) }) }) as unknown as ExecutionContext;
+
+const village = {
+	id: 1,
+	participations: [
+		{ id: 1, role: 'villageois', vivant: true, utilisateur: { id: 10, pseudo: 'Alice' } },
+		{ id: 2, role: 'loup-garou', vivant: true, utilisateur: { id: 11, pseudo: 'Bob' } },
+		{ id: 3, role: 'voyante', vivant: false, utilisateur: { id: 12, pseudo: 'Clara' } },
+	],
+};
+
+describe('MasquerRolesInterceptor', () => {
+	const interceptor = new MasquerRolesInterceptor();
+	const suivant: CallHandler = { handle: () => of(village) };
+
+	it('garde le rôle du joueur qui regarde et celui des morts, masque les autres', async () => {
+		const resultat = (await firstValueFrom(interceptor.intercept(contexteDe(10), suivant))) as typeof village;
+		expect(resultat.participations.map((p) => p.role)).toEqual(['villageois', null, 'voyante']);
+	});
+
+	it('masque tous les vivants pour quelqu\'un qui ne joue pas', async () => {
+		const resultat = (await firstValueFrom(interceptor.intercept(contexteDe(99), suivant))) as typeof village;
+		expect(resultat.participations.map((p) => p.role)).toEqual([null, null, 'voyante']);
+	});
+
+	it('ne modifie pas la réponse d\'origine', async () => {
+		await firstValueFrom(interceptor.intercept(contexteDe(99), suivant));
+		expect(village.participations[1]?.role).toBe('loup-garou');
+	});
+});
+```
+
+要测试最长时间，可以用 `timer(200).pipe(map(() => 'lent'))` 制造一个缓慢的处理函数，这个流要等 200 毫秒之后才发出值：
+
+```ts title="src/commun/delai-maximal.interceptor.spec.ts"
+const interceptor = new DelaiMaximalInterceptor(50);
+
+it('laisse passer une réponse rapide', async () => {
+	const suivant: CallHandler = { handle: () => of('rapide') };
+	await expect(firstValueFrom(interceptor.intercept(contexte, suivant))).resolves.toBe('rapide');
+});
+
+it('lève une RequestTimeoutException quand le handler dépasse le délai', async () => {
+	const suivant: CallHandler = { handle: () => timer(200).pipe(map(() => 'lent')) };
+	await expect(firstValueFrom(interceptor.intercept(contexte, suivant))).rejects.toThrow(new RequestTimeoutException('La requête a pris trop de temps'));
+});
+```
+
+最后，用一个端到端测试，配合真实的守卫和真实的数据库，确认角色已被隐藏：
+
+```ts title="test/jeu.e2e-spec.ts"
+it('montre son propre rôle, et celui des morts, mais masque les autres', async () => {
+	const alice = await creerJoueur('Alice');
+	const bob = await creerJoueur('Bob');
+	const clara = await creerJoueur('Clara');
+	const village = await creerVillage('jour');
+	await faireParticiper(village, alice.id, 'villageois');
+	await faireParticiper(village, bob.id, 'loup-garou');
+	await faireParticiper(village, clara.id, 'voyante', false);
+
+	const reponse = await http().get(`/api/villages/${village}`).set('Authorization', alice.entete).expect(200);
+	const roles = Object.fromEntries(reponse.body.participations.map((p: { utilisateur: { pseudo: string }; role: string | null }) => [p.utilisateur.pseudo, p.role]));
+	expect(roles).toEqual({ Alice: 'villageois', Bob: null, Clara: 'voyante' });
+});
+```
+
+<Exercices partie={8} de={11} a={13}>
+
+<Exercice numero="8.11" titre="隐藏内部字段">
+给 `Produit`（商品）添加一个内部字段（例如 `prixAchat`，进货价，即卖家付出的价格），只有拥有该商品的卖家和 `admin` 才能看到。编写一个拦截器，对其他所有人从响应中移除它（`undefined`），并应用到 `GET /api/produits` 和 `GET /api/produits/:id`。用 `of` 和 `firstValueFrom` 编写单元测试：所有者能看到该字段，其他卖家和买家看不到，原始响应没有被修改。别忘了列表的情况：拦截器收到的是一个数组。
+</Exercice>
+
+<Exercice numero="8.12" titre="最长时间">
+编写 `DelaiMaximalInterceptor`（最长时限拦截器），应用到一个等待 200 毫秒的演示路由上，时限设为 50 毫秒。确认响应是 `408`，然后用一个测试证明处理函数在几百毫秒后确实完成了工作：记下这对写入数据库的路由意味着什么。
+</Exercice>
+
+<Exercice numero="8.13" titre="包装所有响应">
+编写一个全局拦截器（使用 `APP_INTERCEPTOR`），用 `map` 把每个响应都变成 `{ "data": … }` 的形式。运行全部测试：哪些失败了，为什么？修改这些测试（保留这层包装：第 9 部分会考虑到它，届时分页列表就在 `data` 里）。最后确认返回 `204`、没有内容的路由仍然正常工作。
+</Exercice>
+
+</Exercices>

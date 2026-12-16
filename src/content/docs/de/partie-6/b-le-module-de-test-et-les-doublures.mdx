@@ -1,0 +1,164 @@
+---
+title: "b · Das Testmodul und Test-Doubles"
+description: "Einen Service testen, der von anderen abhängt, indem du seine Abhängigkeiten durch falsche Objekte ersetzt."
+projet: loup-garou
+duree: 55
+prerequis: "Abschnitt a (Unit-Tests)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Die Spiel-Engine aus Abschnitt a hatte keine Abhängigkeiten: `new MoteurService()` genügte. `VillagesService` (Teil 5) hat aber drei: zwei Repositories und `UtilisateursService`. Um ihn mit den echten zu testen, bräuchtest du eine Datenbank – und dann ist es kein Unit-Test mehr. Deshalb ersetzen wir sie durch **Test-Doubles**: falsche Objekte, eigens für den Test geschrieben, bei denen wir jede Antwort in der Hand haben.
+
+## `vi.fn()`, die falsche Funktion
+
+`vi.fn()` erzeugt eine Funktion, die nichts tut, sich aber **merkt**, wie sie aufgerufen wurde, und der du vorgeben kannst, was sie zurückgibt:
+
+```ts
+const trouverUn = vi.fn();
+trouverUn.mockResolvedValue({ id: 1 }); // gibt eine Promise zurück, die mit diesem Objekt erfüllt wird
+trouverUn.mockReturnValue(42);          // gibt direkt diesen Wert zurück
+```
+
+Ein falsches Repository ist dann nichts weiter als ein Objekt, dessen Methoden `vi.fn()` sind:
+
+```ts
+const villages = { findOne: vi.fn(), findOneBy: vi.fn(), create: vi.fn(), save: vi.fn() };
+```
+
+## Das Testmodul
+
+Um `VillagesService` mit diesen Test-Doubles zu erzeugen, verwenden wir das Testmodul von NestJS. Es funktioniert wie ein `@Module`: Du gibst ihm `providers`, und es erzeugt und injiziert sie wie in der Anwendung. Der Unterschied: Bei jeder Abhängigkeit kannst du sagen „Erzeuge nicht die echte, nimm diese hier“.
+
+```ts title="src/villages/villages.service.spec.ts" {11,12,13,16,20,21,22}
+import { NotFoundException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { Participation } from './participation.entity.js';
+import { Village } from './village.entity.js';
+import { VillagesService } from './villages.service.js';
+
+describe('VillagesService', () => {
+	let service: VillagesService;
+	const villages = { findOne: vi.fn(), findOneBy: vi.fn(), create: vi.fn(), save: vi.fn() };
+	const participations = { create: vi.fn(), save: vi.fn() };
+	const utilisateursService = { trouverUn: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [
+				VillagesService,
+				{ provide: getRepositoryToken(Village), useValue: villages },
+				{ provide: getRepositoryToken(Participation), useValue: participations },
+				{ provide: UtilisateursService, useValue: utilisateursService },
+			],
+		}).compile();
+		service = module.get(VillagesService);
+	});
+
+	// … die Tests, siehe unten
+});
+```
+
+- Die Zeilen 11 bis 13 deklarieren die Test-Doubles. Sie stehen **außerhalb** von `beforeEach`, damit die Tests ihnen Antworten vorgeben können.
+- `{ provide: X, useValue: doublure }` (`doublure` ist das Test-Double) heißt: „Wenn jemand `X` verlangt, gib ihm `doublure`.“ Bei einem Repository ist dieses `X` `getRepositoryToken(Village)`: das Token, das `@InjectRepository(Village)` hinter den Kulissen verwendet.
+- `module.get(VillagesService)` gibt dir den Service zurück, der mit diesen Test-Doubles erzeugt wurde.
+- `beforeEach` läuft vor **jedem** Test, damit du immer mit einem frischen Service beginnst. Und `vi.resetAllMocks()` löscht den Verlauf und die Antworten aller Test-Doubles: Darauf kommen wir weiter unten zurück.
+
+## Die Tests
+
+Jeder Test gibt die Antworten der Test-Doubles vor, ruft den Service auf und prüft dann zwei Dinge: was er **zurückgibt** und was er von seinen Abhängigkeiten **verlangt** hat.
+
+```ts
+describe('trouverUn', () => {
+	it('renvoie le village avec ses participations', async () => {
+		villages.findOne.mockResolvedValue({ id: 1, nom: 'Lune Rousse' });
+
+		await expect(service.trouverUn(1)).resolves.toEqual({ id: 1, nom: 'Lune Rousse' });
+		expect(villages.findOne).toHaveBeenCalledWith({
+			where: { id: 1 },
+			relations: { participations: { utilisateur: true } },
+		});
+	});
+
+	it('lève une NotFoundException si le village n\'existe pas', async () => {
+		villages.findOne.mockResolvedValue(null);
+		await expect(service.trouverUn(9)).rejects.toThrow(NotFoundException);
+	});
+});
+
+describe('rejoindre', () => {
+	it('enregistre la participation', async () => {
+		const village = { id: 1, nom: 'Lune Rousse' };
+		const utilisateur = { id: 2, pseudo: 'LouveGrise' };
+		villages.findOneBy.mockResolvedValue(village);
+		utilisateursService.trouverUn.mockResolvedValue(utilisateur);
+		participations.create.mockReturnValue({ village, utilisateur, role: 'voyante' });
+		participations.save.mockImplementation(async (p) => ({ id: 7, ...p }));
+
+		const resultat = await service.rejoindre(1, 2, 'voyante');
+
+		expect(participations.create).toHaveBeenCalledWith({ village, utilisateur, role: 'voyante' });
+		expect(resultat).toMatchObject({ id: 7, role: 'voyante' });
+	});
+
+	it('ne cherche pas l\'utilisateur si le village n\'existe pas', async () => {
+		villages.findOneBy.mockResolvedValue(null);
+
+		await expect(service.rejoindre(9, 2, 'voyante')).rejects.toThrow(NotFoundException);
+		expect(utilisateursService.trouverUn).not.toHaveBeenCalled();
+		expect(participations.save).not.toHaveBeenCalled();
+	});
+});
+```
+
+Einiges davon ist neu:
+
+- Bei einer `async`-Methode schreibst du `await expect(promesse).resolves…` oder `.rejects…`. Ohne das `await` zeigt Vitest eine Warnung an (`Promise returned by … was not awaited`) und bügelt das Versäumnis vorerst aus, kündigt aber an, dass es künftig scheitern wird; andere Werkzeuge lassen den Test einfach bestehen, selbst wenn die Prüfung falsch ist.
+- `toHaveBeenCalledWith(...)` prüft die Argumente, die das Test-Double erhalten hat, `not.toHaveBeenCalled()`, dass es **nicht** aufgerufen wurde: Der letzte Test beweist, dass der Service beim unbekannten Dorf aufhört, ohne etwas zu schreiben.
+- `mockImplementation(fn)` gibt dem Test-Double ein echtes Verhalten, hier: das zurückgeben, was es bekommt, ergänzt um eine `id`.
+- `toMatchObject` prüft, dass ein Objekt diese Eigenschaften **enthält**, ohne zu verlangen, dass es sonst nichts hat.
+
+## Wenn es schiefgeht
+
+**Eine vergessene Abhängigkeit.** Entferne die Zeile `{ provide: UtilisateursService, … }` aus dem Testmodul, und alle Tests scheitern:
+
+```text
+Error: Nest can't resolve dependencies of the VillagesService (VillageRepository, ParticipationRepository, ?). Please make sure that the argument UtilisateursService at index [2] is available in the RootTestModule module.
+```
+
+Das ist dieselbe Meldung wie beim Start der Anwendung, wenn ein `exports` fehlt (Teil 3, Übung 3.12): Das `?` markiert die Abhängigkeit, die nicht gefunden wurde. Das Testmodul verhält sich wie ein echtes Modul.
+
+**Test-Doubles mit zu gutem Gedächtnis.** Entferne jetzt `vi.resetAllMocks()`. Da die Test-Doubles außerhalb von `beforeEach` deklariert sind, behalten sie den Verlauf der vorherigen Tests, und es scheitert ein Test, der gar nichts falsch gemacht hat:
+
+```text
+AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times
+```
+
+Es ist der letzte Test: `utilisateursService.trouverUn` wurde tatsächlich einmal aufgerufen … und zwar vom **vorherigen** Test. Das ist der tückischste Mangel, den Tests haben können: Sie hängen von der Reihenfolge ab, in der sie laufen. Ein Test muss für sich allein bestehen, in beliebiger Reihenfolge – deshalb setzen wir immer alles zurück.
+
+## Was Test-Doubles nicht beweisen
+
+Diese Tests prüfen die **Logik** des Services: Das unbekannte Dorf ergibt ein `404`, die Teilnahme bekommt die richtigen Bestandteile. Sie prüfen nicht, ob `findOne({ relations: … })` mit einer echten Datenbank wirklich das zurückgibt, was du glaubst: Das Test-Double antwortet, was du ihm vorgibst. Ein Test, der nur mit Test-Doubles spricht, kann bestehen, obwohl die Anwendung kaputt ist. Deshalb kommen in den nächsten Abschnitten Tests dazu, die erst echtes HTTP und dann die echte Datenbank verwenden.
+
+<Exercices partie={6} de={6} a={8}>
+
+<Exercice numero="6.6" titre="ProduitsService mit falschen Abhängigkeiten testen">
+`ProduitsService` weigert sich, ein Produkt zu erstellen, wenn `NOMBRE_MAX_PRODUITS` erreicht ist (Übung 5.8). Teste das ohne Datenbank: mit einem falschen Repository (`count`, `create`, `save`) und einem falschen `ConfigService` (`{ get: vi.fn() }`, bereitgestellt mit `{ provide: ConfigService, useValue: … }`). Drei Fälle: Unter dem Limit wird das Produkt gespeichert, am Limit wird eine `BadRequestException` geworfen und `save` nicht aufgerufen, und ohne konfiguriertes Limit wird `count` nie aufgerufen.
+</Exercice>
+
+<Exercice numero="6.7" titre="Absichtlich eine Abhängigkeit vergessen">
+Entferne den falschen `ConfigService` aus dem Testmodul der vorigen Übung, starte die Tests und notiere die genaue Fehlermeldung: Welche Abhängigkeit ist mit einem `?` markiert, und an welchem Index? Füge ihn wieder ein.
+</Exercice>
+
+<Exercice numero="6.8" titre="Tests, die sich in die Quere kommen">
+Entferne `vi.resetAllMocks()` aus deinem `beforeEach`. Ein Test scheitert, obwohl sein Code korrekt ist: Notiere, welcher, und erkläre in einem Satz, warum ein anderer Test ihn zum Scheitern gebracht hat. Füge die Zeile wieder ein.
+</Exercice>
+
+</Exercices>

@@ -2,14 +2,16 @@
 // « Le parcours » : les 13 parties regroupées en 3 étapes (src/parties.mjs).
 // Usage MDX : <Parcours titre="Le parcours">Texte d'introduction…</Parcours>
 import { parties, etapes } from '../../parties.mjs';
+import { codeDe, prefixeDe } from '../../langues.mjs';
 import { avecBase } from '../../base.ts';
 
 interface Props {
 	titre: string;
 }
 const { titre } = Astro.props;
-const lang = Astro.currentLocale === 'en' ? 'en' : 'fr';
-const prefixe = lang === 'en' ? '/en' : '';
+const code = codeDe(Astro.currentLocale);
+const prefixe = prefixeDe(code);
+const t = Astro.locals.t;
 ---
 
 <section class="parcours not-content" id="le-parcours" aria-labelledby="le-parcours-titre">
@@ -22,16 +24,16 @@ const prefixe = lang === 'en' ? '/en' : '';
 			etapes.map((etape) => (
 				<div class="etape">
 					<div class="etape-entete">
-						<h3>{etape[lang].titre}</h3>
-						<p>{etape[lang].resume}</p>
+						<h3>{etape.textes[code]?.titre}</h3>
+						<p>{etape.textes[code]?.resume}</p>
 					</div>
 					<ol>
-						{parties.slice(etape.de, etape.a + 1).map(([dir, fr, en], i) => (
+						{parties.slice(etape.de, etape.a + 1).map(({ dossier, titres }, i) => (
 							<li>
 								<span class="numero" aria-hidden="true">{etape.de + i}</span>
-								<a href={avecBase(`${prefixe}/${dir}/`)}>
-									<span class="sr-only">{lang === 'en' ? 'Part' : 'Partie'} {etape.de + i} : </span>
-									{lang === 'en' ? en : fr}
+								<a href={avecBase(`${prefixe}/${dossier}/`)}>
+									<span class="sr-only">{t('lecon.partie', { n: etape.de + i, titre: '' })}</span>
+									{titres[code]}
 								</a>
 							</li>
 						))}

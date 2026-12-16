@@ -1,6 +1,6 @@
 ---
 title: "Partie 3 · Premiers pas avec NestJS"
-description: "La CLI, les modules, les controllers, les services et l'injection de dépendances. Premier CRUD de l'API d'événements."
+description: "La CLI, les modules, les controllers, les services et l'injection de dépendances. Premier CRUD de l'API des villages."
 sidebar:
   label: Introduction
   order: 0

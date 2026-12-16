@@ -1,0 +1,97 @@
+---
+title: "b · Asynchroner Code: Callbacks, Promises und async/await"
+description: "Warum JavaScript asynchron ist, Promises und dann async/await."
+duree: 45
+prerequis: "Abschnitt a (modernes JavaScript)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Eine Datei lesen, eine Datenbank abfragen, eine andere API aufrufen: Diese Vorgänge brauchen Zeit. Ein Backend-Server darf nicht herumstehen und warten – er muss in der Zwischenzeit andere Anfragen bearbeiten können. Deshalb sind diese Vorgänge **asynchron**.
+
+## Callbacks und ihr Problem
+
+Die erste Art, in JavaScript mit asynchronem Code umzugehen: eine Funktion übergeben, die ausgeführt wird, sobald das Ergebnis da ist.
+
+```js
+chargerJoueur(id, (joueur) => {
+	console.log(joueur.pseudo);
+});
+```
+
+Das funktioniert, aber wenn du mehrere asynchrone Aufrufe ineinander verschachtelst, wird es schnell unlesbar – das nennt man *Callback Hell*. Das moderne JavaScript hat eine bessere Lösung.
+
+## Promises
+
+Eine **Promise** (`Promise`, „Versprechen“) steht für einen Wert, der später verfügbar sein wird. Sie hat drei Zustände: ausstehend, erfüllt (*fulfilled*, mit einem Wert) oder abgelehnt (*rejected*, mit einem Fehler).
+
+Schreiben wir `chargerJoueur` so um, dass es eine Promise zurückgibt, statt einen Callback zu erwarten:
+
+```js
+function chargerJoueur(id) {
+	return new Promise((resolve, reject) => {
+		setTimeout(() => {
+			if (id) resolve({ id, pseudo: 'Clémence' });
+			else reject(new Error('id manquant'));
+		}, 100);
+	});
+}
+
+chargerJoueur(1)
+	.then((joueur) => console.log(joueur.pseudo))
+	.catch((erreur) => console.error(erreur.message));
+```
+
+`.then()` wird ausgeführt, wenn die Promise erfüllt ist, `.catch()`, wenn sie abgelehnt wird.
+
+## `async`/`await`
+
+`async`/`await` ist eine Syntax, mit der sich asynchroner Code genauso gut lesen lässt wie synchroner. Eine `async`-Funktion gibt immer eine Promise zurück, und `await` wartet, bis eine Promise erfüllt ist, bevor es weitergeht.
+
+```js
+async function afficherJoueur(id) {
+	try {
+		const joueur = await chargerJoueur(id);
+		console.log(joueur.pseudo);
+	} catch (erreur) {
+		console.error(erreur.message);
+	}
+}
+```
+
+`await` darf nur innerhalb einer `async`-Funktion stehen. Fehler behandelst du mit einem einfachen `try`/`catch`, wie bei synchronem Code.
+
+## Mehrere Promises parallel starten
+
+Wenn du auf mehrere unabhängige Promises wartest, reihe sie nicht mit mehreren `await` aneinander: Dann würde eine nach der anderen laufen. `Promise.all` wartet auf alle gleichzeitig.
+
+```js
+async function chargerVillage(idsJoueurs) {
+	const joueurs = await Promise.all(idsJoueurs.map((id) => chargerJoueur(id)));
+	return joueurs;
+}
+```
+
+<Exercices partie={1} de={4} a={7}>
+
+<Exercice numero="1.4" titre="Eine simulierte Promise">
+Schreibe eine Funktion `attendre(ms)`, die eine Promise zurückgibt, die nach `ms` Millisekunden erfüllt wird (benutze `setTimeout` und `resolve`, ohne Wert). Gib damit und mit `.then()` nach einer Sekunde eine Nachricht aus.
+</Exercice>
+
+<Exercice numero="1.5" titre="async/await und Promise.all">
+Schreibe die vorige Übung mit `async`/`await` um. Schreibe dann eine Funktion, die mit `Promise.all` **parallel** auf *zwei* verschiedene Wartezeiten wartet (zum Beispiel 500 ms und 800 ms), und gib die insgesamt verstrichene Zeit aus – sie muss nahe bei 800 ms liegen, nicht bei 1300 ms.
+</Exercice>
+
+<Exercice numero="1.6" titre="Einen Callback in eine Promise umwandeln">
+Schreibe eine Callback-Funktion `chargerJoueur(id, callback)` nach dem Vorbild des Beispiels am Anfang des Abschnitts: Sie simuliert mit `setTimeout` eine Wartezeit und ruft dann `callback(joueur)` auf. Schreibe danach `chargerJoueurPromesse(id)`, die dasselbe tut, aber eine `Promise` zurückgibt, statt einen Callback entgegenzunehmen – auf Englisch heißt das *promisify*. Verwende sie mit `await`.
+</Exercice>
+
+<Exercice numero="1.7" titre="Einen Fehler behandeln">
+Schreibe eine `async`-Funktion `chargerJoueurAvecRepli(id)` („Spieler mit Ersatzwert laden“), die `chargerJoueurPromesse` aus der vorigen Übung aufruft. Wenn die Promise abgelehnt wird (zum Beispiel weil `id` fehlt), fange den Fehler mit `try`/`catch` ab und gib stattdessen `{ pseudo: 'Invité' }` zurück, statt das Programm abstürzen zu lassen.
+</Exercice>
+
+</Exercices>

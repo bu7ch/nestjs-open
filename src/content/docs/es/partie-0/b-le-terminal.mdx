@@ -1,0 +1,58 @@
+---
+title: "b · La terminal, tu nueva herramienta"
+description: "Moverse y actuar en las carpetas desde la línea de comandos."
+duree: 20
+prerequis: "Sección a (cómo funciona la web)."
+exercices: 2
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Hasta ahora seguramente has usado tu computadora con el ratón: ventanas, carpetas, dobles clics. La **terminal** hace lo mismo, pero escribiendo comandos. Al principio es más lento, pero es la herramienta que usa todo desarrollador backend: arrancar un servidor, instalar una librería o desplegar, todo eso pasa por la terminal.
+
+Abre una terminal (la app Terminal en macOS, o el símbolo del sistema / WSL en Windows). Muestra un **prompt** (el indicador que espera tu comando), con la carpeta en la que te encuentras.
+
+```bash
+pwd
+```
+
+`pwd` (*print working directory*) muestra la carpeta actual. Para ver lo que contiene:
+
+```bash
+ls
+```
+
+Para entrar en una carpeta:
+
+```bash
+cd nom-du-dossier
+```
+
+Y para subir un nivel:
+
+```bash
+cd ..
+```
+
+Por último, para crear una carpeta:
+
+```bash
+mkdir mon-dossier
+```
+
+Estos cinco comandos bastan por ahora. Aprenderás otros a lo largo del curso, a medida que los uses.
+
+<Exercices partie={0} de={3} a={4} test={false}>
+
+<Exercice numero="0.3" titre="Moverse entre carpetas">
+Abre una terminal. Usa `pwd` para ver dónde estás, luego `cd` para ir a tu carpeta personal (`cd ~` funciona en todas partes) y, por último, `ls` para ver lo que contiene.
+</Exercice>
+
+<Exercice numero="0.4" titre="Crear un árbol de carpetas">
+Crea una carpeta `nestjs-open` y, dentro de ella, una carpeta `partie-0`. Pista: `mkdir -p nestjs-open/partie-0` hace las dos cosas con un solo comando.
+</Exercice>
+
+</Exercices>

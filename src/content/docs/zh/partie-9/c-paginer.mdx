@@ -1,0 +1,227 @@
+---
+title: "c · 给列表分页"
+description: "把列表切成一页一页，返回总数，并弄清什么时候用游标分页更好。"
+projet: loup-garou
+duree: 60
+prerequis: "a 节和 b 节（文档、版本）；第 4 部分（校验）；第 5 部分（TypeORM）。"
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`GET /api/villages` 返回**所有**村庄。只有 25 个时，没人会抱怨。有 100 000 个时，响应会非常大，生成得很慢，而前端只显示其中二十个。**分页**就是把列表切开：客户端请求某一页，并指定每页数量，然后收到这一块内容，以及用来判断还剩多少的信息。
+
+多亏了 b 节，我们可以改变响应的形式，而不会弄坏任何人的程序：下面的所有内容都在 **`/v2/api/villages`** 下。
+
+## 参数：`page` 和 `limite`
+
+`page` 是页码，`limite` 是每页数量。
+
+```ts title="src/commun/pagination.dto.ts"
+export class PaginationDto {
+	@ApiPropertyOptional({ description: 'Numéro de la page, à partir de 1', minimum: 1, default: 1 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	page: number = 1;
+
+	@ApiPropertyOptional({ description: 'Nombre d\'éléments par page', minimum: 1, maximum: 100, default: 20 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	@Max(100)
+	limite: number = 20;
+}
+```
+
+有三个细节很重要：
+
+- **`@Type(() => Number)`。** 在 URL 中，`?page=2` 到达时是**文本** `"2"`。没有这一行，`@IsInt()` 就会拒绝这个值，而且消息让人摸不着头脑：请求 `page=2` 会失败，同时报出 `page must not be less than 1` **和** `page must be an integer number`。
+- **默认值**（`= 1`、`= 20`）：什么都不发送的客户端会得到第一页，共二十个元素。
+- **上限 `@Max(100)`。** 没有它，`?limite=1000000` 又会带来我们想解决的问题。超过上限时，我们返回 `400`，而不是悄悄改正：客户端马上就能知道自己的请求被拒绝了。
+
+## 响应的形式
+
+我们把元素包装起来，并加上元数据：
+
+```json
+{
+  "donnees": [ { "id": 11, "nom": "Brume" } ],
+  "meta": { "page": 2, "limite": 10, "total": 25, "totalPages": 3 }
+}
+```
+
+```ts title="src/commun/page.ts"
+export class MetaPage {
+	@ApiProperty({ example: 2 }) page: number;
+	@ApiProperty({ example: 20 }) limite: number;
+	@ApiProperty({ example: 57 }) total: number;
+	@ApiProperty({ example: 3 }) totalPages: number;
+}
+
+export interface Page<T> {
+	donnees: T[];
+	meta: MetaPage;
+}
+
+export function creerPage<T>(donnees: T[], total: number, page: number, limite: number): Page<T> {
+	return { donnees, meta: { page, limite, total, totalPages: Math.ceil(total / limite) } };
+}
+```
+
+有了 `total`，就可以显示“第 2 页，共 3 页”，或者禁用“下一页”按钮。`Math.ceil` 向上取整：57 个元素每页 20 个，共 3 页（2.85 向上取整），60 个元素则正好也是 3 页。
+
+## 查询
+
+TypeORM 用 `skip`（跳过多少个元素）和 `take`（取多少个）来切分，而 `findAndCount` 用一个方法就能同时返回总数：
+
+```ts title="src/villages/villages.service.ts" {3,4,5}
+async lister({ page, limite }: PaginationDto) {
+	const [donnees, total] = await this.villages.findAndCount({
+		order: { creeLe: 'DESC', id: 'ASC' },
+		skip: (page - 1) * limite,
+		take: limite,
+	});
+	return creerPage(donnees, total, page, limite);
+}
+```
+
+- 第 3 行：**排序必不可少。** 没有 `ORDER BY`，SQL 不保证任何顺序，连续的两页可能会重叠，也可能有遗漏。第二个排序条件 `id` 用来**打破平局**：同一秒创建的两个村庄，相互之间的顺序将始终不变。
+- 第 4 和 5 行：第 1 页跳过 0 个元素，第 3 页跳过 `2 × limite` 个。
+
+```ts title="src/villages/villages.controller.ts"
+@Version('2')
+@Get()
+@ApiOperation({ summary: 'Liste les villages, paginés' })
+@ApiPage(VillageReponseDto)
+lister(@Query() pagination: PaginationDto) {
+	return this.service.lister(pagination);
+}
+```
+
+`@Query()` 配合一个类：`ValidationPipe`（第 4 部分）会像处理请求体那样转换并校验参数。于是你的 `@Query()` 得到一个对象，其中 `page` 和 `limite` 都是**数字**，默认值也已填好，即使你的 `ValidationPipe` 没有 `transform: true` 选项也是如此（我们用第 6 部分的配置 `whitelist` 和 `forbidNonWhitelisted` 验证过）。有了 `whitelist` 和 `forbidNonWhitelisted`，未知的参数（`?colonne=x`）会被拒绝，消息为 `property colonne should not exist`。
+
+### 为泛型响应编写文档
+
+`@ApiOkResponse({ type: Page<VillageReponseDto> })` 是行不通的：TypeScript 在运行时会擦除泛型，Swagger 无法读取 `<VillageReponseDto>`。所以我们在一个可复用的装饰器中手动构建 schema：
+
+```ts title="src/commun/page.ts" {3,8,9}
+export const ApiPage = <M extends Type<unknown>>(modele: M) =>
+	applyDecorators(
+		ApiExtraModels(MetaPage, modele),
+		ApiOkResponse({
+			schema: {
+				required: ['donnees', 'meta'],
+				properties: {
+					donnees: { type: 'array', items: { $ref: getSchemaPath(modele) } },
+					meta: { $ref: getSchemaPath(MetaPage) },
+				},
+			},
+		}),
+	);
+```
+
+`ApiExtraModels`（第 3 行）不是可有可无的。没有它，`getSchemaPath` 确实会写入引用 `#/components/schemas/Item`，但 `Item` 的 schema **从未添加**到文档中：这个引用指向虚空（实测：`components.schemas` 一直是空的）。根据这个文件生成客户端代码的工具就会失败，而 Swagger UI 却照常显示，看不出任何错误。
+
+## 页码超出范围时怎么办
+
+只有 25 个元素时，`?page=99` 应该返回什么？这由我们选择。这里的做法是：**`200` 和一个空列表**，并附上正确的 `meta`（`total: 25`）。空的一页不是错误，而是准确的回答：那个位置什么也没有。这样还能避免客户端在两次调用之间删除元素后突然收到 `404`。对于不可能的值（`page=0`、`limite=101`、`limite=2.5`、`page=abc`），则返回 `400`。
+
+## 当按页码分页不够用时
+
+按页码分页有两个缺点，我们都实测过：
+
+**1. 数据在两页之间会变动。** 客户端读取第 1 页（最新的十个村庄），接着有人创建了一个村庄，然后客户端读取第 2 页。所有内容都往后挪了一位：第 1 页的最后一个元素变成了第 2 页的**第一个**，客户端会看到它两次。如果第 1 页是标识符 25 到 16，那么添加第 26 个村庄后，第 2 页就从 16 开始。
+
+**2. 跳过元素是有代价的。** `OFFSET` 迫使数据库遍历所有要跳过的元素，然后再丢弃。在 300 000 个村庄中，读取从第 290 000 个元素开始的那一页约需 12 毫秒，而第一页只需 1 毫秒。这里的差距不大，但会随着页码深度和表的大小而增长。
+
+**游标分页**（cursor，也叫 “keyset” 分页）能同时解决这两个问题：客户端不再说“跳过 290 000 个元素”，而是说“给我排在第 290 000 个元素**之后**的内容”。
+
+```ts title="src/commun/curseur.dto.ts"
+export class CurseurDto {
+	@ApiPropertyOptional({ description: 'Identifiant du dernier élément déjà reçu (0 pour commencer)', minimum: 0, default: 0 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(0)
+	apres: number = 0;
+
+	@ApiPropertyOptional({ minimum: 1, maximum: 100, default: 20 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	@Max(100)
+	limite: number = 20;
+}
+```
+
+```ts title="src/villages/villages.service.ts" {2,5}
+async apresCurseur(apres: number, limite: number) {
+	const lignes = await this.villages.find({ where: { id: MoreThan(apres) }, order: { id: 'ASC' }, take: limite + 1 });
+	const suite = lignes.length > limite;
+	const donnees = suite ? lignes.slice(0, limite) : lignes;
+	return { donnees, curseurSuivant: suite ? donnees[donnees.length - 1]!.id : null };
+}
+```
+
+- 第 2 行：我们**多请求一个元素**（`limite + 1`）。如果它存在，说明这一页之后还有元素；否则这就是最后一页。不需要计数查询。
+- 第 5 行：`curseurSuivant`（下一个游标）是返回的最后一个元素的标识符，客户端会在 `?apres=`（在……之后）中把它传回来。`null` 表示“到头了”。
+
+我们使用单独的 `CurseurDto` 类，而不是复用 `PaginationDto`：如果在 `@Query('apres')` 旁边写 `@Query() { limite }: PaginationDto`，请求就会失败，报错 `property apres should not exist`：因为 `PaginationDto` 会收到 URL 中的**所有**参数，而 `apres` 没有在其中声明。
+
+代价是：没有 `total`，不能直接跳到“第 7 页”，而且排序必须依靠一个值唯一的列（这里是标识符）。它适合不断滚动的信息流；而对于需要翻阅的表格，带页码的分页仍然是合适的工具。两者都可以测试：
+
+```ts title="test/villages.e2e-spec.ts"
+it('page 3 de 10 : les 5 derniers, avec le bon meta', async () => {
+	const r = await http().get('/v2/api/villages?limite=10&page=3').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toHaveLength(5);
+	expect(r.body.meta).toEqual({ page: 3, limite: 10, total: 25, totalPages: 3 });
+});
+
+it('page au-delà de la fin : 200 et liste vide', async () => {
+	const r = await http().get('/v2/api/villages?page=99').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([]);
+	expect(r.body.meta.total).toBe(25);
+});
+
+it.each(['page=0', 'page=abc', 'limite=0', 'limite=101', 'limite=2.5', 'inconnu=1'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+
+it('un ajout entre deux pages fait répéter un élément, mais pas avec le curseur', async () => {
+	// … 降序；按页码时恰好有一个重复，用游标时没有重复
+});
+
+it('curseur : parcourt tout sans doublon ni oubli', async () => {
+	const vus: number[] = [];
+	let apres = 0;
+	for (let tour = 0; tour < 10; tour++) {
+		const r = await http().get(`/v2/api/villages/curseur?apres=${apres}&limite=10`).set('Authorization', entete).expect(200);
+		vus.push(...r.body.donnees.map((v: { id: number }) => v.id));
+		if (r.body.curseurSuivant === null) break;
+		apres = r.body.curseurSuivant;
+	}
+	expect(vus).toHaveLength(25);
+	expect(new Set(vus).size).toBe(25);
+});
+```
+
+还有一个针对小函数 `creerPage`（创建一页）的单元测试，完全不需要数据库：57 个元素每页 20 个得到 3 页，60 个每页 20 个也是 3 页，总数为 0 则得到 0 页。
+
+<Exercices partie={9} de={7} a={9}>
+
+<Exercice numero="9.7" titre="给商品目录分页">
+在你的交易平台中添加 `PaginationDto`、`creerPage` 和 `ApiPage`，然后把 `GET /v2/api/produits` 改成分页列表（`page`、`limite`，上限为 100）。编写端到端测试：25 个商品每页 10 个时的第 3 页，超出范围的一页（`200` 和空列表），以及被拒绝的值（`page=0`、`limite=101`、`page=abc`）。如果第 8 部分的某个拦截器会转换你的响应，请确认它能正确处理这一页：8.11 的拦截器必须隐藏 `donnees`（数据）里的 `prixAchat`（它以前收到的是数组，现在收到的是一页），否则这个字段会在 v2 中泄露。如果用了 8.13 的包装 `{ "data": … }`，这一页会出现在 `data` 下（`reponse.body.data.donnees`）：也要在 `ApiPage` 中写明这一点，用 `properties: { data: … }` 把 schema 包起来。
+</Exercice>
+
+<Exercice numero="9.8" titre="@Type 的陷阱">
+从你的 `PaginationDto` 中去掉 `@Type(() => Number)`，记下 `?page=2` 收到的确切错误消息。把它恢复。然后从 `ApiPage` 中去掉 `ApiExtraModels`，查看 `/docs-json`：`components.schemas` 变成了什么？编写一个能发现这个问题的测试。
+</Exercice>
+
+<Exercice numero="9.9" titre="游标">
+添加 `GET /v2/api/produits/curseur`（参数为 `apres` 和 `limite`，响应为 `{ donnees, curseurSuivant }`）。要在 `GET /api/produits/:id` **之前**声明这个路由，否则 `curseur`（游标）会被当成标识符。编写一个测试，以每页 10 个的方式遍历 25 个商品，既无重复也无遗漏；再编写一个测试，证明按标识符降序排列时，如果在读取两页之间添加一个商品，按页码分页会产生重复，而游标不会。
+</Exercice>
+
+</Exercices>

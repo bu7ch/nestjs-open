@@ -1,0 +1,173 @@
+---
+title: "c · End-to-End-Tests"
+description: "In einem Test echte HTTP-Anfragen an die Anwendung schicken, mit Supertest."
+projet: loup-garou
+duree: 50
+prerequis: "Abschnitt b (das Testmodul und Test-Doubles)."
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Unit-Tests prüfen jedes Teil für sich. Aber zu einer API gehören auch **Routing**, **Validierungs-Pipes**, **Statuscodes** und die Umwandlung in JSON, und nichts davon ist getestet, solange keine HTTP-Anfrage durch die Anwendung gelaufen ist. Ein **End-to-End-Test** (kurz *e2e*, „von Anfang bis Ende“) startet die Anwendung wirklich, mit ihren echten Modulen, und schickt ihr Anfragen: von der Anfrage bis zur Antwort, ohne Test-Doubles.
+
+Dafür gibt es **Supertest**: Es schickt eine Anfrage an deine Anwendung und gibt dir die Antwort, ohne dass du sie an einem Port starten musst. In einem erzeugten Projekt ist es schon installiert.
+
+Zum Ausprobieren bekommt die Spiel-Engine des Werwolf-Spiels eine Route, die die Rollen verteilt:
+
+```ts title="src/moteur/distribuer-roles.dto.ts"
+import { ArrayMinSize, IsArray, IsString } from 'class-validator';
+
+export class DistribuerRolesDto {
+	@IsArray()
+	@ArrayMinSize(4)
+	@IsString({ each: true })
+	pseudos: string[];
+}
+```
+
+```ts title="src/moteur/moteur.controller.ts"
+import { Body, Controller, Post } from '@nestjs/common';
+import { DistribuerRolesDto } from './distribuer-roles.dto.js';
+import { MoteurService } from './moteur.service.js';
+
+@Controller('api/moteur')
+export class MoteurController {
+	constructor(private readonly moteur: MoteurService) {}
+
+	@Post('distribution')
+	distribuer(@Body() dto: DistribuerRolesDto) {
+		return this.moteur.distribuerRoles(dto.pseudos);
+	}
+}
+```
+
+`@ArrayMinSize(4)` ist ein Decorator von `class-validator`, dem du noch nicht begegnet bist: Er verlangt mindestens vier Elemente im Array, genau wie die Regel der Spiel-Engine. Das Modul (`MoteurModule`) deklariert Controller und Service, wie gewohnt.
+
+## Der erste End-to-End-Test
+
+E2E-Tests liegen im Ordner `test/`, haben die Endung `.e2e-spec.ts` und werden mit einem eigenen Befehl gestartet:
+
+```bash
+npm run test:e2e
+```
+
+Das erzeugte Projekt enthält nämlich **zwei** Vitest-Konfigurationen: eine für `*.spec.ts` (`npm test`), die andere für `*.e2e-spec.ts` (`npm run test:e2e`). End-to-End-Tests sind langsamer, deshalb laufen sie getrennt.
+
+```ts title="test/moteur.e2e-spec.ts" {11,12,13,14,22,23,24,25}
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { configurerApp } from '../src/configurer-app.js';
+import { MoteurModule } from '../src/moteur/moteur.module.js';
+
+describe('Moteur (e2e)', () => {
+	let app: INestApplication;
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [MoteurModule] }).compile();
+		app = module.createNestApplication();
+		configurerApp(app);
+		await app.init();
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('POST /api/moteur/distribution distribue les rôles', async () => {
+		const reponse = await request(app.getHttpServer())
+			.post('/api/moteur/distribution')
+			.send({ pseudos: ['a', 'b', 'c', 'd'] })
+			.expect(201);
+
+		expect(reponse.body).toHaveLength(4);
+		expect(reponse.body.filter((j: { role: string }) => j.role === 'loup-garou')).toHaveLength(1);
+	});
+});
+```
+
+- Die Zeilen 11 bis 14 bauen eine **echte NestJS-Anwendung** mit `MoteurModule` auf (diesmal ohne Test-Doubles). Um die ganze Anwendung zu testen, würdest du `AppModule` importieren; hier genügt ein einzelnes Modul, und der Test startet schneller. `afterAll` schließt die Anwendung, damit der Test sauber endet.
+- Wir erzeugen die Anwendung einmal pro Datei (`beforeAll`), während das erzeugte Projekt sie für jeden Test neu aufbaut (`beforeEach`). Das ist schneller und ungefährlich, solange die Tests den Zustand der Anwendung nicht verändern.
+- Die Zeilen 22 bis 25 sind eine Supertest-Anfrage: `.post(url)`, `.send(corps)` (der Body), dann `.expect(201)`, das den **Statuscode** prüft (auf ein `POST` antwortet NestJS standardmäßig mit `201`). Die Antwort landet in `reponse.body`, schon aus dem JSON dekodiert.
+
+## Auch Fehler werden getestet
+
+Eine API misst sich an ihren Ablehnungen genauso wie an ihren Antworten. Füge zwei davon hinzu:
+
+```ts
+it('refuse moins de 4 joueurs avec un 400', async () => {
+	const reponse = await request(app.getHttpServer())
+		.post('/api/moteur/distribution')
+		.send({ pseudos: ['a', 'b'] })
+		.expect(400);
+
+	expect(reponse.body.message).toContain('pseudos must contain at least 4 elements');
+});
+
+it('refuse un champ en trop', async () => {
+	const reponse = await request(app.getHttpServer())
+		.post('/api/moteur/distribution')
+		.send({ pseudos: ['a', 'b', 'c', 'd'], triche: true })
+		.expect(400);
+
+	expect(reponse.body.message).toContain('property triche should not exist');
+});
+```
+
+## Die Falle: `main.ts` wird nicht ausgeführt
+
+Der Test ruft `configurerApp(app)` auf, eine Funktion, die wir gleich schreiben und die es wegen einer Falle gibt. In `main.ts` hast du `app.useGlobalPipes(new ValidationPipe(...))` hinzugefügt (Teil 4). Ein Test erzeugt aber **seine eigene Anwendung**, ohne je durch `main.ts` zu laufen: Die `ValidationPipe` gibt es dort nicht. Entferne den Aufruf von `configurerApp(app)` aus dem Test, und die letzten beiden Tests scheitern:
+
+```text
+Error: expected 400 "Bad Request", got 500 "Internal Server Error"
+Error: expected 400 "Bad Request", got 201 "Created"
+```
+
+Ohne Validierung erreicht der zu kurze Body die Spiel-Engine, die ihren eigenen Fehler wirft (ein `500`), und das überzählige Feld rutscht kommentarlos durch. Der Test prüft nicht mehr deine Anwendung, wie sie im Produktivbetrieb läuft, und er lügt dich an.
+
+Der Ausweg: Fasse die ganze Konfiguration der Anwendung in **einer Funktion** zusammen, die sowohl `main.ts` als auch die Tests aufrufen.
+
+```ts title="src/configurer-app.ts"
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+
+export function configurerApp(app: INestApplication) {
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+}
+```
+
+```ts title="src/main.ts" {4,8}
+import { NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
+import { AppModule } from './app.module.js';
+import { configurerApp } from './configurer-app.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	configurerApp(app);
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+Ab jetzt kommt alles, was du der Anwendung hinzufügst (ein Exception-Filter, ein globales Präfix…), in `configurerApp`, und die Tests sehen es automatisch.
+
+<Exercices partie={6} de={9} a={11}>
+
+<Exercice numero="6.9" titre="Eine Route für die Preise">
+Füge `POST /api/prix/total` hinzu, das `{ "prixUnitaire": 100, "quantite": 10 }` erhält und `{ "total": 900 }` zurückgibt, gestützt auf `PrixService` (Abschnitt a). Das DTO validiert `prixUnitaire` (Zahl, mindestens 0) und `quantite` (ganze Zahl, mindestens 1). Schreibe den E2E-Test mit Supertest: der Normalfall, eine Menge von 0, die mit einem `400` abgelehnt wird, und ein überzähliges Feld, das abgelehnt wird.
+</Exercice>
+
+<Exercice numero="6.10" titre="Absichtlich ohne Pipes testen">
+Entferne `configurerApp(app)` aus deinem Test (oder aktiviere, falls du die Funktion noch nicht ausgelagert hast, die `ValidationPipe` im Test nicht). Notiere, welche Statuscodes du statt der erwarteten `400` bekommst, und erkläre in einem Satz, warum. Stelle die Konfiguration wieder her.
+</Exercice>
+
+<Exercice numero="6.11" titre="Eine einzige Konfiguration für Anwendung und Tests">
+Lagere `configurerApp` nach `src/configurer-app.ts` aus und rufe die Funktion aus `main.ts` **und** aus deinem Test auf. Prüfe mit `curl`, dass der laufende Server eine Menge von 0 weiterhin ablehnt, und dann, dass `npm run test:e2e` besteht. Füge zum Schluss in `configurerApp` ein globales Präfix `app.setGlobalPrefix('v1')` hinzu: Die Tests scheitern mit `404`. Wie müssen die URLs in deinem Test jetzt lauten, und warum musst du in `main.ts` nichts ändern? Wenn du dieses Präfix behältst, müssen es auch die Tests der folgenden Teile enthalten: Du kannst es nach der Übung wieder entfernen.
+</Exercice>
+
+</Exercices>

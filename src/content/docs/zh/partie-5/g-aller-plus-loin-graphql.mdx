@@ -1,0 +1,190 @@
+---
+title: "g · 进阶：GraphQL"
+description: "对外提供 API 的另一种方式：只有一个 URL，由客户端选择字段。"
+duree: 60
+prerequis: "c 节（关联关系）。选学小节，后续课程不依赖它。"
+exercices: 3
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+使用 REST 时，每个路由返回的响应形状是固定的：不管客户端需不需要，`GET /api/villages/1` 总是给出同样的字段；想拿到村庄的参与记录，有时还得再发一个请求。**GraphQL** 把这个逻辑反了过来：**只有一个 URL**，由客户端在请求中描述自己想要的**确切字段**。这一节会给 c 节的狼人杀加上一个 GraphQL API，与 REST API 并存。
+
+```bash
+npm install @nestjs/graphql @nestjs/apollo @apollo/server graphql @as-integrations/express5
+```
+
+`@as-integrations/express5` 把 Apollo（GraphQL 服务器）和 NestJS 底层的 Express 连接起来。没有它，服务器会拒绝启动，并告诉你缺少这个包。我们在 `AppModule` 中启用这个模块，采用 **code-first**（代码优先）模式：你写类，NestJS 从中**推导**出 GraphQL schema（API 的类型描述）。
+
+```ts title="src/app.module.ts" {1,2,7}
+import { GraphQLModule } from '@nestjs/graphql';
+import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
+
+@Module({
+	imports: [
+		// …… ConfigModule、TypeOrmModule 和你的其他模块
+		GraphQLModule.forRoot<ApolloDriverConfig>({ driver: ApolloDriver, autoSchemaFile: true }),
+	],
+})
+export class AppModule {}
+```
+
+## 描述可以请求的内容
+
+schema 中的类型就是带装饰器的类，原理还是和第 1 部分一样。`@ObjectType` 声明一个类型，`@Field` 声明它的每个字段：
+
+```ts title="src/graphql/village.type.ts"
+import { Field, ID, ObjectType } from '@nestjs/graphql';
+
+@ObjectType('Utilisateur')
+export class UtilisateurType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	pseudo: string;
+}
+
+@ObjectType('Participation')
+export class ParticipationType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	role: string;
+
+	@Field()
+	vivant: boolean;
+
+	@Field(() => UtilisateurType)
+	utilisateur: UtilisateurType;
+}
+
+@ObjectType('Village')
+export class VillageType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	nom: string;
+
+	@Field(() => [ParticipationType])
+	participations: ParticipationType[];
+}
+```
+
+这些类描述的是 **API 的形状**，而不是数据表：它们和 TypeORM 实体是不同的类型，尽管看起来很像。对于客户端可以**发送**的内容，我们写一个 `@InputType`，第 4 部分的 `class-validator` 装饰器在这里同样有效：
+
+```ts title="src/graphql/creer-village.input.ts"
+import { Field, InputType } from '@nestjs/graphql';
+import { IsNotEmpty, IsString } from 'class-validator';
+
+@InputType()
+export class CreerVillageInput {
+	@Field()
+	@IsString()
+	@IsNotEmpty()
+	nom: string;
+}
+```
+
+## Resolver
+
+**Resolver**（解析器）相当于 GraphQL 中的控制器：它的方法负责回答客户端的查询。和所有 provider 一样，它通过构造函数接收依赖，并原封不动地复用 c 节的服务。业务逻辑没有变：
+
+```ts title="src/graphql/villages.resolver.ts" {7,11,12,16,17}
+import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
+import { ParseIntPipe } from '@nestjs/common';
+import { VillagesService } from '../villages/villages.service.js';
+import { VillageType } from './village.type.js';
+import { CreerVillageInput } from './creer-village.input.js';
+
+@Resolver(() => VillageType)
+export class VillagesResolver {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Query(() => VillageType)
+	village(@Args('id', { type: () => ID }, ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Mutation(() => VillageType)
+	async creerVillage(@Args('entree') entree: CreerVillageInput) {
+		const village = await this.villagesService.creer(entree.nom);
+		return { ...village, participations: [] };
+	}
+}
+```
+
+`@Query` 负责**读取**，`@Mutation` 负责**修改**：在 GraphQL 中，这就相当于 `GET` 与 `POST`/`PATCH`/`DELETE` 的区别。`@Args` 代替了 `@Param` 和 `@Body`，并接受同样的管道，`ParseIntPipe` 又出现了。mutation 中之所以有 `participations: []`，是因为 `participations` 在 `VillageType` 中是必填的，而 `creer`（“创建”）不加载任何关系。
+
+Resolver 要像 provider 一样在模块中声明。这个模块导入了 `VillagesModule`，所以后者必须**导出** `VillagesService`：
+
+```ts title="src/graphql/graphql-api.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [VillagesResolver],
+})
+export class GraphqlApiModule {}
+```
+
+## 查询 API
+
+在浏览器中打开 `http://localhost:3000/graphql`：你会看到一个交互式页面（GraphiQL），可以在上面编写并发送查询。用 `curl` 的话，一个查询就是一个 `POST`，其 JSON 请求体中包含 `query` 键：
+
+```bash
+curl localhost:3000/graphql -H 'Content-Type: application/json' \
+  -d '{"query":"{ village(id: 1) { nom participations { role utilisateur { pseudo } } } }"}'
+```
+
+```json
+{"data":{"village":{"nom":"Lune Rousse","participations":[{"role":"loup-garou","utilisateur":{"pseudo":"LouveGrise"}}, …]}}}
+```
+
+客户端请求了村庄的名称、每条参与记录的角色和每名玩家的昵称：它收到的**正好**就是这些，一点不多。如果用 `{ village(id: 1) { nom } }`，就只会收到 `{"data":{"village":{"nom":"Lune Rousse"}}}`。Resolver 相同，数据库相同，变的只是查询。
+
+Mutation 用关键字 `mutation` 来写，参数放在括号里：
+
+```graphql
+mutation {
+  creerVillage(entree: { nom: "Bois-Dormant" }) { id nom }
+}
+```
+
+## 错误
+
+Schema 是**有类型的**，而且服务器会强制执行。请求一个不存在的字段，响应中就会包含 `Cannot query field "salaire" on type "Village".`（无法在类型 "Village" 上查询字段 "salaire"。）发送一个空的 `nom`，第 4 部分那个你已全局启用的 `ValidationPipe` 就会拒绝请求：错误码是 `BAD_REQUEST`。这些错误不通过 HTTP 状态码来表示，而是列在响应体的 `errors` 数组里。
+
+有一个陷阱：启用了 `whitelist` 和 `forbidNonWhitelisted` 时，**`@InputType` 的每个字段都必须至少带一个 `class-validator` 装饰器**。只有 `@Field()` 的字段会被当作多余字段，整个请求会以 `Bad Request Exception` 失败。对于可选字段，加上 `@IsOptional()` 就够了。
+
+## REST 还是 GraphQL？
+
+| | REST | GraphQL |
+|---|---|---|
+| 入口 | 每个资源一个 URL（`GET /api/villages/1`） | 只有一个（`/graphql`） |
+| 响应的形状 | 由服务器为每个路由固定 | 由客户端逐个字段选择 |
+| 读取还是修改 | HTTP 方法（`GET`、`POST`、`DELETE`……） | `query` 或 `mutation` |
+| 错误 | HTTP 状态码（`404`、`409`……） | 响应中的 `errors` 数组 |
+| 描述 API | 需要自己写文档（Swagger，第 9 部分） | 有类型的 schema，可在浏览器中浏览 |
+
+当多个客户端（比如一个网站和一个移动应用）需要的字段各不相同时，GraphQL 就大放异彩。REST 上手更简单，课程后面的内容也都使用它。
+
+<Exercices partie={5} de={22} a={24}>
+
+<Exercice numero="5.22" titre="交易平台的 GraphQL API">
+安装所需的包，以 code-first 模式启用 `GraphQLModule`，并写出类型 `Vendeur` 和 `Produit`（`@ObjectType`）。添加一个 resolver，包含 query `vendeurs`，复用你的 TypeORM 服务返回所有卖家。用 `curl` 查询它，然后在浏览器中打开 GraphiQL。
+</Exercice>
+
+<Exercice numero="5.23" titre="选择字段">
+添加一个使用 `ParseIntPipe` 的 query `vendeur(id)`，返回一个卖家及其产品（关系由你的服务加载，见 c 节）。比较两种响应：只请求 `nom`，以及同时请求 `nom` 和产品。请求一个不存在的字段，并记下错误信息。
+</Exercice>
+
+<Exercice numero="5.24" titre="带校验的 mutation">
+添加一个 mutation `creerVendeur(entree)`（“创建卖家”，`entree` 意为“输入”），使用一个 `@InputType`，并对其中的 `nom` 进行校验（`@IsString() @IsNotEmpty()`）。检查有效的名称会创建卖家，而空名称会以错误码 `BAD_REQUEST` 被拒绝。给 `@InputType` 再加一个可选字段，不带 `class-validator` 装饰器：确认它会失败，然后用 `@IsOptional()` 修正。
+</Exercice>
+
+</Exercices>

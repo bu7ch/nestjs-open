@@ -1,0 +1,281 @@
+---
+title: "a · Unit-Tests"
+description: "Tests für eine einzelne Funktion schreiben: ohne Server, ohne Datenbank, in wenigen Millisekunden."
+projet: loup-garou
+duree: 60
+prerequis: "Teil 5 abgeschlossen."
+exercices: 5
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Ein **Unit-Test** ist ein kleines Programm, das ein Stück deines Codes – eine Funktion, eine Methode – mit ausgewählten Werten aufruft und prüft, ob das erwartete Ergebnis herauskommt. Kein Server, keine Datenbank, kein `curl`: Er läuft in wenigen Millisekunden, und du kannst bei jeder Änderung Hunderte davon starten.
+
+Dafür muss sich der Code leicht isolieren lassen. Die Spiel-Engine eines Werwolf-Spiels ist ein guter Kandidat: Ihre Regeln (wer gewinnt? wer scheidet aus?) hängen von keiner HTTP-Anfrage und keiner Tabelle ab. Wir schreiben sie in einen Service, ohne etwas anderes hineinzumischen:
+
+```ts title="src/moteur/moteur.service.ts" {18}
+import { Injectable } from '@nestjs/common';
+
+export type Role = 'loup-garou' | 'villageois' | 'voyante';
+
+export interface Joueur {
+	pseudo: string;
+	role: Role;
+	vivant: boolean;
+}
+
+export interface Vote {
+	votant: string;
+	cible: string;
+}
+
+@Injectable()
+export class MoteurService {
+	distribuerRoles(pseudos: string[], aleatoire: () => number = Math.random): Joueur[] {
+		if (pseudos.length < 4) throw new Error('Il faut au moins 4 joueurs');
+		const loups = Math.floor(pseudos.length / 4);
+		const roles: Role[] = [
+			...Array<Role>(loups).fill('loup-garou'),
+			'voyante',
+			...Array<Role>(pseudos.length - loups - 1).fill('villageois'),
+		];
+		for (let i = roles.length - 1; i > 0; i--) {
+			const j = Math.floor(aleatoire() * (i + 1));
+			[roles[i], roles[j]] = [roles[j], roles[i]];
+		}
+		return pseudos.map((pseudo, i) => ({ pseudo, role: roles[i], vivant: true }));
+	}
+
+	resoudreNuit(joueurs: Joueur[], cibleDesLoups: string): Joueur[] {
+		const cible = joueurs.find((j) => j.pseudo === cibleDesLoups);
+		if (!cible || !cible.vivant) throw new Error(`${cibleDesLoups} ne peut pas être dévoré`);
+		if (cible.role === 'loup-garou') throw new Error('Les loups ne se dévorent pas entre eux');
+		return joueurs.map((j) => (j.pseudo === cibleDesLoups ? { ...j, vivant: false } : j));
+	}
+
+	compterVotes(votes: Vote[]): string | null {
+		const compte = new Map<string, number>();
+		for (const { cible } of votes) compte.set(cible, (compte.get(cible) ?? 0) + 1);
+		let maximum = 0;
+		let elimines: string[] = [];
+		for (const [cible, nombre] of compte) {
+			if (nombre > maximum) {
+				maximum = nombre;
+				elimines = [cible];
+			} else if (nombre === maximum) {
+				elimines.push(cible);
+			}
+		}
+		return elimines.length === 1 ? elimines[0] : null;
+	}
+
+	verifierVictoire(joueurs: Joueur[]): 'villageois' | 'loups' | null {
+		const vivants = joueurs.filter((j) => j.vivant);
+		const loups = vivants.filter((j) => j.role === 'loup-garou').length;
+		if (loups === 0) return 'villageois';
+		if (loups >= vivants.length - loups) return 'loups';
+		return null;
+	}
+}
+```
+
+Jede Methode erhält ihre Daten als Parameter und **gibt** ihr Ergebnis **zurück**: Nichts wird anderswo gelesen. Bei der hervorgehobenen Zeile lohnt es sich, kurz anzuhalten: `distribuerRoles` („Rollen verteilen“) mischt die Rollen zufällig, und ein Test kann kein Ergebnis prüfen, das sich bei jedem Aufruf ändert. Die Zufallsfunktion ist deshalb ein **Parameter**, mit `Math.random` als Standardwert. Im Produktivbetrieb übergibst du sie nicht; in einem Test übergibst du eine, deren Wert du kennst.
+
+## Ein erster Test
+
+Eine Testdatei liegt neben dem Code, den sie testet, und trägt die Endung `.spec.ts`. Fang mit der einfachsten Methode an, `verifierVictoire` („Sieg prüfen“):
+
+```ts title="src/moteur/moteur.service.spec.ts"
+import { MoteurService, type Joueur } from './moteur.service.js';
+
+const joueur = (pseudo: string, role: Joueur['role'], vivant = true): Joueur => ({ pseudo, role, vivant });
+
+describe('MoteurService', () => {
+	const moteur = new MoteurService();
+
+	describe('verifierVictoire', () => {
+		it('donne la victoire aux villageois quand plus aucun loup n\'est vivant', () => {
+			const joueurs = [joueur('a', 'loup-garou', false), joueur('b', 'villageois')];
+			expect(moteur.verifierVictoire(joueurs)).toBe('villageois');
+		});
+
+		it('donne la victoire aux loups quand ils sont aussi nombreux que les autres', () => {
+			const joueurs = [joueur('a', 'loup-garou'), joueur('b', 'villageois')];
+			expect(moteur.verifierVictoire(joueurs)).toBe('loups');
+		});
+	});
+});
+```
+
+- `describe` gruppiert Tests, `it` beschreibt **ein Verhalten** in einem Satz, der sich wie eine Spielregel liest. Diese Sätze siehst du im Bericht, wenn ein Test scheitert: Formuliere sie sorgfältig.
+- `expect(valeur)` (`valeur` ist der Wert) gefolgt von einem **Matcher** (`toBe`, `toEqual`, `toBeNull`…) vergleicht das Ergebnis mit dem erwarteten.
+- Jeder Test folgt demselben Schema, in dieser Reihenfolge: Daten **vorbereiten**, Code **aufrufen**, Ergebnis **prüfen**.
+- `describe`, `it` und `expect` musst du nicht importieren: Das erzeugte Projekt stellt sie überall bereit.
+- `new MoteurService()` genügt: Dieser Service hat keine Abhängigkeiten, NestJS muss also nichts für dich erzeugen.
+
+Starte die Tests:
+
+```bash
+npm test
+```
+
+```text
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+```
+
+Zwei weitere Befehle wirst du ständig brauchen: `npm test -- moteur` startet nur die Dateien, deren Name `moteur` enthält, und `npm run test:watch` führt die Tests jedes Mal neu aus, wenn du eine Datei speicherst.
+
+:::note[Der von der CLI erzeugte Test]
+Ein mit der CLI erstelltes Projekt enthält schon einen Test, `src/app.controller.spec.ts`. Wenn du in Teil 3 `app.controller.ts` gelöscht hast, lösche auch den zugehörigen Test: Sonst scheitert `npm test` mit `Cannot find module './app.controller.js'`.
+:::
+
+## Grenzfälle
+
+Ein Test ist vor allem so gut wie die Fälle, die er auswählt. Bei der Auszählung der Stimmen gibt es den Normalfall, aber auch die beiden Fälle, in denen niemand ausscheidet:
+
+```ts
+describe('compterVotes', () => {
+	it('élimine le joueur le plus voté', () => {
+		const votes = [
+			{ votant: 'a', cible: 'c' },
+			{ votant: 'b', cible: 'c' },
+			{ votant: 'c', cible: 'a' },
+		];
+		expect(moteur.compterVotes(votes)).toBe('c');
+	});
+
+	it('n\'élimine personne en cas d\'égalité', () => {
+		const votes = [
+			{ votant: 'a', cible: 'b' },
+			{ votant: 'b', cible: 'a' },
+		];
+		expect(moteur.compterVotes(votes)).toBeNull();
+	});
+
+	it('n\'élimine personne sans vote', () => {
+		expect(moteur.compterVotes([])).toBeNull();
+	});
+});
+```
+
+Wenn sich mehrere Fälle nur in ihren Daten unterscheiden, erspart dir `it.each`, den Test zu kopieren. Jede Zeile des Arrays wird zu einem Test; `%s` setzt den ersten Wert der Zeile in den Titel ein:
+
+```ts
+describe('verifierVictoire', () => {
+	it.each([
+		['plus aucun loup vivant', [joueur('a', 'loup-garou', false), joueur('b', 'villageois')], 'villageois'],
+		['autant de loups que de villageois', [joueur('a', 'loup-garou'), joueur('b', 'villageois')], 'loups'],
+		['loups minoritaires', [joueur('a', 'loup-garou'), joueur('b', 'villageois'), joueur('c', 'voyante')], null],
+	])('%s', (_cas, joueurs, attendu) => {
+		expect(moteur.verifierVictoire(joueurs as Joueur[])).toBe(attendu);
+	});
+});
+```
+
+## Fehler, und was nicht verändert werden darf
+
+Um zu prüfen, dass Code einen Fehler **wirft**, verpackst du den Aufruf in eine Arrow-Funktion und gibst dem Matcher `toThrow` einen Teil der erwarteten Meldung:
+
+```ts
+it('refuse de dévorer un loup', () => {
+	expect(() => moteur.resoudreNuit(joueurs, 'a')).toThrow('Les loups ne se dévorent pas entre eux');
+});
+```
+
+`resoudreNuit` („die Nacht auflösen“) soll eine neue Liste **zurückgeben**, ohne die übergebene anzurühren. Auch dieses Versprechen lässt sich testen:
+
+```ts
+describe('resoudreNuit', () => {
+	const joueurs = [joueur('a', 'loup-garou'), joueur('b', 'villageois'), joueur('c', 'voyante')];
+
+	it('tue la cible des loups', () => {
+		const apres = moteur.resoudreNuit(joueurs, 'b');
+		expect(apres.find((j) => j.pseudo === 'b')?.vivant).toBe(false);
+		expect(apres.find((j) => j.pseudo === 'c')?.vivant).toBe(true);
+	});
+
+	it('ne modifie pas la liste reçue', () => {
+		moteur.resoudreNuit(joueurs, 'b');
+		expect(joueurs.every((j) => j.vivant)).toBe(true);
+	});
+});
+```
+
+## Der Zufall
+
+Bei der Verteilung prüfen wir nicht, **wer** welche Rolle bekommt, denn das ändert sich jedes Mal: Wir prüfen, was **bei jeder Auslosung** gilt. Wie viele Werwölfe, wie viele Seherinnen, alle am Leben, Spitznamen in der richtigen Reihenfolge. Und dank des Parameters `aleatoire` („zufällig“) können wir den Zufall auch festlegen:
+
+```ts
+describe('distribuerRoles', () => {
+	it('donne un loup pour 4 joueurs, et une voyante', () => {
+		const joueurs = moteur.distribuerRoles(['a', 'b', 'c', 'd']);
+		expect(joueurs.filter((j) => j.role === 'loup-garou')).toHaveLength(1);
+		expect(joueurs.filter((j) => j.role === 'voyante')).toHaveLength(1);
+		expect(joueurs.filter((j) => j.role === 'villageois')).toHaveLength(2);
+	});
+
+	it('refuse moins de 4 joueurs', () => {
+		expect(() => moteur.distribuerRoles(['a', 'b', 'c'])).toThrow('Il faut au moins 4 joueurs');
+	});
+
+	it('donne le même résultat avec le même tirage', () => {
+		const tirage = () => 0.3;
+		expect(moteur.distribuerRoles(['a', 'b', 'c', 'd'], tirage)).toEqual(
+			moteur.distribuerRoles(['a', 'b', 'c', 'd'], tirage),
+		);
+	});
+});
+```
+
+`toEqual` vergleicht den **Inhalt** zweier Objekte oder Arrays; `toBe` dagegen verlangt, dass es derselbe Wert ist – bei zwei verschiedenen Arrays würde es immer scheitern. Auch bei Dezimalzahlen ist `toBe` streng: `expect(0.1 + 0.2).toBe(0.3)` scheitert mit `expected 0.30000000000000004 to be 0.3`, weil sich Dezimalzahlen im Rechner nicht exakt darstellen lassen. Um sie zu vergleichen, rundest du das Ergebnis oder verwendest `toBeCloseTo(0.3, 2)`, das eine winzige Abweichung zulässt.
+
+## Ein Test, der nie gescheitert ist, beweist nichts
+
+Ein Test wird grün, wenn der Code stimmt – aber auch, wenn der Test nichts Sinnvolles prüft. Sicher sein kannst du nur auf eine Art: **Mach den Code absichtlich kaputt.** Ersetze in `verifierVictoire` `>=` durch `>`:
+
+```ts
+if (loups > vivants.length - loups) return 'loups';
+```
+
+Starte `npm test` noch einmal:
+
+```text
+ FAIL  src/moteur/moteur.service.spec.ts > MoteurService > verifierVictoire > autant de loups que de villageois
+AssertionError: expected null to be 'loups' // Object.is equality
+
+- Expected:
+"loups"
+
++ Received:
+null
+```
+
+Der Bericht nennt den Test (deshalb sind die Sätze so wichtig), zeigt, was erwartet wurde und was herauskam, und verweist auf die Zeile des gescheiterten Tests. Nur einer von fünfzehn Tests ist gescheitert: genau der, der diese Regel schützt. Setze das `>=` wieder ein.
+
+<Exercices partie={6} de={1} a={5}>
+
+<Exercice numero="6.1" titre="Die Preisstaffeln">
+Du schreibst die Preisberechnung einer Bestellung: `PrixService.calculerTotal(prixUnitaire, quantite)` (Stückpreis, Menge), voller Preis von 1 bis 9 Stück, 10 % Rabatt von 10 bis 49, 20 % ab 50. Fang mit dem **Test** an: Lege die Methode leer an (`return 0`), schreibe die Tests für 1, 10 und 50 Stück zu 100 € und sieh zu, wie sie scheitern. Implementiere dann die Methode, bis sie bestehen.
+</Exercice>
+
+<Exercice numero="6.2" titre="Die Grenzen, und den Code absichtlich kaputt machen">
+Fehler verstecken sich an den Grenzen. Teste mit `it.each` die Mengen 1, 9, 10, 49, 50 und 100 (bei 100 € erwarten wir 100, 900, 900, 4410, 4000 und 8000). Mach deinen Code dann absichtlich kaputt: Ändere `>= 10` in `> 10` und prüfe, dass mindestens ein Test scheitert. Stelle den Code wieder her.
+</Exercice>
+
+<Exercice numero="6.3" titre="Auf den Cent runden">
+Bei 0,70 € pro Stück ergeben zwölf Stück roh gerechnet `7.559999999999999`: Das ist die Falle mit den Dezimalzahlen aus diesem Abschnitt. Schreibe einen Test, der mit `toBe` den Wert `7.56` erwartet, sieh ihn scheitern und runde dann die Summe in `calculerTotal` auf den Cent, damit er besteht.
+</Exercice>
+
+<Exercice numero="6.4" titre="Ungültige Mengen">
+Eine Menge, die 0, negativ oder keine ganze Zahl ist, ergibt keinen Sinn: `calculerTotal` muss einen Fehler werfen, der den französischen Text „entier positif“ (positive ganze Zahl) enthält. Teste die Werte 0, -3 und 2,5 mit `it.each` und `toThrow` und bring die Tests dann zum Bestehen.
+</Exercice>
+
+<Exercice numero="6.5" titre="Die Statuswechsel einer Bestellung">
+Eine Bestellung durchläuft die Status `en_attente` (ausstehend), `payee` (bezahlt), `expediee` (verschickt), `livree` (geliefert) oder endet als `annulee` (storniert, nur von `en_attente` oder `payee` aus). Schreibe `transitionner(actuel, cible)` (eine exportierte Funktion in einer beliebigen Datei unter `src/`), die den neuen Status zurückgibt oder `Passage impossible : … vers …` wirft. Erlaubt sind nur die Wechsel `en_attente → payee → expediee → livree` und die oben beschriebene Stornierung: Alles andere wird abgelehnt, auch im selben Status zu bleiben oder einen Schritt zu überspringen (`payee → livree`). Teste mit `it.each` mindestens vier erlaubte und vier abgelehnte Wechsel, darunter `livree` nach `annulee` und `en_attente` nach `livree`.
+</Exercice>
+
+</Exercices>

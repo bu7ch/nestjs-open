@@ -1,0 +1,45 @@
+---
+title: "a · Cómo funciona la web"
+description: "Cliente, servidor, HTTP y JSON."
+duree: 30
+prerequis: "Nada más que los requisitos previos del curso. Solo ten a mano un navegador y una terminal abiertos."
+exercices: 2
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Cuando escribes una dirección en tu navegador, este envía una **petición HTTP** a un servidor. El servidor contesta con una **respuesta HTTP**. Todo el curso se basa en este intercambio.
+
+```http
+GET /api/villages HTTP/1.1
+Host: localhost:3000
+Accept: application/json
+```
+
+El servidor responde con un código de estado (`200`: todo va bien) y, en este caso, con **JSON**. Del lado del servidor, con NestJS, el método que produce esta respuesta se parecerá a esto. Las dos líneas resaltadas hacen el trabajo: leemos qué aldea se pide y luego la devolvemos.
+
+```ts title="src/villages/villages.controller.ts" {6,7}
+import { Controller, Get, Param } from '@nestjs/common';
+
+@Controller('api/villages')
+export class VillagesController {
+  @Get(':id')
+  trouverUn(@Param('id') id: string) {
+    return { id, phase: 'nuit', tour: 3 }; // NestJS lo transforma en JSON
+  }
+}
+```
+
+No te asustes: escribirás tu primer controlador en la parte 3. Por ahora quédate solo con el intercambio: petición y luego respuesta.
+
+<Exercices partie={0} de={1} a={2} test={false}>
+	<Exercice numero="0.1" titre="Observar una petición">
+		Abre las herramientas de desarrollo de tu navegador (pestaña Red) y recarga una página cualquiera. Anota el método, la URL y el código de estado de la primera petición.
+	</Exercice>
+	<Exercice numero="0.2" titre="Tu primera petición a mano">
+		Con `curl`, obtén `https://api.github.com/users/octocat` y localiza los campos `login` y `public_repos` en el JSON devuelto.
+	</Exercice>
+</Exercices>

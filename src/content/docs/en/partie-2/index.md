@@ -8,7 +8,7 @@ sidebar:
 
 An HTTP server written by hand, then with Express, to understand what a framework like NestJS will bring you.
 
-You will write the same small server three times: by hand with Node's `http` module, then with Express. At each step, you will see what the next layer saves you from writing yourself. This is exactly what NestJS will do even better, starting in part 3.
+You will write the same small server twice: by hand with Node's `http` module, then with Express. At each step, you will see what the next layer saves you from writing yourself. This is exactly what NestJS will do even better, starting in part 3.
 
 ## What you will do
 

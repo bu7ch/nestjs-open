@@ -1,0 +1,58 @@
+---
+title: "b · 터미널, 새로운 도구"
+description: "명령어로 폴더를 이동하고 다루기."
+duree: 20
+prerequis: "섹션 a (웹은 어떻게 동작할까)."
+exercices: 2
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+지금까지는 아마 마우스로 컴퓨터를 써 왔을 거예요. 창을 열고, 폴더를 열고, 더블 클릭을 하면서요. **터미널**은 같은 일을 명령어를 입력해서 해요. 처음에는 더 느리지만, 모든 백엔드 개발자가 쓰는 도구예요. 서버 실행, 라이브러리 설치, 배포까지 모두 터미널에서 해요.
+
+터미널을 열어 보세요(macOS는 터미널 앱, Windows는 명령 프롬프트나 WSL). **프롬프트**(prompt)가 나타나고, 지금 있는 폴더가 표시돼요.
+
+```bash
+pwd
+```
+
+`pwd`(*print working directory*)는 현재 폴더를 보여 줘요. 그 안에 무엇이 있는지 보려면 이렇게 해요.
+
+```bash
+ls
+```
+
+폴더 안으로 이동하려면 이렇게 해요.
+
+```bash
+cd nom-du-dossier
+```
+
+한 단계 위로 올라가려면 이렇게 해요.
+
+```bash
+cd ..
+```
+
+마지막으로 폴더를 만들려면 이렇게 해요.
+
+```bash
+mkdir mon-dossier
+```
+
+지금은 이 다섯 가지 명령어면 충분해요. 나머지는 강좌를 진행하면서 직접 써 보며 배워요.
+
+<Exercices partie={0} de={3} a={4} test={false}>
+
+<Exercice numero="0.3" titre="이동하기">
+터미널을 여세요. `pwd`로 지금 위치를 확인하고, `cd`로 홈 폴더로 이동한 다음(`cd ~`는 어디서나 통해요), `ls`로 그 안에 무엇이 있는지 확인해 보세요.
+</Exercice>
+
+<Exercice numero="0.4" titre="폴더 구조 만들기">
+`nestjs-open` 폴더를 만들고, 그 안에 `partie-0` 폴더를 만드세요. 힌트: `mkdir -p nestjs-open/partie-0` 명령어 하나로 둘 다 만들 수 있어요.
+</Exercice>
+
+</Exercices>

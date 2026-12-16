@@ -1,0 +1,104 @@
+---
+title: "c · TypeScript 기초"
+description: "TypeScript 설치, 기본 타입, 인터페이스."
+duree: 45
+prerequis: "섹션 b (비동기)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**TypeScript**는 JavaScript에 타입을 더해요. 바로 실행되지는 않아요. 컴파일러(`tsc`)가 타입이 잘 지켜졌는지 확인하면서 JavaScript로 변환해요. 덕분에 숫자에 `.toUpperCase()`를 호출하는 것 같은 실수를 프로덕션이 아니라 프로그램을 실행하기도 전에 찾아낼 수 있어요. NestJS는 전체가 TypeScript로 작성되어 있어요.
+
+## TypeScript 설치하기
+
+원하는 폴더에 컴파일러를 설치하세요.
+
+```bash
+npm install --save-dev typescript
+```
+
+그다음 `.ts` 파일을 작성하고, 컴파일하고, 만들어진 JavaScript를 실행하세요.
+
+```bash
+npx tsc mon-fichier.ts
+node mon-fichier.js
+```
+
+이번 연습 문제에는 `tsconfig.json`이 필요 없어요. 이 파일이 없으면 `tsc`는 파일 하나를 기본 설정으로 컴파일하고, 지금은 그걸로 충분해요. 파트 3에서 NestJS CLI로 프로젝트를 만들면 `tsconfig.json`도 생기고, 그 설정이 기본 설정을 대신해요.
+
+## 기본 타입
+
+```ts
+const pseudo: string = 'Clémence';
+const tour: number = 3;
+const estVivant: boolean = true;
+const joueurs: string[] = ['Clémence', 'Yanis'];
+```
+
+실제로는 단순한 변수에 이런 타입 표기를 쓰는 일이 드물어요. TypeScript가 값을 보고 타입을 **추론**하거든요. 타입 표기는 TypeScript가 짐작할 수 없는 함수 매개변수에서 쓸모가 있어요.
+
+```ts
+function crier(message: string): string {
+	return message.toUpperCase();
+}
+```
+
+여기서 괄호 안의 `string`은 매개변수 `message`의 타입이고, 괄호 뒤의 타입은 함수가 반환하는 값의 타입이에요.
+
+## 유니언과 타입 별칭
+
+**유니언**(union)은 `|`로 여러 타입을 허용해요.
+
+```ts
+type Role = 'loup-garou' | 'villageois' | 'voyante' | null;
+```
+
+`Role`("역할")은 **타입 별칭**이에요. 타입에 다시 쓸 수 있는 이름을 붙인 거예요. 여기서는 가능한 값을 정해진 목록으로 제한해요. `role`이 그냥 `string`일 때보다 오타도 줄어들어요.
+
+## 인터페이스
+
+**인터페이스**는 객체의 모양을 설명해요. 어떤 필드가 있고, 각 필드의 타입은 무엇인지요.
+
+```ts
+interface Joueur {
+	pseudo: string;
+	role: Role;
+	votes?: number; // ?를 붙이면 선택적인 필드가 돼요
+}
+
+function presenter(joueur: Joueur): string {
+	return `${joueur.pseudo} (${joueur.role ?? 'rôle inconnu'})`;
+}
+```
+
+`role` 없이 `presenter({ pseudo: 'Clémence' })`를 호출하면 TypeScript가 컴파일을 거부해요. 인터페이스에서 `role`은 선택적인 필드가 아니니까요. 게임 도중보다는 지금 바로 발견하는 편이 나은 오류예요.
+
+<Exercices partie={1} de={8} a={11}>
+
+<Exercice numero="1.8" titre="마을에 타입 붙이기">
+`nom`("이름") 필드(`string`)와 `joueurs` 필드(위에서 본 인터페이스 `Joueur`의 배열)가 있는 `Village` 인터페이스를 작성하세요. 그리고 `role`이 `'loup-garou'`("늑대인간")인 플레이어 수를 반환하는 함수 `compterLoups(village: Village): number`를 작성하세요.
+</Exercice>
+
+<Exercice numero="1.9" titre="타입 고치기">
+이 파일은 컴파일되지 않아요. 동작은 바꾸지 말고 타입 표기를 고치세요.
+
+```ts
+function ajouterVote(votes: string): number {
+  return votes + 1;
+}
+```
+</Exercice>
+
+<Exercice numero="1.10" titre="단계를 나타내는 유니언">
+타입 별칭 `Phase`를 `'jour' | 'nuit'`("낮" 또는 "밤")로 선언하세요. 다른 쪽 단계를 반환하는 함수 `phaseSuivante(phase: Phase): Phase`("다음 단계")를 작성하세요(`'jour'`를 주면 `'nuit'`, 그 반대도 마찬가지). TypeScript가 `phaseSuivante('matin')`("아침")을 거부하는지 확인하세요.
+</Exercice>
+
+<Exercice numero="1.11" titre="선택적 매개변수">
+함수 `presenterVillage(nom: string, tour?: number): string`을 작성하세요. `tour`("라운드")가 주어지면 `` `${nom}, tour ${tour}` ``를, 아니면 `nom`만 반환해요. 인자 하나만 넣어 호출해도 오류 없이 컴파일되는지 확인하세요.
+</Exercice>
+
+</Exercices>

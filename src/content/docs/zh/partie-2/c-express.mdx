@@ -1,0 +1,98 @@
+---
+title: "c · Express，一个真正的框架"
+description: "同一个服务器，换成 Express 来写：路由、参数、JSON 请求体。"
+duree: 45
+prerequis: "b 节（npm 与 package.json）。"
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**Express** 是一个极简的 HTTP 框架：它能做的事，`http` 模块原本也都能做，但它让你不必再手动处理路由、解析 URL、一块一块地读取请求体。
+
+```bash
+npm install express
+```
+
+```js title="serveur.js"
+import express from 'express';
+
+const app = express();
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+app.get('/api/villages', (req, res) => {
+	res.json(villages);
+});
+
+app.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+和 a 节比较一下：不再需要 `req.method === 'GET' && req.url === '...'`，也不用手动调用 `JSON.stringify` 或设置响应头。`app.get(chemin, gestionnaire)`（参数依次是路径、处理函数）和 `res.json(valeur)`（参数是要返回的值）把这些全做了。
+
+## URL 中的参数
+
+路径中以 `:` 开头的片段，可以通过 `req.params` 读取：
+
+```js
+app.get('/api/villages/:id', (req, res) => {
+	const village = villages.find((v) => v.id === req.params.id);
+	if (!village) {
+		res.status(404).json({ message: 'Village introuvable' });
+		return;
+	}
+	res.json(village);
+});
+```
+
+而查询字符串（`?tri=nom`）则在 `req.query` 里：
+
+```js
+app.get('/api/villages', (req, res) => {
+	const resultat = req.query.tri === 'nom' ? [...villages].sort((a, b) => a.nom.localeCompare(b.nom)) : villages;
+	res.json(resultat);
+});
+```
+
+## 读取请求体
+
+默认情况下，Express 不会读取请求体。你得用中间件 `express.json()` 来告诉它这么做（中间件是 d 节的主题）。
+
+```js
+app.use(express.json());
+
+app.post('/api/villages', (req, res) => {
+	const village = req.body; // 已经解析好，是一个 JavaScript 对象
+	villages.push(village);
+	res.status(201).json(village);
+});
+```
+
+如果没有 `express.json()`，`req.body` 就是 `undefined`。你不用再像 a 节那样自己累积请求的数据块，但必须明确开启这个功能。
+
+<Exercices partie={2} de={8} a={11}>
+
+<Exercice numero="2.8" titre="最小的 Express 服务器">
+在 b 节的项目里安装 Express。写出 `GET /api/villages`，用 `res.json()` 以 JSON 返回村庄数组。
+</Exercice>
+
+<Exercice numero="2.9" titre="带参数的路由">
+添加 `GET /api/villages/:id`。如果没有匹配的村庄，用 `res.status(404).json({ message: 'Village introuvable' })`（“找不到村庄”）返回 `404`。
+</Exercice>
+
+<Exercice numero="2.10" titre="创建村庄">
+添加 `app.use(express.json())`，然后添加 `POST /api/villages`：把 `req.body` 加入内存中的数组，并以状态码 `201` 返回它。
+</Exercice>
+
+<Exercice numero="2.11" titre="按名称筛选">
+让现有的路由支持 `GET /api/villages?nom=Lune`：如果 `req.query` 中提供了 `nom`，就只返回名称包含它的村庄（不区分大小写）。
+</Exercice>
+
+</Exercices>

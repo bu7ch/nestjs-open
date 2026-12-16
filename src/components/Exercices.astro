@@ -18,7 +18,8 @@ const { partie, de, a } = Astro.props;
 const projet = Astro.props.projet ?? (partie >= 3 && partie <= 11 ? 'marketplace' : false);
 const test = Astro.props.test ?? (PARTIES_AVEC_TESTS.includes(partie) ? `npm run test:partie-${partie}` : false);
 const t = Astro.locals.t;
-const titre = t('exercices.titre', { count: a - de + 1, de: `${partie}.${de}`, a: `${partie}.${a}` });
+// Clé choisie à la main : le coréen et le chinois n'ont pas de singulier pour i18next.
+const titre = t(a === de ? 'exercices.titre_one' : 'exercices.titre_other', { de: `${partie}.${de}`, a: `${partie}.${a}` });
 const id = `exercices-${partie}-${de}`;
 // Une section marquée `bonus: true` en frontmatter (voir CLAUDE.md) : ses exercices ne
 // comptent pas pour terminer la partie, on le rappelle ici plutôt que dans chaque page.

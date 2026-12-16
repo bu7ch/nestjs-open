@@ -1,0 +1,98 @@
+---
+title: "c · Express, 진짜 프레임워크"
+description: "같은 서버를 Express로: 라우팅, 매개변수, JSON 본문."
+duree: 45
+prerequis: "섹션 b (npm과 package.json)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**Express**는 최소한의 기능만 갖춘 HTTP 프레임워크예요. `http` 모듈로 할 수 없던 일을 새로 하지는 않아요. 대신 직접 라우팅하고, URL을 파싱하고, 본문을 조각조각 읽는 수고를 덜어 줘요.
+
+```bash
+npm install express
+```
+
+```js title="serveur.js"
+import express from 'express';
+
+const app = express();
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+app.get('/api/villages', (req, res) => {
+	res.json(villages);
+});
+
+app.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+섹션 a와 비교해 보세요. 이제 `req.method === 'GET' && req.url === '...'`도, `JSON.stringify`도, 직접 쓰는 헤더도 없어요. `app.get(chemin, gestionnaire)`("경로, 핸들러")와 `res.json(valeur)`("값")가 전부 해 줘요.
+
+## URL 매개변수
+
+경로에서 앞에 `:`가 붙은 부분은 `req.params`에서 꺼낼 수 있어요.
+
+```js
+app.get('/api/villages/:id', (req, res) => {
+	const village = villages.find((v) => v.id === req.params.id);
+	if (!village) {
+		res.status(404).json({ message: 'Village introuvable' });
+		return;
+	}
+	res.json(village);
+});
+```
+
+쿼리 문자열(`?tri=nom`)은 `req.query`에 들어와요.
+
+```js
+app.get('/api/villages', (req, res) => {
+	const resultat = req.query.tri === 'nom' ? [...villages].sort((a, b) => a.nom.localeCompare(b.nom)) : villages;
+	res.json(resultat);
+});
+```
+
+## 요청 본문 읽기
+
+Express는 기본적으로 요청 본문을 읽지 않아요. `express.json()` 미들웨어로 읽어 달라고 해야 해요(미들웨어는 섹션 d에서 다뤄요).
+
+```js
+app.use(express.json());
+
+app.post('/api/villages', (req, res) => {
+	const village = req.body; // 이미 파싱된 JavaScript 객체예요
+	villages.push(village);
+	res.status(201).json(village);
+});
+```
+
+`express.json()`이 없으면 `req.body`는 `undefined`예요. 섹션 a에서처럼 요청 조각을 직접 모을 필요는 없지만, 이 동작은 명시적으로 켜야 해요.
+
+<Exercices partie={2} de={8} a={11}>
+
+<Exercice numero="2.8" titre="최소한의 Express 서버">
+섹션 b의 프로젝트에 Express를 설치하세요. `res.json()`으로 배열을 JSON으로 돌려주는 `GET /api/villages`를 작성하세요.
+</Exercice>
+
+<Exercice numero="2.9" titre="매개변수가 있는 라우트">
+`GET /api/villages/:id`를 추가하세요. 해당하는 마을이 없으면 `res.status(404).json({ message: 'Village introuvable' })`("마을을 찾을 수 없음")로 `404`를 응답하세요.
+</Exercice>
+
+<Exercice numero="2.10" titre="마을 만들기">
+`app.use(express.json())`을 추가한 다음 `POST /api/villages`를 추가하세요. `req.body`를 메모리의 배열에 넣고, 상태 코드 `201`과 함께 돌려주세요.
+</Exercice>
+
+<Exercice numero="2.11" titre="이름으로 필터링하기">
+기존 라우트가 `GET /api/villages?nom=Lune`을 지원하게 하세요. `req.query`에 `nom`("이름")이 있으면, 이름에 그 값이 들어 있는 마을만 돌려주세요(대소문자는 구분하지 않아요).
+</Exercice>
+
+</Exercices>

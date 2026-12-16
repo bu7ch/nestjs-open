@@ -1,0 +1,243 @@
+---
+title: "c · 保护路由"
+description: "用一个守卫在整个应用中验证令牌，公开路由则作为例外。"
+projet: loup-garou
+duree: 65
+prerequis: "b 节（注册与登录）。"
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+客户端现在有了令牌，接下来就要强制要求它：对每个受保护的路由，都要读取 `Authorization` 头、验证令牌，并且在你的控制器方法执行之前就拒绝不合格的请求。这就是**守卫**（guard）的工作。
+
+守卫是一个实现了 `CanActivate` 的类。NestJS 会在控制器**之前**调用它：如果它返回 `true`，请求继续；如果它抛出异常，请求就到此为止，并返回该异常对应的状态码。这和第 2 部分的中间件思路相同（插在路由之前执行的代码），只是更有结构：比如，守卫知道接下来要调用哪个控制器的哪个方法。
+
+## 默认安全
+
+我们可以在每个受保护的控制器上加 `@UseGuards(AuthGuard)`。风险在于：万一漏掉一个路由，它就会对所有人敞开，而且没有任何提示。所以我们把逻辑反过来：守卫应用于**整个应用**，需要明确标记的反而是开放的路由。
+
+这个标记由一个自定义装饰器来完成，它用 `SetMetadata` 制作，可以把一条信息挂到方法或类上：
+
+```ts title="src/auth/public.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+
+export const EST_PUBLIC = 'estPublic';
+export const Public = () => SetMetadata(EST_PUBLIC, true);
+```
+
+两个小类型描述了守卫要存放到请求上的内容：
+
+```ts title="src/auth/types.ts"
+import type { Request } from 'express';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+
+export interface PayloadJwt {
+	sub: number;
+	pseudo: string;
+	role: Role;
+}
+
+export interface UtilisateurCourantDonnees {
+	id: number;
+	pseudo: string;
+	role: Role;
+}
+
+export type RequeteAuthentifiee = Request & { utilisateur?: UtilisateurCourantDonnees };
+```
+
+`import type` 又出现了：这些类型只存在于编译阶段，而只要导入的类型用在带装饰器的签名中，TypeScript 就要求这种写法（第 5 部分 c 节）。
+
+## 守卫
+
+```ts title="src/auth/auth.guard.ts" {15,16,19,20,23,24}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { EST_PUBLIC } from './public.decorator.js';
+import type { PayloadJwt, RequeteAuthentifiee } from './types.js';
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly reflector: Reflector,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+		if (estPublic) return true;
+
+		const requete = contexte.switchToHttp().getRequest<RequeteAuthentifiee>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		try {
+			const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+			requete.utilisateur = { id: payload.sub, pseudo: payload.pseudo, role: payload.role };
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+		return true;
+	}
+}
+```
+
+- 第 15 和 16 行：`Reflector` 读取 `@Public()` 标记，先看方法，再看类（`getAllAndOverride`）。公开路由直接放行，不做任何验证。
+- 第 19 和 20 行：期望的令牌形式为 `Authorization: Bearer <jeton>`（`<jeton>` 处是令牌）。否则返回 `401`。
+- 第 23 行：`verifyAsync` 同时检查签名**和**过期时间，失败时抛出 b 节表格中的某个错误。响应中不区分原因：对客户端来说，`Jeton invalide ou expiré`（“令牌无效或已过期”）就足够了。
+- 第 24 行：如果一切正常，守卫就**把身份存放到请求上**，控制器的方法可以从那里读取。
+
+要让它在所有地方生效，就在 `AuthModule` 中把它注册为一个特殊的 provider：`APP_GUARD`。
+
+```ts title="src/auth/auth.module.ts" {1,9}
+import { APP_GUARD } from '@nestjs/core';
+// … 其他 import
+
+@Module({
+	imports: [UtilisateursModule, JwtModule.registerAsync({ /* … */ })],
+	controllers: [AuthController],
+	providers: [
+		AuthService,
+		{ provide: APP_GUARD, useClass: AuthGuard },
+	],
+})
+export class AuthModule {}
+```
+
+`APP_GUARD` 让 `AuthGuard` 成为**全局**守卫，同时仍能使用依赖注入（它会得到 `JwtService` 和 `Reflector`）。必须保持开放的两个路由则加上标记：
+
+```ts title="src/auth/auth.controller.ts" {1,5}
+@Public()
+@Post('inscription')
+inscrire(@Body() dto: InscriptionDto) { /* … */ }
+
+@Public()
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+## 知道是谁在调用
+
+控制器方法经常需要知道当前用户是谁。与其直接操作请求对象，不如写一个**参数装饰器**：
+
+```ts title="src/auth/utilisateur-courant.decorator.ts"
+import { createParamDecorator, ExecutionContext } from '@nestjs/common';
+import type { RequeteAuthentifiee } from './types.js';
+
+export const UtilisateurCourant = createParamDecorator((_donnees: unknown, contexte: ExecutionContext) => {
+	return contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur;
+});
+```
+
+```ts title="src/auth/auth.controller.ts"
+@Get('moi')
+moi(@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return this.authService.profil(utilisateur.id);
+}
+```
+
+`profil`（个人资料）用 `trouverParId`（按 id 查找）从数据库重新读取用户，没有特别的 `select`：多亏了 a 节的 `select: false`，`motDePasseHache` 不会被加载，因此也永远不会出现在响应里。用 `curl` 得到的结果：
+
+```text
+GET /api/auth/moi                                     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer abc)        → 401 {"message":"Jeton invalide ou expiré", …}
+GET /api/auth/moi  (Authorization: Basic <令牌>)     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer <真实令牌>) → 200 {"id":1,"pseudo":"LouveGrise","role":"joueur"}
+```
+
+## 端到端测试
+
+守卫要用真实的请求来测试，就像第 6 部分 c 节那样。第 6 部分的测试就是模板：`configurerApp`、测试数据库、每个测试前执行一次 `TRUNCATE`。
+
+```ts title="test/auth.e2e-spec.ts"
+describe('Auth (e2e)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	const http = () => request(app.getHttpServer());
+	const inscrire = (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') =>
+		http().post('/api/auth/inscription').send({ pseudo, motDePasse });
+	const connecter = async (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') => {
+		const reponse = await http().post('/api/auth/connexion').send({ pseudo, motDePasse });
+		return reponse.body.accessToken as string;
+	};
+
+	// beforeAll：应用 + dataSource，beforeEach：TRUNCATE，afterAll：app.close()
+
+	describe('GET /api/auth/moi', () => {
+		it('refuse une requête sans jeton', async () => {
+			await http().get('/api/auth/moi').expect(401);
+		});
+
+		it('renvoie le profil avec un jeton valide, sans le hachage', async () => {
+			await inscrire();
+			const jeton = await connecter();
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+			expect(reponse.body).toEqual({ id: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+
+		it('refuse un jeton falsifié', async () => {
+			await inscrire();
+			const [entete, , signature] = (await connecter()).split('.');
+			const faux = Buffer.from(JSON.stringify({ sub: 1, pseudo: 'LouveGrise', role: 'admin' })).toString('base64url');
+			await http().get('/api/auth/moi').set('Authorization', `Bearer ${entete}.${faux}.${signature}`).expect(401);
+		});
+
+		it('refuse un jeton expiré', async () => {
+			await inscrire();
+			const expire = await app.get(JwtService).signAsync({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' }, { expiresIn: -10 });
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${expire}`).expect(401);
+			expect(reponse.body.message).toBe('Jeton invalide ou expiré');
+		});
+	});
+});
+```
+
+伪造的令牌保留了真实令牌的头部和签名，但内容声称 `role: 'admin'`：这正是签名应该阻止的攻击，而这个测试证明它确实阻止了。
+
+编写这些测试时我们踩过三个坑，都值得了解一下。
+
+**请求中间的 `await`。** 如果你这样写：
+
+```ts
+await http().get('/api/auth/moi').set('Authorization', await connecter()).expect(200);
+```
+
+测试就会失败，报错 `Error: ECONNREFUSED: Connection refused`。Supertest 在请求被**构造**出来（`http().get(…)`）时就打开端口，而一旦没有任何请求**正在发送**，就会把端口关闭：已构造但尚未发送的请求不算在内。等待 `connecter()`（登录）期间，登录请求结束，端口随之关闭：第一个请求就没有服务器可用了。规则是：**先**取得令牌，存进变量，再构造请求，就像上面的测试那样。
+
+**在 `main.ts` 中声明守卫。** 如果在 `main.ts` 中用 `app.useGlobalGuards(...)` 注册守卫，而不是用 `APP_GUARD`，那么所有验证认证的测试都会失败：
+
+```text
+Error: expected 401 "Unauthorized", got 500 "Internal Server Error"
+Error: expected 200 "OK", got 500 "Internal Server Error"
+```
+
+测试会创建自己的应用，不经过 `main.ts`（第 6 部分 c 节）：守卫在那里并不存在，请求没有带身份就到达了控制器，而控制器在读取 `utilisateur.id` 时崩溃。`APP_GUARD` 则是在**模块**中声明的，所以无处不在，测试中也不例外。这是优先选择它的一个理由。
+
+**拒绝执行的 `TRUNCATE`。** 只要有另一张表通过外键引用了 `utilisateurs`（例如第 5 部分的参与记录表），`TRUNCATE TABLE utilisateurs` 就会失败，报错 `cannot truncate a table referenced in a foreign key constraint`。请在同一条命令中列出所有相关的表：`TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY`。
+
+<Exercices partie={7} de={8} a={11}>
+
+<Exercice numero="7.8" titre="一个全局守卫">
+编写 `AuthGuard` 和装饰器 `@Public()`，并用 `APP_GUARD` 注册守卫。把注册和登录标记为公开。用 `curl` 确认 `GET /api/produits`（以及交易平台的所有其他路由）在没有令牌时返回 `401`。第 6 部分的测试现在会失败，这很正常：修改它们，让它们先登录。
+</Exercice>
+
+<Exercice numero="7.9" titre="我是谁？">
+编写装饰器 `@CompteCourant()`（当前账户）和路由 `GET /api/auth/moi`（我），返回从数据库读取的 `{ id, email, role }`。确认响应中永远不包含 `motDePasseHache`，即使你给实体新增了字段。
+</Exercice>
+
+<Exercice numero="7.10" titre="端到端测试守卫">
+为 `moi` 路由编写 e2e 测试：没有令牌、伪造的令牌（内容被修改，签名保留）、过期的令牌（`expiresIn: -10`）、有效的令牌。然后故意重现 Supertest 的那个坑：把 `await connecter()` 放进 `.set('Authorization', …)` 里，记下确切的错误，再把令牌提取到变量中来修正。
+</Exercice>
+
+<Exercice numero="7.11" titre="故意把守卫放进 main.ts">
+在 `main.ts` 中用 `app.useGlobalGuards(app.get(AuthGuard))` 替换 `APP_GUARD`（守卫于是变成 `AuthModule` 的一个普通 provider）。运行 `npm run test:e2e`：记下本该是 `401` 的地方得到了哪些状态码，并解释原因。最后恢复 `APP_GUARD`。
+</Exercice>
+
+</Exercices>

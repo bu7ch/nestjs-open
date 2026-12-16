@@ -1,0 +1,31 @@
+---
+title: "用中文学习 NestJS"
+description: "一门免费的在线课程，从零开始用 NestJS 学习后端开发。"
+template: splash
+hero:
+  title: "写一个狼人杀，学会后端开发。"
+  tagline: "一门从零开始学习 NestJS 的免费课程。你边读边写代码，每个部分都会给游戏加上一个真正的功能：角色、夜晚、投票、狼人聊天。"
+  actions:
+    - text: "开始第 0 部分"
+      link: /zh/partie-0/
+    - text: "查看课程大纲"
+      link: '#le-parcours'
+      variant: minimal
+---
+
+import Parcours from '../../../components/accueil/Parcours.astro';
+import Projets from '../../../components/accueil/Projets.astro';
+import Projet from '../../../components/accueil/Projet.astro';
+
+<Parcours titre="学习路线">
+	十三个部分，从你的第一个 HTTP 请求一直到微服务。按自己的节奏来，每个阶段大约需要几周。
+</Parcours>
+
+<Projets>
+	<Projet projet="loup-garou" badge="课程正文" titre="狼人杀">
+		我们一步一步一起搭建：村庄、角色分配、白天与夜晚、投票、预言家和女巫的技能、实时聊天。
+	</Projet>
+	<Projet projet="marketplace" badge="你的练习" titre="B2B 交易平台">
+		这个项目由你独自完成，把每个知识点用到另一个领域：卖家、商品目录、购物车、订单。自动化测试会告诉你做对了没有。
+	</Projet>
+</Projets>

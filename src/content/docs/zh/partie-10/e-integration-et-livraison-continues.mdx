@@ -1,0 +1,303 @@
+---
+title: "e · 持续集成与持续交付"
+description: "一个 GitHub Actions 工作流：测试每次推送，构建镜像并发布；以及用 Docker Compose 部署的原理。"
+projet: loup-garou
+duree: 70
+prerequis: "a 节至 d 节；一个 GitHub 账号。"
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+到目前为止，测试是你自己运行的，镜像也是你自己构建的。总有一个星期五晚上，你会忘记一次。**持续集成**（CI，*continuous integration*）把这份工作交给机器：每次 `git push`，就有一台服务器拉取代码、安装依赖，并运行**所有**测试。**持续交付**（CD，*continuous delivery*）更进一步：如果测试通过，同一套机制会构建镜像并发布，随时可以部署。
+
+**GitHub Actions** 是 GitHub 的 CI 服务：你在 `.github/workflows/` 目录下的一个 YAML 文件里描述工作内容，GitHub 就在它的机器上执行，公开仓库免费。
+
+## 两个真实的例子：这门课程
+
+你正在阅读的这个网站，就是由一个工作流构建和发布的，即课程仓库里的 `.github/workflows/deploy.yml`：
+
+```yaml title=".github/workflows/deploy.yml（节选）"
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    # … 把 dist 目录发布到 GitHub Pages
+```
+
+所有的词汇都在这里了：
+
+- `on`：工作流**什么时候**运行。这里是每次推送到 `main` 时，以及在 **Actions** 标签页里手动触发时（`workflow_dispatch`）。
+- `jobs`：一个个**作业**，每个都在一台全新的机器上运行（`runs-on: ubuntu-latest`）。默认情况下它们并行运行；`needs: build` 让 `deploy` 等到 `build` 成功之后再开始。
+- `steps`：一个作业里的步骤，按顺序执行。`uses` 调用一个 **action**，也就是别人发布的可复用的工作流片段（`actions/checkout` 拉取仓库代码，`actions/setup-node` 安装 Node）。`run` 执行一条命令。
+- `cache: npm` 在多次运行之间保留 npm 的缓存：`npm ci` 要下载的东西就更少。
+
+练习仓库也有一个工作流 `ci.yml`，用来运行你的练习的测试。它还加上了带数据库的测试所需要的东西：一个**服务**，也就是在作业旁边启动的 PostgreSQL 容器，并带有 healthcheck，和 c 节里完全一样。
+
+```yaml title="练习仓库的 .github/workflows/ci.yml（节选）"
+services:
+  postgres:
+    image: postgres:16
+    env:
+      POSTGRES_USER: marketplace
+      POSTGRES_PASSWORD: marketplace
+      POSTGRES_DB: marketplace_test
+    ports:
+      - 5432:5432
+    options: >-
+      --health-cmd "pg_isready -U marketplace -d marketplace_test"
+      --health-interval 5s
+      --health-timeout 5s
+      --health-retries 10
+```
+
+这两个工作流都能通过。但它们最近一次运行（2026 年 9 月 25 日）带有这样一条警告：
+
+```text
+Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4.
+```
+
+action 是一个程序，它有自己的 Node 版本。`v4` 这些版本是 2023 年的，而 GitHub 正在弃用 Node 20：它已经强制用 Node 24 来运行它们了。工作流和其他代码一样会变旧。我们把它们升级到了最新的大版本（`checkout@v7`、`setup-node@v7`、`upload-pages-artifact@v5`、`deploy-pages@v5`），同样的练习也在你的 fork 上等着你：警告要读，也要解决。
+
+## 狼人杀的工作流
+
+```yaml title=".github/workflows/ci.yml" {11,25,34,52-55,60,61}
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: loupgarou
+          POSTGRES_PASSWORD: loupgarou
+          POSTGRES_DB: loupgarou_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U loupgarou -d loupgarou_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_USER: loupgarou
+      DB_PASSWORD: loupgarou
+      DB_NAME: loupgarou_test
+      NOMBRE_MAX_VILLAGES: 50
+      JWT_SECRET: un-secret-de-test-uniquement-pour-la-ci-32-caracteres
+      REDIS_HOST: localhost
+      THROTTLE_ACTIF: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: 迁移能在空数据库上执行
+        run: npx typeorm migration:run -d dist/data-source.js
+      - name: 没有漏掉的迁移
+        run: npx typeorm migration:generate --check -d dist/data-source.js src/migrations/Oubli
+      - run: npm test
+      - run: npm run test:e2e
+
+  image:
+    needs: tests
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+### `tests` 作业
+
+- **两个服务** PostgreSQL 和 Redis，发布在 CI 机器的常用端口上：测试通过 `localhost` 连接它们。数据库名叫 `loupgarou_test`，所以第 6 部分的 `_test` 防护不会报错。
+- **`env`**：这个作业的变量。它们都是**测试用**的值：这里的 `JWT_SECRET` 什么都不保护，只用于测试里的令牌，所以可以写在文件里。真正的密钥则应该放进**仓库的 secrets**（仓库设置里的 *Secrets and variables*，然后用 `${{ secrets.NOM }}` 引用），就像下面的 `GITHUB_TOKEN`。环境变量优先于 `.env.test`，`ConfigModule` 只用这个文件来补充缺少的值。
+- **迁移，检查两次。** 第 6 部分提到过：端到端测试用 `synchronize` 建表，它们**不会测试你的迁移**。有两个步骤来填补这个漏洞。第一个在 CI 的全新数据库上执行所有迁移，像 b 节那样使用 TypeORM 的 CLI：会出错的迁移在这里就会暴露。第二个负责抓住**漏掉**的迁移（给实体加了一列，却没有生成对应的迁移），这种情况能通过所有测试，然后弄坏生产环境。`migration:generate --check` 把实体和刚刚迁移完的数据库进行比较：如果没有需要生成的内容，它显示 `No changes in database schema were found`；否则，它显示 `Unexpected changes in database schema were found in check mode:`，后面跟着缺少的迁移，不写入任何文件，并以失败告终。我们验证过：给 `Village` 加上一列 `tour`（“回合”）但不写迁移。之后，端到端测试会从全新的数据库结构重新开始（`dropSchema`）。
+- 在测试之前运行 `npm run build`：编译会检查类型，而 Vitest 不会。
+
+### `image` 作业
+
+- `needs: tests`：只有**所有**测试都成功，才会构建镜像。
+- `if: github.event_name == 'push'`：*pull request* 不会触发，因为它的代码还没有被接受。而 `on.push` 只针对 `main`，所以只有主分支会发布镜像。
+- **GHCR**（*GitHub Container Registry*，`ghcr.io`）是 GitHub 的镜像仓库：相当于 Docker Hub，但挂在你的账号下。`permissions: packages: write` 允许工作流向里面写入，`secrets.GITHUB_TOKEN` 是 GitHub 为每次运行创建的令牌，只在这次运行期间有效。你不需要创建任何密钥。
+- `docker/metadata-action` 负责生成镜像的名字：`latest`，以及 `sha-` 加上提交哈希的前七个字符。后者指向**一个确定的版本**：部署出了问题要回退时，重新启动上一个提交的镜像就行。而 `latest` 每次推送都会变。
+- `cache-from` 和 `cache-to` 在两次运行之间保留镜像的各层（GitHub Actions 的缓存，`type=gha`）：没有它们，每次运行都要从零开始，b 节里精心安排的 Dockerfile 顺序也就白费了。
+
+有一个细节会让构建失败：Docker 镜像名必须**全部小写**。如果你的仓库叫 `Bu7ch/Loup-Garou`，Docker 会拒绝 `ghcr.io/Bu7ch/Loup-Garou`：
+
+```text
+invalid reference format: repository name (Bu7ch/Loup-Garou) must be lowercase
+```
+
+`metadata-action` 会把名字转成小写；如果你在 `tags` 里手写名字，就要自己转换。
+
+## 推送之前先检查工作流
+
+工作流只在 GitHub 上执行：拼写错误要推送之后才能在 Actions 标签页里发现。**actionlint** 可以提前在你的电脑上检查这个文件。我们用它的 Docker 镜像来运行：
+
+```bash
+docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color=false .github/workflows/ci.yml
+```
+
+没有任何输出，退出码为 `0`：文件是正确的。如果不写文件名，actionlint 会去找 Git 仓库；在一个不是仓库的目录里，它会回答 `no project was found in any parent directories`。它会检查语法、`${{ … }}` 表达式、`run` 里的脚本（借助 shellcheck），对它认识的 action，还会检查参数名：在 `actions/checkout@v4` 下写 `fetch-deph: 1`，会得到 `input "fetch-deph" is not defined in action "actions/checkout@v4"`。但同样的错误写在 `actions/checkout@v7` 下，它却**没有**报告：它的 1.7.12 版本还不认识这个版本的参数。对这些较新的 action，我们在它们的 `action.yml` 文件里手动核对了每一个参数。
+
+我们还在项目的一份全新副本上重放了 `tests` 作业，用全新的 PostgreSQL 和 Redis，以及相同的变量：`npm ci`、`npm run build`、迁移（`Migration CreerTables… has been executed successfully`），然后是 `npm test` 和 `npm run test:e2e`，全部通过，最后是 `docker build`。至于 `image` 作业，编写本课程时并没有执行过：它只能在 GitHub 上用你的账号运行（这就是练习 10.14）。
+
+## 部署的原理
+
+剩下的就是让镜像在某个地方跑起来。方法有几十种，最容易理解的一种可以复用你做过的一切：**一台服务器**（从托管商那里租的 Linux 机器），装好 Docker，再加一个 Compose 文件。
+
+在服务器上，我们什么都不构建：只**下载** CI 发布的镜像。生产环境的文件和 c 节的相比，有四点不同：
+
+```yaml title="compose.prod.yaml（节选）" {3,6,8,9}
+services:
+  migrations:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    # … command、environment 和 depends_on 与 c 节相同
+  api:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    ports:
+      - "127.0.0.1:3000:3000"
+    stop_grace_period: 30s
+    # … environment、depends_on、healthcheck 和 restart 与 c 节相同
+  db:
+    # … 与 c 节相同，但没有 “ports”；redis 也一样
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+```
+
+- 用 `image` 代替 `build`：镜像来自镜像仓库。
+- 数据库和 Redis **不再有 `ports`**：只有私有网络里的其他容器能访问它们。互联网上的任何人都没法在你的数据库上试密码。
+- `127.0.0.1:3000:3000` 让 API **只在服务器自身上**可以访问，不对互联网开放。它前面有一个**反向代理**（例如 Caddy 或 Nginx），负责接收 HTTPS 连接、管理证书，并把请求转发给 `127.0.0.1:3000`。
+- `stop_grace_period: 30s`（d 节）。
+
+每次有新镜像时，更新只需要两条命令，在服务器上、生产环境的 `.env` 所在的目录里运行：
+
+```bash
+docker compose -f compose.prod.yaml pull
+docker compose -f compose.prod.yaml up -d
+```
+
+`pull` 下载新镜像；`up -d` 重新创建镜像有变化的容器。我们观察了顺序：Compose 先停止旧的 API（`SIGTERM` 让它把请求处理完，见 d 节），用新镜像执行迁移，再启动新的 API。更新期间每 100 毫秒查询一次 `/sante`，结果 API 有 1.6 秒没有响应。要消除这段中断，需要多个实例，以及一个能在它们之间切换的代理：这是第 12 部分的主题。如果镜像在 GHCR 上是私有的，服务器还得先用 `docker login ghcr.io` 登录。
+
+哪些验证过，哪些没有：我们在一台开发机上运行了这个 `compose.prod.yaml`，镜像是在本地构建的，名字取得和镜像仓库里的一样。迁移、healthcheck、`127.0.0.1:3000` 上的 API、不发布端口的数据库，以及用 `up -d` 更新，都能正常工作。连 `docker compose ps` 也需要这些变量：没有那个文件，它同样会停在 `required variable DB_USER is missing a value` 上。从 GHCR `pull`，以及带反向代理的真实服务器，这里没有测试过。
+
+### 在代理后面：客户端的地址
+
+第 7 部分预告过：在反向代理后面，API 看到的是**代理的地址**，对所有客户端都一样。于是 throttler 把所有人算在一起：不管是谁，只要有五次错误登录，**所有**玩家就都登录不了。代理会把真实客户端的地址加到 `X-Forwarded-For` 请求头里；但还得告诉 Express 相信它：
+
+```ts title="src/configurer-app.ts" {2}
+export function configurerApp(app: INestApplication) {
+	app.getHttpAdapter().getInstance().set('trust proxy', 1);
+	app.use(helmet());
+	// … 其余部分和第 9 部分相同
+}
+```
+
+`app.getHttpAdapter().getInstance()` 返回 NestJS 底层的 Express 应用，`'trust proxy', 1` 告诉它信任**一个**中间节点：客户端的地址就是这个代理写下的那个。测试如下：
+
+```ts title="test/proxy.e2e-spec.ts"
+const connexion = (ip: string) =>
+	http().post('/api/auth/connexion').set('X-Forwarded-For', ip).send({ pseudo: 'personne', motDePasse: 'mauvais-mdp' });
+
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	// … 像往常一样创建应用
+});
+
+beforeEach(async () => {
+	await app.get<Redis>(REDIS).flushdb();
+});
+
+it('compte chaque client à part, d\'après X-Forwarded-For', async () => {
+	for (let i = 0; i < 5; i++) await connexion('203.0.113.1').expect(401);
+	await connexion('203.0.113.1').expect(429);
+	await connexion('203.0.113.2').expect(401);
+});
+```
+
+没有 `trust proxy` 这一行，最后一次调用会收到 `429`：`expected 401 "Unauthorized", got 429 "Too Many Requests"`。所有客户端共用一个计数器。
+
+它的另一面很重要：`X-Forwarded-For` 只是一个请求头，**任何人**都能写。如果不经过代理也能访问 API，攻击者每次尝试都可以改一下这个请求头来换地址，就像这个测试做的那样，于是永远不会被限流。所以，`trust proxy` 只能配合一个**只有**代理才能访问的 API 使用：这正是上面 `127.0.0.1:3000:3000` 的作用。
+
+<Exercices partie={10} de={13} a={15}>
+
+<Exercice numero="10.13" titre="交易平台的 CI">
+从练习 10.8 起，你的交易平台就离不开 Redis 了：练习仓库里的工作流 `.github/workflows/ci.yml` 会失败。给 `exercices` 作业加上一个 `redis` 服务（带 healthcheck）和 `REDIS_HOST: localhost`，然后在 `npm test` 之前，加一个 `npm run build` 步骤和一个在空数据库上执行迁移的步骤。把 action 升级到 `v7`（`actions/checkout`、`actions/setup-node`），并用 actionlint 检查文件。推送，然后在 **Actions** 标签页里确认作业通过，并且关于 Node.js 20 的警告已经消失。最后，故意在一个迁移里写错（一个不存在的表名）：哪个步骤失败了，显示什么消息？
+</Exercice>
+
+<Exercice numero="10.14" titre="发布镜像">
+给你的工作流加上 `image` 作业，用 `needs` 依赖测试作业，并用 `if` 条件限定它只在推送到 `main` 时运行（`github.event_name` 和 `github.ref`）。推送到 `main` 之后，在你的 GitHub 个人主页的 **Packages** 标签页里找到这个包，它应该有两个标签：`latest`，以及 `sha-` 加七个字符，后者要和你最近一次提交一致（`git rev-parse --short HEAD`）。用 `docker pull ghcr.io/<ton-compte>/<ton-depot>:latest` 把镜像下载到你的电脑上（`<ton-compte>` 是你的账号，`<ton-depot>` 是你的仓库；如果包是私有的，先运行 `docker login ghcr.io`），并确认 `docker run --rm <image> id` 显示 `uid=1000(node)`。开一个 pull request：`image` 作业不应该运行。
+</Exercice>
+
+<Exercice numero="10.15" titre="一次部署演练">
+把 `production.env` 加到你的 `.gitignore` 里（它会包含密钥，而 `.env*` 和现有的文件内容都覆盖不到它）。为你的交易平台编写 `compose.prod.yaml`：使用练习 10.14 的镜像，数据库和 Redis 都没有 `ports`，API 在 `127.0.0.1:3000` 上，`stop_grace_period: 30s`。用一个存放生产环境专用值的文件启动它（`docker compose -f compose.prod.yaml --env-file production.env pull`，然后 `up -d`）：`curl http://127.0.0.1:3000/sante/pret` 应该返回 `200`，`docker compose -f compose.prod.yaml ps` 不应该显示 `db` 和 `redis` 发布了任何端口。在 `configurerApp` 里加上 `trust proxy`，并编写 `test/proxy.e2e-spec.ts`：从 `203.0.113.1` 失败登录五次，第六次被拒绝并返回 `429`，而从 `203.0.113.2` 失败登录一次，收到的是 `401`。确认去掉 `trust proxy` 后，最后这个测试会失败。
+</Exercice>
+
+</Exercices>

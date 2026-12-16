@@ -1,0 +1,31 @@
+---
+title: "Aprende NestJS en español"
+description: "Un curso en línea gratuito para aprender desarrollo backend con NestJS, empezando desde cero."
+template: splash
+hero:
+  title: "Aprende backend programando un juego de Hombres Lobo."
+  tagline: "Un curso gratuito para aprender NestJS desde cero. Lees, programas, y cada parte añade una funcionalidad real al juego: los roles, la noche, las votaciones, el chat de los lobos."
+  actions:
+    - text: "Empezar la parte 0"
+      link: /es/partie-0/
+    - text: "Ver el programa"
+      link: '#le-parcours'
+      variant: minimal
+---
+
+import Parcours from '../../../components/accueil/Parcours.astro';
+import Projets from '../../../components/accueil/Projets.astro';
+import Projet from '../../../components/accueil/Projet.astro';
+
+<Parcours titre="El recorrido">
+	Trece partes, desde tu primera petición HTTP hasta los microservicios. Calcula unas semanas por etapa, a tu ritmo.
+</Parcours>
+
+<Projets>
+	<Projet projet="loup-garou" badge="En el texto del curso" titre="Hombres Lobo">
+		Lo construimos juntos, paso a paso: aldeas, reparto de roles, día y noche, votaciones, poderes de la vidente y de la bruja, chat en tiempo real.
+	</Projet>
+	<Projet projet="marketplace" badge="En tus ejercicios" titre="La marketplace B2B">
+		La construyes por tu cuenta, aplicando cada concepto a otro dominio: vendedores, catálogo, carrito, pedidos. Unos tests automáticos te dicen cuándo está bien.
+	</Projet>
+</Projets>

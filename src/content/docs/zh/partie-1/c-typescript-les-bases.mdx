@@ -1,0 +1,104 @@
+---
+title: "c · TypeScript 基础"
+description: "安装 TypeScript，了解基本类型和接口。"
+duree: 45
+prerequis: "b 节（异步）。"
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**TypeScript** 给 JavaScript 加上了类型。它不会直接运行：编译器（`tsc`）把它转换成 JavaScript，同时检查类型是否正确。好处在于：像对数字调用 `.toUpperCase()` 这样的错误，在程序运行之前就能发现，而不是等到上线之后。NestJS 完全是用 TypeScript 写的。
+
+## 安装 TypeScript
+
+在任意一个文件夹里安装编译器：
+
+```bash
+npm install --save-dev typescript
+```
+
+然后写一个 `.ts` 文件，编译它，再运行得到的 JavaScript：
+
+```bash
+npx tsc mon-fichier.ts
+node mon-fichier.js
+```
+
+做这些练习不需要 `tsconfig.json`：没有它时，`tsc` 会用默认设置编译单个文件，这些设置完全够用。第 3 部分你会用 NestJS CLI 创建一个，到时它自己的设置会取代这里的默认设置。
+
+## 基本类型
+
+```ts
+const pseudo: string = 'Clémence';
+const tour: number = 3;
+const estVivant: boolean = true;
+const joueurs: string[] = ['Clémence', 'Yanis'];
+```
+
+实际上，你很少会在简单的变量上写这些标注：TypeScript 会根据值**推断**出类型。标注真正有用的地方是函数参数，因为 TypeScript 猜不到它们的类型：
+
+```ts
+function crier(message: string): string {
+	return message.toUpperCase();
+}
+```
+
+这里，括号内的 `string` 是参数 `message` 的类型，括号后面的那个则是函数返回值的类型。
+
+## 联合类型与类型别名
+
+**联合类型**用 `|` 表示可以是多种类型中的一种：
+
+```ts
+type Role = 'loup-garou' | 'villageois' | 'voyante' | null;
+```
+
+`Role` 是一个**类型别名**：给类型起一个可以重复使用的名字，这里是一组固定的可选值（和把 `role` 直接写成 `string` 相比，还能少一些拼写错误）。
+
+## 接口
+
+**接口**描述一个对象的形状：有哪些字段，各是什么类型。
+
+```ts
+interface Joueur {
+	pseudo: string;
+	role: Role;
+	votes?: number; // ? 表示这个字段是可选的
+}
+
+function presenter(joueur: Joueur): string {
+	return `${joueur.pseudo} (${joueur.role ?? 'rôle inconnu'})`;
+}
+```
+
+如果你调用 `presenter({ pseudo: 'Clémence' })` 而没有给出 `role`，TypeScript 会拒绝编译：在接口里，`role` 不是可选的。这种错误，你肯定更愿意马上看到，而不是在对局进行到一半时才发现。
+
+<Exercices partie={1} de={8} a={11}>
+
+<Exercice numero="1.8" titre="给村庄加上类型">
+写一个接口 `Village`，包含字段 `nom`（“名称”，`string`）和字段 `joueurs`（“玩家”，由上面的接口 `Joueur` 组成的数组）。写一个函数 `compterLoups(village: Village): number`（“统计狼人”），返回 `role` 为 `'loup-garou'`（“狼人”）的玩家数量。
+</Exercice>
+
+<Exercice numero="1.9" titre="修正类型">
+这个文件无法编译。在不改变行为的前提下，修正类型标注：
+
+```ts
+function ajouterVote(votes: string): number {
+  return votes + 1;
+}
+```
+</Exercice>
+
+<Exercice numero="1.10" titre="阶段的联合类型">
+声明一个类型别名 `Phase`（“阶段”）：`'jour' | 'nuit'`（“白天”或“夜晚”）。写一个函数 `phaseSuivante(phase: Phase): Phase`（“下一阶段”），返回另一个阶段（`'jour'` 得到 `'nuit'`，反之亦然）。检查 TypeScript 会拒绝 `phaseSuivante('matin')`（“早晨”）。
+</Exercice>
+
+<Exercice numero="1.11" titre="可选参数">
+写一个函数 `presenterVillage(nom: string, tour?: number): string`（“介绍村庄”）：如果提供了 `tour`（“回合”），返回 `` `${nom}, tour ${tour}` ``，否则只返回 `nom`。检查只传一个参数调用它时，编译不会报错。
+</Exercice>
+
+</Exercices>

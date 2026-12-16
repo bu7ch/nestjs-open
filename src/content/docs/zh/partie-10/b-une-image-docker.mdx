@@ -1,0 +1,179 @@
+---
+title: "b · 一个 Docker 镜像"
+description: "一个多阶段 Dockerfile：镜像轻量、不用 root、重建很快，迁移不依赖 nest 也能运行。"
+projet: loup-garou
+duree: 60
+prerequis: "a 节；第 5 部分 a 节和 d 节（Docker、迁移）。"
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+从第 5 部分起，你一直用 `docker compose` 启动 PostgreSQL：你用的是一个**镜像**（`postgres:16`），也就是一个包，里面有一个精简的系统、程序本身和它需要的一切；Docker 用它生成一个**容器**，也就是一份正在运行的副本。这一节要为你的 API 做同样的事：做一个 `loupgarou-api` 镜像，在你的电脑上、在 CI 里、在服务器上都以完全相同的方式启动，谁都不需要在那里安装 Node。
+
+镜像用一个 `Dockerfile` 文件来描述，放在项目根目录：它是一串指令，从上到下依次执行。
+
+## 最简单的写法
+
+```dockerfile title="Dockerfile"
+FROM node:24
+WORKDIR /app
+COPY . .
+RUN npm install
+RUN npm run build
+CMD ["npm", "run", "start:prod"]
+```
+
+`FROM` 从一个现有镜像出发（Node 24，当前活跃的 LTS 版本），`WORKDIR` 选定工作目录，`COPY . .` 把项目复制进去，两个 `RUN` 在构建过程中执行命令，`CMD` 说明容器启动时运行什么。用 `docker build -t loupgarou-api .` 构建镜像（那个点表示当前目录）。
+
+它能用。但我们测量过，它有四个缺点：
+
+- **它非常大：占用磁盘 2.08 GB**（压缩后需下载 513 MB）。里面有 Node、一个带编译工具的完整 Debian 系统、开发依赖（TypeScript、Vitest、NestJS 的 CLI），还有你的全部源代码。
+- **它包含整个目录。** `docker run --rm loupgarou-api ls -a` 会列出 `src`、`test`、各种配置文件……如果 `.env` 在那里，也会被装进去。
+- **它以管理员身份运行。** `docker run --rm loupgarou-api id` 显示 `uid=0(root)`。如果有人在你的 API 里找到漏洞，他在容器里就拥有全部权限。
+- **每次修改代码都要重新安装所有依赖**，原因稍后就会看到。
+
+## 不该进入镜像的东西：.dockerignore
+
+`docker build` 首先会把项目目录发送给 Docker：这就是构建的**上下文**。如果不加注意，里面会有 `node_modules`（它是为你的系统 macOS 或 Windows 安装的，而镜像是 Linux）、`dist`、`.git` 和你的 `.env`。写一个 `.dockerignore` 文件，格式和 `.gitignore` 一样，就能把它们排除在外：
+
+```text title=".dockerignore"
+node_modules
+dist
+coverage
+.git
+.github
+.env*
+*.md
+Dockerfile*
+docker-compose.yml
+```
+
+我们在课程项目上测了效果：没有这个文件，`docker build` 要传输 **206.59 MB** 的上下文；有了它，只有 **2.30 kB**。而且，没有它时，`COPY . .` 这一行还会用宿主机的 `node_modules` 覆盖镜像里为 Linux 安装的那一份。`.env*` 这一行最重要：有了它，就算写了 `COPY . .`，也不会有任何密钥进入镜像。
+
+## 两个阶段的镜像
+
+要**构建**应用，需要 TypeScript、NestJS 的 CLI 和所有依赖。要**运行**它，只需要 Node、编译后的 JavaScript（`dist`）和生产依赖。**多阶段** Dockerfile 把两者分开：第一个镜像负责构建，第二个是全新的，只取走结果。
+
+```dockerfile title="Dockerfile" {2,4,5,6,7,10,14,15,16,17,18}
+# 阶段 1：构建
+FROM docker.io/library/node:24-alpine AS construction
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+# 阶段 2：运行
+FROM docker.io/library/node:24-alpine
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=construction /app/package.json ./
+COPY --from=construction /app/node_modules ./node_modules
+COPY --from=construction /app/dist ./dist
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+- 第 2 行：`node:24-alpine` 基于 **Alpine**，一个极小的 Linux 发行版，而不是 Debian。`AS construction`（“构建”）给这个阶段起名，方便下面引用。写全名（`docker.io/library/…`）可以避免 Podman 询问去哪个镜像仓库查找，和第 5 部分一样。
+- 第 4 和 5 行：**只**复制 `package.json` 和 `package-lock.json`，然后 `npm ci` 按锁文件里的版本精确安装。`npm ci` 专为自动化安装而设计：如果 `package.json` 和 `package-lock.json` 对不上，它会拒绝继续，而不是去修改后者。
+- 第 6 和 7 行：接着才复制代码，编译，然后 `npm prune --omit=dev` 从 `node_modules` 里移除开发依赖。
+- 第 10 行：第二个阶段从一个**全新**的镜像开始。第一个阶段安装或编译的东西全部丢弃，只保留我们主动取来的部分。
+- 第 14 和 15 行：`COPY --from=construction` 从第一个阶段复制：`node_modules`（只含生产依赖）和 `dist`。TypeScript 源代码、测试和 CLI 永远不会进入最终镜像。
+- 第 16 行：`USER node` 让应用以 `node` 用户运行。官方镜像专门准备了这个用户，它没有管理员权限。
+- 第 17 行：`EXPOSE` 说明应用监听哪个端口。它不会对外开放任何东西：真正打开访问的是 Docker Compose 里的 `ports`（c 节）。
+- 第 18 行：`CMD` **直接**启动 `node`，不经过 `npm`。d 节会展示这对停止过程有什么影响。
+
+`ENV NODE_ENV=production`（第 11 行）不是密钥：它是唯一可以放心写进镜像的变量。
+
+### 验证
+
+```bash
+docker build -t loupgarou-api .
+docker run --rm loupgarou-api id
+docker run --rm loupgarou-api ls -a
+```
+
+```text
+uid=1000(node) gid=1000(node) groups=1000(node),1000(node)
+.
+..
+dist
+node_modules
+package.json
+```
+
+不带任何变量启动时，镜像会拒绝启动，和 a 节预期的一样：`docker run --rm loupgarou-api` 显示 `Variables d'environnement invalides : DB_HOST (isNotEmpty, isString), …`（“环境变量无效”），并以退出码 `1` 结束。
+
+## 我们得到了什么
+
+我们用四种方式构建同一个项目，并记下 `docker images` 显示的数字（先是磁盘占用，再是下载大小）：
+
+| Dockerfile | 磁盘占用 | 下载大小 |
+|---|---|---|
+| 最简单的写法（`node:24`，一个阶段） | 2.08 GB | 513 MB |
+| 两个阶段，`node:24-slim`（精简版 Debian） | 518 MB | 101 MB |
+| 两个阶段，`node:24-alpine`，不用 `npm prune` | 566 MB | 117 MB |
+| 两个阶段，`node:24-alpine`，用 `npm prune` | **408 MB** | **82.5 MB** |
+
+磁盘占用缩小到五分之一，下载量缩小到六分之一。每次部署都要下载它，每台服务器都要存储它，所以这很重要。剩下的主要是 `node_modules`（151 MB），其中 TypeORM 占 29 MB，TypeScript 占 23.6 MB。生产环境里怎么会有 TypeScript？`npm ls typescript --omit=dev` 给出了答案：是 `@nestjs/swagger` 需要它，哪怕文档在生产环境里是关闭的。
+
+### 一个无害的警告
+
+执行 `npm ci` 时，镜像里的 npm 会显示：
+
+```text
+npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   @scarf/scarf@1.4.0 (postinstall: node ./report.js)
+npm warn install-scripts   argon2@0.45.1 (install: cross-env ZERO_AR_DATE=1 node-gyp-build)
+```
+
+新版本的 npm 不再自动执行软件包要求在安装时运行的脚本：这是为了防范恶意包。对 `argon2`（第 7 部分的哈希）来说，这个脚本只在没有现成版本时才用来编译模块。而这个包已经自带为 Linux 编译好的版本，包括 Alpine。我们在镜像里验证过：`docker run --rm loupgarou-api node -e "require('argon2').hash('x').then(console.log)"` 确实输出了一个 `$argon2id$…` 哈希。
+
+## 指令的顺序与缓存
+
+Docker **一层一层**地构建镜像：每条指令产生一层，Docker 把它保存在缓存里。下次构建时，只要某一层所依赖的内容没变，就直接复用；一旦某一层变了，它后面的所有层都要重新构建。
+
+所以 Dockerfile 才会把 `package.json` 放在其他文件**之前**复制。当你修改 `src/` 里的一个文件时，第 4 和 5 行没有变化：`npm ci` 直接取自缓存（`docker build` 的输出里显示 `CACHED`），只有编译和后面的步骤会重做。而在最简单的写法里，`COPY . .` 排在最前面：任何改动都会让这次复制失效，于是 `npm install` 又得从头来过。
+
+只修改 `src/` 里一个文件后的实测结果：重建多阶段镜像用了 **4.3 秒**，最简单的写法用了 **15.6 秒**。依赖越多，差距越大，而且每次构建都如此，CI 里也不例外。
+
+## 镜像里的迁移
+
+第 5 部分已经说过：在生产环境里，**只有迁移**能修改数据库结构，绝不用 `synchronize`。你在第 6 部分写的配置已经保证了这一点：只有当 `NODE_ENV` 等于 `test` 时，`synchronize` 和 `dropSchema` 才为 `true`。
+
+剩下的问题是如何在镜像里执行迁移。你可能会直接想到 `npm run migration:run`，但是：
+
+```text
+> nest build && typeorm migration:run -d dist/data-source.js
+
+sh: nest: not found
+```
+
+这个脚本会先重新编译项目，而 NestJS 的 CLI 是开发依赖，已经被 `npm prune` 移除了。镜像里的代码**早就**编译好了，所以直接调用 TypeORM 的 CLI，它属于生产依赖：
+
+```bash
+node_modules/.bin/typeorm migration:run -d dist/data-source.js
+```
+
+这时 `data-source.ts` 会从环境变量里读取参数，因为镜像里没有 `.env`（这正是 a 节的修正）。c 节会在每次启动时、在 API 之前自动运行这条命令：已经执行过的迁移绝不会重复执行，这要归功于 `migrations` 表（第 5 部分）。
+
+<Exercices partie={10} de={4} a={6}>
+
+<Exercice numero="10.4" titre="交易平台的镜像">
+为你的交易平台编写多阶段 `Dockerfile` 和 `.dockerignore`，并用 `docker build -t marketplace-api .` 构建镜像。检查：`docker run --rm marketplace-api id` 显示 `uid=1000(node)`；`docker run --rm marketplace-api ls -a` 只列出 `dist`、`node_modules` 和 `package.json`；`docker run --rm marketplace-api`（不带变量）会停止，退出码为 `1`，并显示练习 10.1 的消息。再按本节最简单的写法构建一个名为 `marketplace-naif` 的镜像（用 `docker build -f Dockerfile.naif`），记下 `docker images` 给出的两个大小。
+</Exercice>
+
+<Exercice numero="10.5" titre="层的缓存">
+修改 `src/` 里某个文件的一行，重新构建 `marketplace-api`：从输出里找出标有 `CACHED` 的步骤和总时间（`time docker build …`）。然后把 `COPY . .` 移到 `RUN npm ci` 上面，再改一次 `src/`，重新构建：哪些步骤不再命中缓存，你损失了多少时间？最后，暂时给 `.dockerignore` 改个名，记下 `docker build` 显示的上下文大小（`transferring context` 那一行）。把一切恢复原样。
+</Exercice>
+
+<Exercice numero="10.6" titre="镜像里没有密钥">
+写一个名为 `Dockerfile.fuite`（“泄露”）的小文件，只有两行（`FROM docker.io/library/node:24-alpine`，然后是 `ENV JWT_SECRET=un-faux-secret-pour-voir`），构建它，再用 `docker image inspect --format '{{json .Config.Env}}'` 和 `docker history` 找出密钥。然后确认，对 `marketplace-api` 执行同样的命令，除了 Node 镜像自带的变量，只会看到 `NODE_ENV=production`。删除测试镜像（`docker rmi`）。最后，证明 `npm run migration:run` 在你的镜像里会失败（`docker run --rm marketplace-api npm run migration:run`），并记下原因。
+</Exercice>
+
+</Exercices>

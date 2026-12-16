@@ -1,0 +1,148 @@
+---
+title: "b · 中间件"
+description: "为每个请求添加标识并记录日志，与业务逻辑完全分开。"
+projet: loup-garou
+duree: 50
+prerequis: "a 节（生命周期），以及第 2 部分 d 节（Express 的中间件）。"
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**中间件**是列表中的第一层。你在第 2 部分学习 Express 时已经见过它：一个接收请求、响应和 `next` 的函数，由它决定是交给下一步，还是自己响应。NestJS 完全沿用了这个思路，而且写成类的时候，还能使用依赖注入。
+
+它的优势在于**通用**：对所有指定给它的路由，它都在其他一切之前运行。它的局限也恰恰在此：它对 NestJS 一无所知。它不知道将由哪个控制器的哪个方法来响应，而守卫却很清楚。因此，中间件适合处理**通用的 HTTP** 事务；如果规则取决于路由要做什么（谁有权限、处于游戏的哪个阶段），就该交给守卫。
+
+## 给每个请求一个标识
+
+当服务器每秒收到几百个请求时，日志会混在一起：根本看不出哪一行错误对应哪次调用。经典的对策是**请求标识**（request ID）：请求到达时分配，加到每一行日志里，并通过 `X-Request-Id` 头返回给客户端。玩家报告问题时，把这个标识告诉你，你就能找到发生过的一切。
+
+```ts title="src/commun/requete-id.middleware.ts" {7,15,16,17,20}
+import { randomUUID } from 'node:crypto';
+import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
+import type { NextFunction, Request, Response } from 'express';
+
+export type RequeteAvecId = Request & { requeteId?: string };
+
+const FORMAT_VALIDE = /^[\w-]{1,64}$/;
+
+@Injectable()
+export class RequeteIdMiddleware implements NestMiddleware {
+	private readonly logger = new Logger('HTTP');
+
+	use(requete: RequeteAvecId, reponse: Response, next: NextFunction) {
+		const recu = requete.headers['x-request-id'];
+		const id = typeof recu === 'string' && FORMAT_VALIDE.test(recu) ? recu : randomUUID();
+		requete.requeteId = id;
+		reponse.setHeader('X-Request-Id', id);
+
+		const debut = performance.now();
+		reponse.on('finish', () => {
+			const duree = Math.round(performance.now() - debut);
+			this.logger.log(`${requete.method} ${requete.originalUrl} ${reponse.statusCode} ${duree} ms [${id}]`);
+		});
+		next();
+	}
+}
+```
+
+- 第 7 行和第 15 行：如果客户端（前端、代理）已经提供了标识，就沿用它，这样可以跨多个服务追踪同一个操作。但**绝不能不检查就使用**：来自外部的值如果原样写进日志，就可能注入任何东西（例如用换行符伪造日志行）。我们只接受字母、数字、连字符和下划线，最多 64 个字符；否则就生成一个新的。
+- 第 16 和 17 行：标识存放到请求上（`requete.requeteId`），供后面的各层使用，比如 e 节的过滤器；同时通过响应头返回给客户端。
+- 第 20 行：中间件执行时，响应还不存在。所以我们要求在结束时（`'finish'`）得到通知，以便记录真实的状态码和耗时。
+
+## 注册中间件
+
+中间件不在 `providers` 中声明：使用它的模块要实现 `NestModule`，并在 `configure` 中接入它。
+
+```ts title="src/app.module.ts"
+export class AppModule implements NestModule {
+	configure(consumer: MiddlewareConsumer) {
+		consumer.apply(RequeteIdMiddleware).exclude({ path: 'sante', method: RequestMethod.GET }).forRoutes('*');
+	}
+}
+```
+
+`forRoutes` 指定涉及的路由，`exclude` 则排除一部分。我们用一个 `api/villages` 控制器、一个 `sante`（健康检查）控制器和根路径 `/` 试验了几种主要写法：
+
+| 写法 | 根路径 `/` | `/api/villages` | `/api/villages/3` | `/sante` |
+|---|---|---|---|---|
+| `forRoutes('*')` | 是 | 是 | 是 | 是 |
+| `forRoutes('{*splat}')` | 是 | 是 | 是 | 是 |
+| `forRoutes(VillagesController)` | 否 | 是 | 是 | 否 |
+| `forRoutes('api/villages')` | 否 | 是 | 是 | 否 |
+| `forRoutes({ path: 'api/villages', method: RequestMethod.POST })` | 否 | 否（`GET`） | 否（`GET`） | 否 |
+| `forRoutes('*')` + `exclude('sante')` | 是 | 是 | 是 | 否 |
+
+记住三点。第一，`'*'` 在 NestJS 12 使用的 Express 5 上可以正常工作，也没有警告，尽管 Express 5 的路径语法已经变了（较新的写法 `'{*splat}'` 效果相同）。第二，一个路径或一个控制器也涵盖以它开头的所有路径，包括子路由。第三，可以限定为某个 HTTP 方法。
+
+中间件也可以写成一个简单的函数 `(requete, reponse, suivant) => { … }`（请求、响应、下一步），再传给 `apply`：如果只有几行处理，又不需要注入，这种写法就很方便。
+
+## 测试
+
+中间件要用真实的请求来测试：我们验证的是它在 HTTP 层面的效果（响应头、日志）。为了捕获它写的日志，用 `app.useLogger` 给应用接上一个假的 logger。
+
+```ts title="test/requete-id.e2e-spec.ts"
+beforeAll(async () => {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	app.useLogger({ log: journal, warn: vi.fn(), error: vi.fn() });
+	configurerApp(app);
+	await app.init();
+});
+
+it('génère un identifiant quand le client n\'en fournit pas', async () => {
+	const reponse = await http().get('/inconnue');
+	expect(reponse.headers['x-request-id']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+});
+
+it('reprend l\'identifiant fourni par le client s\'il est valide', async () => {
+	const reponse = await http().get('/inconnue').set('X-Request-Id', 'front-42');
+	expect(reponse.headers['x-request-id']).toBe('front-42');
+});
+
+it('remplace un identifiant douteux par un nouveau', async () => {
+	const reponse = await http().get('/inconnue').set('X-Request-Id', '../../etc/passwd');
+	expect(reponse.headers['x-request-id']).not.toBe('../../etc/passwd');
+	expect(reponse.headers['x-request-id']).toHaveLength(36);
+});
+
+it('journalise méthode, URL, statut, durée et identifiant', async () => {
+	await http().get('/inconnue').set('X-Request-Id', 'abc-123');
+	await vi.waitFor(() => {
+		expect(journal).toHaveBeenCalledWith(expect.stringMatching(/^GET \/inconnue 404 \d+ ms \[abc-123\]$/), 'HTTP');
+	});
+});
+
+it('ne s\'applique pas à la route exclue /sante', async () => {
+	const reponse = await http().get('/sante').expect(200);
+	expect(reponse.headers['x-request-id']).toBeUndefined();
+	expect(journal).not.toHaveBeenCalledWith(expect.stringContaining('/sante'), 'HTTP');
+});
+```
+
+这些测试使用了一个不存在的路由（`/inconnue`，“未知”）：中间件在 NestJS 查找路由之前执行，所以就连 `404` 也有自己的标识。编写这些测试时，有三个陷阱在等着你：
+
+**直接监视 `Logger`。** `vi.spyOn(Logger.prototype, 'log')` 看起来很自然，但它会弄坏 NestJS 本身，因为 NestJS 从启动时起就在内部使用 `Logger`：所有测试都会失败，报错 `TypeError: Cannot read properties of undefined (reading 'context')`。`app.useLogger(...)` 才是为此准备的方法。
+
+**日志的第二个参数。** NestJS 的 logger 接收两个参数：消息**和**上下文（`'HTTP'`，也就是传给 `new Logger('HTTP')` 的名称）。所以 `toHaveBeenCalledWith` 里会有 `'HTTP'`。
+
+**日志在响应之后才到。** `'finish'` 事件可能在客户端收到响应**之后**的一瞬间才触发。所以，立即检查日志的测试可能十次里失败一次，更糟的是，可能收到前一个请求的日志行。在我们的试验中，一个检查“logger 没有被调用”的测试就因此每 10 次失败 1 次。有两个补救办法：用 `vi.waitFor` 等待预期的日志行（它会不断重试，直到通过）；检查某一行**特定的**日志没有出现，而不是检查完全没有调用。有了这两处修正，25 次运行全部成功。
+
+<Exercices partie={8} de={4} a={6}>
+
+<Exercice numero="8.4" titre="请求标识">
+在你的交易平台中编写 `RequeteIdMiddleware`：它生成一个标识，如果客户端提供的标识有效就接受，把标识加到 `X-Request-Id`，并存放到请求上。把它接到所有路由上。编写本节的前三个测试（生成、沿用、替换可疑的标识）。
+</Exercice>
+
+<Exercice numero="8.5" titre="记录日志，而不干扰测试">
+在中间件里用 `Logger` 记录 `GET /api/produits 200 12 ms [identifiant]`（方法、URL、状态码、耗时、标识）。用 `app.useLogger` 测试它，不要监视 `Logger`。先写**不带** `vi.waitFor` 的断言，把这个文件反复运行二十次左右：会发生什么？加上 `vi.waitFor`，再来一遍。
+</Exercice>
+
+<Exercice numero="8.6" titre="排除路由，以及写一个函数">
+添加一个公开路由 `GET /sante`，返回 `{ "statut": "ok" }`（`statut` 即“状态”），并用 `exclude` 把它从中间件中排除。确认它没有 `X-Request-Id` 头，而其他路由都有。最后再添加第二个中间件，这次用**函数**的写法，给所有响应加上 `X-Serveur: marketplace` 头，并用测试验证。
+</Exercice>
+
+</Exercices>

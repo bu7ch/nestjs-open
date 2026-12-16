@@ -1,0 +1,210 @@
+---
+title: "h · Para ir más lejos: Clerk"
+description: "Confiar la autenticación a un servicio y conservar en la API solo la verificación de los tokens."
+duree: 55
+prerequis: "Sección c (proteger las rutas). Sección extra, no necesaria para el resto del curso."
+exercices: 3
+bonus: true
+sidebar:
+  order: 8
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Todo lo que has escrito en esta parte (hash, inicio de sesión, tokens, renovación, límite de intentos) tiene un coste: es código que hay que mantener, y una responsabilidad. Si una contraseña se gestiona mal, la culpa es tuya. Otro enfoque consiste en **delegar** la autenticación en un servicio especializado. **Clerk** es uno de ellos: aloja las cuentas, las páginas de registro y de inicio de sesión, el acceso con una cuenta de Google o de GitHub, la autenticación de dos factores, y emite él mismo los tokens.
+
+:::caution[Lo que se ha comprobado y lo que no]
+Todo el código de esta sección se ha ejecutado y probado, con tokens **firmados localmente** que llevan la misma información que un token de sesión de Clerk. En cambio, la creación de una cuenta de Clerk, la configuración de su panel de control y la obtención de tokens reales no se han podido comprobar aquí: para esos pasos, sigue la documentación actualizada del servicio, que evoluciona más rápido que este curso. Además, Clerk es un servicio comercial: consulta sus condiciones y sus precios actuales antes de comprometerte.
+:::
+
+## Lo que cambia para tu API
+
+Con Clerk, ya no es tu API la que recibe una contraseña. El front-end muestra los componentes de Clerk, que autentican al visitante, y luego recibe de Clerk un **token de sesión**, que envía a tu API en `Authorization: Bearer …`, exactamente como en la sección c. Tu papel se reduce a **verificar ese token**.
+
+Hay una diferencia de fondo con tu token propio. El tuyo estaba firmado con un **secreto compartido** (HS256): quien puede verificar un token también puede fabricarlo. El de Clerk está firmado con una **clave privada** que solo tiene Clerk (RS256). Para verificarlo, tu API solo necesita la **clave pública**: permite comprobar una firma, no producirla. Por lo tanto, una filtración en tu API no permite falsificar tokens.
+
+```bash
+npm install @clerk/backend
+```
+
+`@clerk/backend` proporciona `verifyToken`, que comprueba la firma, la expiración y el origen de un token. Necesita tres cosas, que pondrás en el `.env`:
+
+- `CLERK_SECRET_KEY`: la clave secreta de tu aplicación, que permite a la biblioteca recuperar las claves públicas de Clerk.
+- `CLERK_AUTHORIZED_PARTIES`: la lista de los orígenes de tu front-end (por ejemplo `http://localhost:5173`), separados por comas.
+- `CLERK_JWT_KEY` (opcional): la propia clave pública, en formato PEM. Cuando se proporciona, la verificación se hace **sin ninguna llamada de red**, lo que permite probar sin cuenta.
+
+## Lo que dice `verifyToken`
+
+Esto es lo que ocurre, token por token, con un par de claves generado localmente:
+
+| Token | Resultado |
+|---|---|
+| Válido | `sub`: el identificador del usuario en Clerk, con la forma `user_…` |
+| Expirado | `token-expired`: `JWT is expired.` |
+| Firmado con otra clave | `token-invalid-signature`: `JWT signature is invalid.` |
+| Emitido para otro origen | `token-invalid-authorized-parties`: `Invalid JWT Authorized party claim (azp) "http://mechant.example". Expected "http://localhost:5173".` |
+| Sin origen (`azp`) | `token-invalid-authorized-parties`, con `azp` igual a `undefined` |
+| No es un JWT | `token-invalid`: `Invalid JWT form. A JWT consists of three parts separated by dots.` |
+
+El origen (`azp`, de *authorized party*) indica qué sitio ha pedido el token. Rechazar los tokens cuyo origen no está en tu lista impide que tu API acepte un token obtenido por otro sitio.
+
+## El guard
+
+```ts title="src/clerk/clerk.guard.ts" {24,25,26,27,29,34}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { verifyToken } from '@clerk/backend';
+import type { Request } from 'express';
+import { ProfilsService } from './profils.service.js';
+import type { ProfilClerk } from './profil-clerk.entity.js';
+
+export type RequeteClerk = Request & { profil?: ProfilClerk };
+
+@Injectable()
+export class ClerkGuard implements CanActivate {
+	constructor(
+		private readonly config: ConfigService,
+		private readonly profils: ProfilsService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requete = contexte.switchToHttp().getRequest<RequeteClerk>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		let clerkId: string;
+		try {
+			const payload = await verifyToken(jeton, {
+				secretKey: this.config.get<string>('CLERK_SECRET_KEY'),
+				jwtKey: this.config.get<string>('CLERK_JWT_KEY'),
+				authorizedParties: this.config.getOrThrow<string>('CLERK_AUTHORIZED_PARTIES').split(','),
+			});
+			clerkId = payload.sub;
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+
+		requete.profil = await this.profils.trouverOuCreer(clerkId);
+		return true;
+	}
+}
+```
+
+La estructura es la de tu guard de la sección c: leer el token, verificarlo, guardar la identidad en la petición. Las líneas 24 a 27 sustituyen toda la verificación propia (`JwtService`, secreto, expiración) por una sola llamada. La línea 29 recupera la identidad del usuario **en Clerk**, su `sub`.
+
+## Un perfil en tu base de datos
+
+Clerk conoce al usuario, pero tu base de datos debe poder asociarle **tus** datos: sus participaciones, sus productos. Así que necesitas una fila tuya, vinculada al identificador de Clerk. La creamos en la **primera petición** autenticada del usuario:
+
+```ts title="src/clerk/profil-clerk.entity.ts"
+@Entity('profils_clerk')
+export class ProfilClerk {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	clerkId: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: string;
+}
+```
+
+```ts title="src/clerk/profils.service.ts"
+async trouverOuCreer(clerkId: string) {
+	await this.profils.upsert({ clerkId }, ['clerkId']);
+	return this.profils.findOneByOrFail({ clerkId });
+}
+```
+
+`upsert` inserta la fila, o no hace nada si ya existe, en una sola instrucción que se apoya en la restricción de unicidad de `clerkId`. ¿Por qué no «buscar y crear si no existe»? Porque la aplicación suele recibir **varias peticiones a la vez** la primera vez que se abre un front-end, y todas las comprobaciones pasarían antes de la primera creación: es el problema de los registros simultáneos de la sección b. Lo hemos medido: con cinco primeras peticiones simultáneas, la versión «buscar y después crear» devolvió errores `500` en 2 ejecuciones de 8, y la versión `upsert` en ninguna de las 8.
+
+De paso, una ventaja: el **rol** vive en tu base de datos, y el guard lo vuelve a leer en cada petición. Cámbialo, y se aplica enseguida para el mismo token, mientras que con un rol escrito en el token (sección d) había que esperar a que expirara.
+
+Lo que este curso no cubre: cuando un usuario elimina su cuenta en Clerk, tu perfil local se queda. Clerk puede avisar a tu API mediante **webhooks** para que lo elimines tú también.
+
+## Probar sin cuenta de Clerk
+
+Fabricamos un par de claves, firmamos tokens que imitan los de Clerk y proporcionamos la clave pública mediante `CLERK_JWT_KEY`: ninguna llamada de red, ninguna cuenta.
+
+```ts title="test/clerk.e2e-spec.ts"
+const paire = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const etrangere = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const CLE_PUBLIQUE = paire.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+const ORIGINE = 'http://localhost:5173';
+
+const jetonDe = (extra: Record<string, unknown> = {}, cle = paire.privateKey, expiresIn = 60) =>
+	jwt.sign({ sub: 'user_2abcDEF', sid: 'sess_2xyz', azp: ORIGINE, iss: 'https://exemple.clerk.accounts.dev', ...extra }, cle, {
+		algorithm: 'RS256',
+		expiresIn,
+		notBefore: 0,
+	});
+```
+
+El módulo de test declara `CLERK_JWT_KEY` y `CLERK_AUTHORIZED_PARTIES` con `ConfigModule.forRoot({ load: [...] })`, la conexión a la base de datos de prueba, y una ruta de demostración protegida por `@UseGuards(ClerkGuard)`. Los tests cubren los mismos casos que con tu guard:
+
+```ts
+it('accepte un jeton valide et crée le profil local à la première requête', async () => {
+	const reponse = await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe()}`).expect(200);
+	expect(reponse.body).toEqual({ id: 1, clerkId: 'user_2abcDEF', role: 'joueur' });
+});
+
+it('ne crée qu\'un profil quand cinq premières requêtes arrivent en même temps', async () => {
+	const jeton = jetonDe();
+	const reponses = await Promise.all(
+		Array.from({ length: 5 }, () => http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`)),
+	);
+	expect(reponses.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM profils_clerk');
+	expect(total).toBe(1);
+});
+
+it('lit le rôle dans notre base : un changement vaut tout de suite, avec le même jeton', async () => {
+	const jeton = jetonDe();
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	await dataSource.query("UPDATE profils_clerk SET role = 'admin'");
+	const reponse = await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	expect(reponse.body.role).toBe('admin');
+});
+
+it('refuse sans jeton, jeton expiré, mauvaise clé ou mauvaise origine', async () => {
+	await http().get('/api/clerk/moi').expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({}, paire.privateKey, -60)}`).expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({}, etrangere.privateKey)}`).expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({ azp: 'http://mechant.example' })}`).expect(401);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM profils_clerk');
+	expect(total).toBe(0);
+});
+```
+
+El último test comprueba también que las cuatro peticiones rechazadas **no han creado ningún perfil**: un token no válido nunca debe dejar rastro en tu base de datos.
+
+## Entonces, ¿cuál elegir?
+
+| | Tu autenticación (secciones a a f) | Clerk |
+|---|---|---|
+| Contraseñas | en tu base, hasheadas por ti | en el servicio, nunca en tu base |
+| Lo que escribes | hash, inicio de sesión, tokens, renovación, limitación | un guard y un perfil local |
+| Páginas de registro y de inicio de sesión | hay que construirlas | las proporciona el servicio |
+| Acceso con Google, autenticación de dos factores… | hay que construirlos | los proporciona el servicio |
+| Control y dependencia | total | dependes de un tercero (disponibilidad, precios, cambios) |
+| Coste | tu tiempo | una suscripción a partir de la oferta gratuita, si la hay |
+
+Ninguno de los dos es mejor en términos absolutos. Construirlo tú mismo te enseña cómo funciona y te da el control; delegar elimina una superficie de ataque y libera tiempo para lo que da valor a tu producto. Entender las secciones de la a a la f te permite **elegir con conocimiento de causa**, y comprobar lo que hace un servicio cuando le confías ese papel.
+
+<Exercices partie={7} de={24} a={26}>
+
+<Exercice numero="7.24" titre="Verificar un token sin cuenta">
+Instala `@clerk/backend`. Escribe un script que genere un par de claves RSA, firme un token con `jsonwebtoken` (ya presente a través de `@nestjs/jwt`; si no, `npm install jsonwebtoken`; `algorithm: 'RS256'`, con `sub`, `sid` y `azp`), y luego lo verifique con `verifyToken(jeton, { jwtKey, authorizedParties })`. Prueba los seis casos de la tabla (válido, expirado, clave incorrecta, origen incorrecto, sin origen, mal formado) y anota, en cada uno, el motivo (`reason`) del error.
+</Exercice>
+
+<Exercice numero="7.25" titre="El guard de Clerk y su perfil local">
+Escribe `ClerkGuard` (que guarda el perfil en la petición, como en la lección: `requete.profil`), la entidad `ProfilClerk` (rol por defecto `joueur`, como en la lección) y `ProfilsService.trouverOuCreer` («buscar o crear») con `upsert`, y pruébalos con tokens firmados localmente: perfil creado en la primera petición, reutilizado después, token rechazado en los cuatro casos sin crear ningún perfil. Añade el test de las cinco peticiones simultáneas. Por último, sustituye `upsert` por «buscar y después crear» y vuelve a ejecutar ese test varias veces: puede pasar, y luego fallar con errores `500`. Vuelve a poner `upsert`.
+</Exercice>
+
+<Exercice numero="7.26" titre="Conectar una cuenta real de Clerk (opcional)">
+Crea una aplicación gratuita en el sitio de Clerk, anota su clave secreta y el origen de tu front-end, ponlos en `CLERK_SECRET_KEY` y `CLERK_AUTHORIZED_PARTIES` (sin `CLERK_JWT_KEY`, para que la biblioteca recupere las claves públicas por sí misma), y luego llama a tu ruta protegida con un token de sesión real. Lo que observes depende de la documentación actual del servicio: anota lo que funciona, lo que ha cambiado respecto a esta sección y lo que te sorprenda.
+</Exercice>
+
+</Exercices>

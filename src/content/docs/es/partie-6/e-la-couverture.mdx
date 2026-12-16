@@ -1,0 +1,110 @@
+---
+title: "e · La cobertura"
+description: "Medir qué líneas de tu código ejecutan los tests, y entender lo que esa cifra no dice."
+projet: loup-garou
+duree: 40
+prerequis: "Secciones a a d."
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Has escrito tests. ¿Cómo saber lo que **no** prueban? La **cobertura** (*coverage*) responde a esta pregunta: observa qué líneas de tu código se ejecutan durante los tests, y señala las que no se ejecutan nunca.
+
+```bash
+npm run test:cov
+```
+
+Después de los tests, aparece una tabla (las cifras serán distintas en tu caso):
+
+```text
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   76.04 |    83.67 |   55.17 |   72.15 |                   
+ src/moteur        |   91.11 |       92 |   81.81 |   87.87 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 5-11              
+  ...ur.service.ts |     100 |      100 |     100 |     100 |                   
+ src/villages      |   63.63 |    66.66 |    37.5 |      60 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 6-22              
+  ...es.service.ts |    87.5 |      100 |      75 |   85.71 | 17-18             
+-------------------|---------|----------|---------|---------|-------------------
+```
+
+- **Stmts** (instrucciones), **Lines** (líneas) y **Funcs** (funciones): la proporción de cada una ejecutada al menos una vez.
+- **Branch** (ramas): la proporción de los caminos de un `if`, de un `? :` o de un `??` que se han recorrido. Un `if` cuya condición nunca es falsa solo ha cubierto una de sus dos ramas.
+- **Uncovered Line #s**: las líneas que **ningún test ha ejecutado**. Es la columna útil: te dice dónde escribir el próximo test. Aquí, `villages.service.ts` nunca ha ejecutado sus líneas 17 y 18, es decir, el método `creer`.
+
+También se escribe un informe HTML, más agradable de recorrer, en la carpeta `coverage/`: abre `coverage/index.html` y verás cada archivo con sus líneas no ejecutadas en rojo. Esta carpeta la produce la máquina, no tú: añade `coverage/` a tu `.gitignore` si no está ya.
+
+## Primera trampa: los archivos olvidados
+
+Por defecto, la cobertura solo cuenta los archivos que los tests **han importado**. Un archivo que ningún test toca no aparece en la tabla: ni en rojo ni en verde. En nuestro proyecto, el informe por defecto mostraba alrededor del 90 %; al contar por fin todos los archivos, bajaba a alrededor del 65 %. Para no engañarnos, le decimos a Vitest qué archivos vigilar:
+
+```ts title="vitest.config.ts" {7-11}
+export default defineConfig({
+  plugins: [tsconfigPaths()],
+  test: {
+    globals: true,
+    root: './',
+    include: ['**/*.spec.ts'],
+    coverage: {
+      include: ['src/**/*.ts'],
+      exclude: ['src/main.ts', 'src/**/*.module.ts', 'src/**/*.dto.ts', 'src/**/*.entity.ts', 'src/data-source.ts'],
+      thresholds: { lines: 80 },
+    },
+  },
+});
+```
+
+`include` enumera todo lo que se debe medir, tenga tests o no. `exclude` quita lo que no contiene ninguna lógica que probar: el punto de entrada, los módulos (simples declaraciones), los DTO y las entidades (clases decoradas, sin comportamiento). No es que sean archivos «fáciles»: se comprueban indirectamente, con los tests de extremo a extremo.
+
+## Un umbral, para no retroceder
+
+`thresholds: { lines: 80 }` hace que el comando falle cuando hay menos del 80 % de las líneas cubiertas:
+
+```text
+ERROR: Coverage for lines (72.15%) does not meet global threshold (80%)
+```
+
+El comando termina entonces con un código de error, lo que permitirá a una herramienta de integración continua rechazar un cambio que haga bajar la cobertura (volveremos a ello en la parte 10). El umbral es un **suelo**, no un objetivo: evita retroceder sin darse cuenta.
+
+¿Y los tests de extremo a extremo? Su cobertura se mide aparte, con su propia configuración:
+
+```bash
+npx vitest run --config ./vitest.config.e2e.ts --coverage
+```
+
+Ahí es donde los controladores, que se quedaron en el 0 % en la tabla de arriba, aparecen cubiertos: los tests unitarios nunca los llaman, los tests de extremo a extremo los atraviesan todos.
+
+## Segunda trampa: 100 % no quiere decir correcto
+
+La cobertura mide lo que **se ejecuta**, nunca lo que **se comprueba**. Aquí tienes un test que llama a cada método del motor, en todos los casos, sin un solo `expect`:
+
+```ts
+it('appelle tout', () => {
+	const moteur = new MoteurService();
+	moteur.verifierVictoire([joueur('a', 'loup-garou', false), joueur('b', 'villageois')]);
+	moteur.verifierVictoire([joueur('a', 'loup-garou'), joueur('b', 'villageois')]);
+	// … y así sucesivamente con cada método
+});
+```
+
+No puede fallar nunca, salvo que el código lance un error. Rompe ahora la regla de victoria de los lobos (`>=` convertido en `>`, como en la sección a): la suite sigue en **verde**, y el informe anuncia el 100 % de las líneas cubiertas en `moteur.service.ts`. El bug ha pasado, con una nota excelente.
+
+Los tests de verdad de la sección a, en cambio, sí fallan, porque **comparan** el resultado con un valor esperado. Quédate con la regla: la cobertura sirve para encontrar el código que **nadie prueba**; no dice nada de la calidad de los tests que lo tocan. Un umbral del 80 % que empuja a escribir malos tests para alcanzarlo es peor que no tener ningún umbral.
+
+<Exercices partie={6} de={15} a={16}>
+
+<Exercice numero="6.15" titre="Medir y luego contar todos los archivos">
+Lanza `npm run test:cov` en tu marketplace y anota el porcentaje de `All files`. Añade después `coverage.include` (con los `exclude` de la sección) y vuelve a lanzarlo: ¿qué pasa con la cifra, y qué archivos aparecen ahora con un 0 %? Elige uno, escribe los tests que faltan y comprueba que sus líneas no cubiertas desaparecen de la tabla.
+</Exercice>
+
+<Exercice numero="6.16" titre="Un test que no protege nada">
+Escribe un test de `calculerTotal` que llame al método en todos sus casos, sin `expect`. Comprueba que cubre el 100 % de las líneas. Después rompe el descuento (0,2 pasa a ser 0,9): el test perezoso sigue en verde. Vuelve a lanzar tu suite de verdad (ejercicios 6.1 a 6.4): ¿cuántos tests fallan? Deja el código como estaba, fija un umbral `lines` en el porcentaje que has alcanzado (redondeado hacia abajo) y comprueba el mensaje de error poniéndolo temporalmente en 100.
+</Exercice>
+
+</Exercices>

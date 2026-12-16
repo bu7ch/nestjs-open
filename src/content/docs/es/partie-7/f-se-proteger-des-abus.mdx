@@ -1,0 +1,162 @@
+---
+title: "f · Protegerse de los abusos"
+description: "Limitar los intentos de inicio de sesión, añadir cabeceras de seguridad y configurar el CORS."
+projet: loup-garou
+duree: 55
+prerequis: "Sección e (el refresh token)."
+exercices: 3
+sidebar:
+  order: 6
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Un hash lento y unos mensajes de error que no revelan nada no bastan: nada impide que un programa pruebe miles de contraseñas en tu ruta de inicio de sesión, o que inunde tu servidor de peticiones. Esta sección añade tres protecciones, sencillas y eficaces a la vez.
+
+## Limitar el número de peticiones
+
+El principio del **rate limiting**: contar las peticiones de cada cliente y responder `429 Too Many Requests` a partir de cierto umbral, durante un tiempo determinado. NestJS tiene un paquete para eso:
+
+```bash
+npm install @nestjs/throttler
+```
+
+```ts title="src/app.module.ts" {3,4}
+ThrottlerModule.forRootAsync({
+	useFactory: () => ({
+		throttlers: [{ ttl: 60_000, limit: 100 }],
+		skipIf: () => process.env.THROTTLE_ACTIF === 'false',
+	}),
+}),
+```
+
+Añade también `{ provide: APP_GUARD, useClass: ThrottlerGuard }` a los `providers` de `AppModule`: es, una vez más, un guard global.
+
+- Línea 3: el límite **por defecto** de toda la aplicación, 100 peticiones por minuto (`ttl` está en milisegundos) y por cliente, identificado por su dirección IP.
+- Línea 4: una vía de escape para los tests, que se explica más abajo.
+
+Las rutas sensibles necesitan un límite mucho más estricto. Lo fijamos con un decorador:
+
+```ts title="src/auth/auth.controller.ts" {2}
+@Public()
+@Throttle({ default: { limit: 5, ttl: 60_000 } })
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+Añádelo de la misma manera a `inscription` y a `rafraichir` (el registro y la renovación). Un cliente que envía una sexta petición en menos de un minuto recibe:
+
+```text
+429 {"statusCode":429,"message":"ThrottlerException: Too Many Requests"}
+```
+
+Cinco intentos por minuto le bastan a una persona que ha escrito mal su contraseña, y hacen inviable probar miles de contraseñas.
+
+Hay dos límites que conviene conocer. Los contadores viven **en la memoria de la aplicación**: con varias instancias del servidor, cada una cuenta por su lado, y un atacante multiplica su cuota (para compartirla hace falta un almacenamiento común, como Redis). Y detrás de un servidor intermedio (un *reverse proxy*), la dirección IP que ve la aplicación puede ser la del intermediario, con lo que todos los clientes compartirían un solo contador: la puesta en producción, en la parte 10, volverá sobre este punto.
+
+### El rate limiting y los tests
+
+Un test que inicia sesión diez veces seguidas alcanza el límite de cinco por minuto, y ya no prueba lo que creemos. Por eso desactivamos la limitación en los tests, con una variable de entorno, y solo la reactivamos en el archivo que la prueba. En `.env.test`:
+
+```bash title=".env.test"
+THROTTLE_ACTIF=false
+```
+
+Si olvidas esta variable y todos los tests se ejecutan con la limitación activa, fallan de una forma engañosa:
+
+```text
+Error: expected 201 "Created", got 401 "Unauthorized"
+Error: expected 200 "OK", got 401 "Unauthorized"
+```
+
+No son `429`, sino `401`: el inicio de sesión, bloqueado, no ha devuelto ningún token, y las peticiones siguientes no presentan ninguno. En nuestro proyecto fallan siete tests de veinticinco, sin que nada señale la verdadera causa.
+
+El archivo que prueba la limitación la reactiva explícitamente:
+
+```ts title="test/abus.e2e-spec.ts"
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	configurerApp(app);
+	await app.init();
+});
+
+afterAll(async () => {
+	await app.close();
+	delete process.env.THROTTLE_ACTIF;
+});
+
+it('bloque la 6e tentative de connexion en une minute (429)', async () => {
+	for (let i = 1; i <= 5; i++) {
+		await http().post('/api/auth/connexion').send({ pseudo: 'Fantome', motDePasse: 'faux' }).expect(401);
+	}
+	const reponse = await http().post('/api/auth/connexion').send({ pseudo: 'Fantome', motDePasse: 'faux' }).expect(429);
+	expect(reponse.body.message).toBe('ThrottlerException: Too Many Requests');
+});
+```
+
+¿Por qué `process.env` y no `ConfigService` para `skipIf`? Porque `ConfigModule` lee `.env.test` **en cuanto se importa** `AppModule`, antes de que tu `beforeAll` cambie nada: el valor del archivo ya estaría fijado. `skipIf` se llama en **cada petición**, y lee `process.env` en ese momento, así que ve el valor que ha puesto el test. Lo hemos probado de la otra manera: el sexto intento respondía `401`, no `429`.
+
+## Cabeceras de seguridad
+
+Los navegadores respetan unas cabeceras de respuesta que restringen lo que puede hacer la página (cargar un script de otro sitio, dejar que se adivine su tipo de contenido…). **Helmet** añade de golpe un conjunto razonable de cabeceras, y quita `X-Powered-By`, que le anuncia a todo el mundo que tu servidor es Express:
+
+```bash
+npm install helmet
+```
+
+## El CORS
+
+Un navegador aplica la **política del mismo origen**: el JavaScript de una página servida por `https://mon-site.fr` no puede leer la respuesta de una petición a `https://mon-api.fr`, salvo que la API lo autorice explícitamente. Eso es el **CORS**. Si tu front-end se ejecuta en `http://localhost:5173` durante el desarrollo y tu API en `http://localhost:3000`, el navegador lo bloqueará todo mientras la API no diga «este origen está autorizado».
+
+Se hace una lista de los orígenes autorizados, y **solo** de esos. Poner un asterisco es autorizar a todo el mundo. Cuidado con una idea falsa: el CORS protege **el navegador de tus usuarios**, no tu API. `curl` o cualquier otro programa lo ignora, y es tu autenticación la que guarda la puerta.
+
+Estos dos ajustes van en `configurerApp`, la función de la parte 6 que comparten `main.ts` y los tests:
+
+```ts title="src/configurer-app.ts" {5,6}
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import helmet from 'helmet';
+
+export function configurerApp(app: INestApplication) {
+	app.use(helmet());
+	app.enableCors({ origin: ['http://localhost:5173'] });
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+}
+```
+
+Y sus tests, en el mismo archivo que el de la limitación:
+
+```ts
+it('ajoute les en-têtes de sécurité de helmet et retire X-Powered-By', async () => {
+	const reponse = await http().get('/api/auth/moi');
+	expect(reponse.headers['x-content-type-options']).toBe('nosniff');
+	expect(reponse.headers['x-powered-by']).toBeUndefined();
+});
+
+it('autorise l\'origine du front, et seulement elle (CORS)', async () => {
+	const autorisee = await http().get('/api/auth/moi').set('Origin', 'http://localhost:5173');
+	expect(autorisee.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+
+	const etrangere = await http().get('/api/auth/moi').set('Origin', 'http://mechant.example');
+	expect(etrangere.headers['access-control-allow-origin']).toBeUndefined();
+});
+```
+
+<Exercices partie={7} de={18} a={20}>
+
+<Exercice numero="7.18" titre="Limitar el inicio de sesión">
+Instala `@nestjs/throttler`, activa un límite global de 100 peticiones por minuto con `ThrottlerGuard` en `APP_GUARD`, y un límite de 5 por minuto en el registro, el inicio de sesión y la renovación. Escribe el test e2e: cinco inicios de sesión incorrectos dan `401`, el sexto `429`, con el mensaje `ThrottlerException: Too Many Requests`.
+</Exercice>
+
+<Exercice numero="7.19" titre="Sin romper los demás tests">
+Añade la vía de escape `skipIf` leída en `process.env.THROTTLE_ACTIF`, el valor `false` en `.env.test`, y la reactivación en el archivo de test de los abusos. Después ejecuta toda la suite con `THROTTLE_ACTIF=true npm run test:e2e`: anota cuántos tests fallan y con qué estados, y explica por qué son `401` y no `429`.
+</Exercice>
+
+<Exercice numero="7.20" titre="Cabeceras y CORS">
+Añade `helmet()` y `enableCors` con el origen de tu front-end en `configurerApp`. Escribe los tests: `X-Content-Type-Options: nosniff` presente, `X-Powered-By` ausente, el origen autorizado devuelto en `Access-Control-Allow-Origin`, un origen ajeno sin esa cabecera. Comprueba por último el mismo comportamiento con `curl -i -H "Origin: http://mechant.example" …` en el servidor en marcha, y explica por qué eso no impediría que un script `curl` malicioso llamara a tu API.
+</Exercice>
+
+</Exercices>

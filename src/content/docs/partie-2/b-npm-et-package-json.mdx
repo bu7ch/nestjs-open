@@ -61,7 +61,7 @@ La section `scripts` du `package.json` nomme des commandes à lancer avec `npm r
 }
 ```
 
-`npm start` est un raccourci pour `npm run start` — le seul script à avoir ce raccourci. Pour développer, `node --watch` (intégré à Node, rien à installer) relance le serveur à chaque modification d'un fichier :
+`npm start` est un raccourci pour `npm run start`. Seuls quelques noms ont ce raccourci (`start`, `test`, `stop` et `restart`) : les autres scripts se lancent avec `npm run`. Pour développer, `node --watch` (intégré à Node, rien à installer) relance le serveur à chaque modification d'un fichier :
 
 ```json title="package.json"
 {

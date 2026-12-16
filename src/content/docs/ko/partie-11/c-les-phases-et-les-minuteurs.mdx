@@ -1,0 +1,369 @@
+---
+title: "c · 단계와 타이머"
+description: "서버를 다시 시작해도 살아남는 Redis의 지연 작업으로 정해진 시각에 낮과 밤을 바꾸고, 어느 서버에 있든 플레이어에게 알리기."
+projet: loup-garou
+duree: 80
+prerequis: "섹션 a, b (게이트웨이, 룸)."
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+마을의 낮은 5분, 밤은 2분이에요. 시간이 다 되면 단계가 **저절로** 바뀌고, 모든 플레이어가 1초 안에 알아야 해요. 가장 먼저 떠오르는 것은 `setTimeout`이에요.
+
+```ts
+setTimeout(() => this.basculer(villageId), 5 * 60_000);
+```
+
+여기에는 단점이 두 가지 있어요. 이 타이머는 프로세스의 **메모리** 안에 있어요. 서버를 다시 시작하면(업데이트, 비정상 종료) 진행 중인 모든 마을이 지금 단계에 영원히 멈춰 버려요. 그리고 서버 인스턴스가 두 개 돌아가면, 어느 쪽이 어느 마을을 맡는지 알 수 없어요.
+
+그래서 타이머를 프로세스 **밖에**, 다시 시작해도 살아남고 모든 인스턴스가 공유하는 곳에 둬야 해요. 이것이 **작업 큐**의 역할이에요. 큐에 **작업**(job)("5분 뒤에 마을 12를 전환해")을 넣어 두면, 때가 됐을 때 **워커**가 가져가요. 우리는 **BullMQ**를 써요. BullMQ는 큐를 **Redis**에 저장해요. Redis는 메모리에서 돌아가는 아주 빠른 데이터베이스이고, 디스크에 쓸 줄도 알아요.
+
+## Redis와 BullMQ
+
+Redis는 이미 돌아가고 있어요. `docker-compose.yml`의 `redis` 서비스이고(파트 10, 섹션 c), `REDIS_HOST`와 `REDIS_PORT`도 설정과 `.env.test`에 있어요. 단계의 길이를 밀리초로 나타내는 `DUREE_JOUR_MS`("낮 길이")와 `DUREE_NUIT_MS`("밤 길이")를 `.env`, `.env.test`, 환경 변수 검증에 추가하세요.
+
+```bash
+npm install @nestjs/bullmq bullmq
+```
+
+BullMQ는 파트 10에서 설치한 `ioredis`로 Redis와 통신해요. BullMQ는 버전 6부터 `ioredis`를 직접 설치하지 않아요. 이것이 없는 프로젝트에서는 애플리케이션이 시작된 다음 이런 메시지를 끝없이 반복해요.
+
+```text
+Error: BullMQ could not load the optional 'ioredis' package. Install it with `npm install ioredis`, or provide a different Redis client instance (e.g. node-redis) via the connection option. In a native ESM environment, pass an already-constructed client instance instead of connection options.
+```
+
+이 상황에서 Vitest가 `JavaScript heap out of memory`로 멈추는 것까지 봤어요. BullMQ를 추가한 직후에 테스트가 이해할 수 없는 방식으로 멈춘다면, 이 패키지부터 확인하세요. 메시지의 마지막 문장은 네게 해당하지 않아요. `ioredis`가 설치되어 있으면 아래의 연결 옵션이 우리 프로젝트에서 잘 동작해요. 네이티브 ES 모듈(`package.json`의 `"type": "module"`)을 쓰는 프로젝트인데도요.
+
+연결은 `AppModule`에서 모든 큐에 대해 한 번만 선언해요.
+
+```ts title="src/app.module.ts"
+BullModule.forRootAsync({
+	inject: [ConfigService],
+	useFactory: (config: ConfigService) => ({
+		connection: { host: config.get<string>('REDIS_HOST'), port: Number(config.get('REDIS_PORT')) },
+	}),
+}),
+```
+
+Redis가 응답하지 않아도 애플리케이션은 **그대로 시작돼요**(`Nest application successfully started`). 그다음 로그가 Redis의 주소가 붙은 `connect ECONNREFUSED` 오류로 1초에 몇 줄씩 채워져요. 아무것도 애플리케이션을 멈추지 않아요. Redis가 괜찮은지 지켜보는 것은 네 몫이고, 파트 10의 상태 확인 라우트가 그 역할을 해요.
+
+## 단계의 끝을 예약하기
+
+**생산자**(producer)는 작업을 넣어요. 큐를 주입받는 서비스예요.
+
+```ts title="src/phases/phases.service.ts" {11,15,18}
+import { InjectQueue } from '@nestjs/bullmq';
+import { Injectable } from '@nestjs/common';
+import type { Queue } from 'bullmq';
+import type { Phase } from '../villages/village.entity.js';
+
+export interface FinDePhase {
+	villageId: number;
+	phase: Phase;
+}
+
+export const idFinDePhase = (villageId: number, phase: Phase) => `fin-${phase}-${villageId}`;
+
+@Injectable()
+export class PhasesService {
+	constructor(@InjectQueue('phases') private readonly file: Queue<FinDePhase>) {}
+
+	programmerFin(villageId: number, phase: Phase, delaiEnMs: number) {
+		return this.file.add('fin-de-phase', { villageId, phase }, { jobId: idFinDePhase(villageId, phase), delay: delaiEnMs, removeOnComplete: true, removeOnFail: true });
+	}
+}
+```
+
+- 15행: `@InjectQueue('phases')`는 `phases`("단계")라는 이름의 큐를 줘요. 타입 `Queue<FinDePhase>`("단계의 끝")는 작업에 담기는 데이터를 설명해요.
+- 18행: `add`는 작업을 넣어요. `delay`를 주면 **지연 작업**이 돼요. Redis에서 기다리다가 이 시간이 지난 뒤에야 처리돼요. 데이터(`{ villageId, phase }`)는 작업과 함께 JSON으로 저장돼요.
+- 11행: 작업마다 자동 번호 대신 **직접 정한 식별자** `jobId`를 줘요. 나중에 취소하려고 찾을 때 필요해요. 여기에는 규칙이 있는데, 직접 겪으면서 알게 됐어요.
+
+| `jobId` | `add`의 반응 |
+|---|---|
+| `'fin-de-phase:12'` | `Custom Id cannot contain :` |
+| `'12'` | `Custom Id cannot be integers` |
+| 큐에 이미 있는 식별자 | **아무 반응 없음**: 새 작업은 생기지 않고, 지연 시간도 예전 그대로예요 |
+
+마지막 줄이 가장 교묘해요. 오류를 전혀 던지지 않으니까요. 바로 뒤에서 다시 다뤄요.
+
+큐는 그것을 쓰는 모듈에 선언해요.
+
+```ts title="src/phases/phases.module.ts"
+@Module({
+	imports: [BullModule.registerQueue({ name: 'phases' }), JeuModule, VillagesModule],
+	providers: [PhasesService, PhasesProcessor],
+	exports: [PhasesService],
+})
+export class PhasesModule {}
+```
+
+워커가 `JeuGateway`를 쓸 거라서 `JeuModule`은 `JeuGateway`를 export해야 해요.
+
+## 워커
+
+**소비자**(consumer), 즉 워커는 때가 된 작업을 가져가요. NestJS에서는 `@Processor`가 붙은 클래스예요. `WorkerHost`를 상속하고 `process`를 구현해요.
+
+```ts title="src/phases/phases.processor.ts" {8,19,22,24,25,26}
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { ConfigService } from '@nestjs/config';
+import type { Job } from 'bullmq';
+import { JeuGateway } from '../jeu/jeu.gateway.js';
+import { VillagesService } from '../villages/villages.service.js';
+import { PhasesService, type FinDePhase } from './phases.service.js';
+
+@Processor('phases')
+export class PhasesProcessor extends WorkerHost {
+	constructor(
+		private readonly villages: VillagesService,
+		private readonly jeu: JeuGateway,
+		private readonly phases: PhasesService,
+		private readonly config: ConfigService,
+	) {
+		super();
+	}
+
+	async process(job: Job<FinDePhase>) {
+		const { villageId, phase } = job.data;
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village || village.phase !== phase) return 'ignoré';
+		const suivante = phase === 'jour' ? 'nuit' : 'jour';
+		await this.villages.changerPhase(villageId, suivante);
+		this.jeu.diffuserPhase(villageId, suivante);
+		await this.phases.programmerFin(villageId, suivante, Number(this.config.get(suivante === 'jour' ? 'DUREE_JOUR_MS' : 'DUREE_NUIT_MS')));
+		return suivante;
+	}
+}
+```
+
+- 8행: `@Processor('phases')`는 클래스를 같은 이름의 큐에 연결해요. 애플리케이션이 시작될 때 NestJS가 이 큐의 작업을 기다리는 워커를 만들어요.
+- 19행: 작업마다 `process`가 호출돼요. 반환하는 값은 작업의 **결과**(`job.returnvalue`)가 되고, 테스트에서 아주 쓸모 있어요.
+- 22행: 작업은 "마을 12의 **낮**을 끝내"라고 말해요. 마을이 이미 이 단계가 아니라면(그 사이에 누군가 전환했다면) 이 작업은 **유효하지 않아요**. 아무것도 하지 않아요. 이 확인이 없으면 늦게 온 작업이 단계를 두 번 바꿔 버려요.
+- 24행부터 26행까지: 먼저 데이터베이스에서 단계를 바꾸고, 마을 룸의 플레이어에게 알리고(`diffuserPhase`가 `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)`를 실행해요), 다음 단계를 예약해요. 이렇게 마을은 낮과 밤을 저절로 오가요.
+
+`changerPhase`("단계 바꾸기")는 `VillagesService`에 있는 단순한 `update`예요. 게임이 시작될 때는 게임을 시작하는 서비스가 첫 번째 낮을 위해 `programmerFin`("끝 예약하기")을 호출해요.
+
+### `fin-12`가 아니라 `fin-jour-12`인 이유
+
+이 코드의 첫 버전은 한 마을의 모든 단계에 같은 식별자를 썼어요. "밤의 끝이 예약된다" 테스트가 실패했어요. 이 식별자로 찾은 작업은 끝나 가는 중인 낮의 작업뿐이었고, 밤의 끝은 추가되지 않았어요. 이유는 26행에 있어요. 낮을 끝내는 작업은 밤의 끝을 예약하는 순간에도 **아직 실행 중**이에요. 그래서 식별자가 이미 큐에 있고, `add`는 아무것도 추가하지 않아요(표의 마지막 줄). 그래서 단계마다 식별자를 따로 써요. `fin-jour-12`("낮 끝"), 그다음 `fin-nuit-12`("밤 끝")예요.
+
+그리고 `removeOnComplete: true`(서비스의 18행)는 단순한 뒷정리가 아니에요. 이것이 없으면 끝난 작업이 식별자와 함께 Redis에 **남아요**. 150ms짜리 단계로 측정해 봤어요. 마을은 두 번 바뀌고(밤, 그다음 낮) **다시는 바뀌지 않았어요**. 두 번째 `fin-jour-12`가, 이미 끝났지만 아직 남아 있는 첫 번째 것과 부딪치기 때문이에요. `removeOnComplete: true`를 쓰면 같은 실험에서 단계가 끝없이 이어져요.
+
+## 취소하고, 다시 예약하기
+
+모든 플레이어가 낮이 끝나기 전에 투표했다면 기다릴 필요가 없어요. `PhasesService`에 메서드 두 개를 추가해요.
+
+```ts title="src/phases/phases.service.ts" {2,4,10,11}
+async annulerFin(villageId: number, phase: Phase) {
+	const job = await this.file.getJob(idFinDePhase(villageId, phase));
+	if (!job) return false;
+	await job.remove();
+	return true;
+}
+
+async reprogrammerFin(villageId: number, phase: Phase, delaiEnMs: number) {
+	const job = await this.file.getJob(idFinDePhase(villageId, phase));
+	if (!job || !(await job.isDelayed())) return false;
+	await job.changeDelay(delaiEnMs);
+	return true;
+}
+```
+
+- 2, 4행: 직접 정한 `jobId`가 여기서 쓸모 있어요. 이름으로 작업을 찾아 Redis에서 지워요. 지운 작업은 더는 실행될 수 없어요.
+- 10, 11행: `changeDelay`는 **아직 기다리는 중인** 작업의 지연 시간을 바꿔요. 이미 실행 중인 작업은 지연 상태가 아니니 거부해요.
+
+왜 바로 `this.file.remove(id)`를 쓰지 않고 `getJob`을 먼저 쓸까요? 여기서 사용한 BullMQ 버전(6.3)에서 `remove`는 존재하는 작업에도, 한 번도 존재한 적 없는 식별자**에도** `1`을 반환했기 때문이에요. `remove`만으로는 정말 무언가를 취소했는지 알 수 없어요.
+
+## 진짜 Redis로 테스트하기
+
+테스트는 진짜 PostgreSQL을 쓰듯이 진짜 Redis를 써요. 질문이 두 가지 생겨요. 작업을 어떻게 기다릴까요? 그리고 두 테스트의 작업이 섞이지 않게 하려면 어떻게 할까요?
+
+기다릴 때 임의의 대기 시간은 쓰지 않고 워커의 이벤트를 들어요. `app.get(PhasesProcessor).worker`는 NestJS가 만든 BullMQ 워커이고, 작업이 끝날 때마다 `completed`를 내보내요.
+
+```ts title="test/phases.e2e-spec.ts"
+/** 이 애플리케이션의 워커가 작업을 끝냈을 때, 작업 결과를 담는 프로미스. */
+const termine = (jobId: string) =>
+	new Promise((resolve) => {
+		const worker = app.get(PhasesProcessor).worker;
+		const surFin = (job: { id?: string; returnvalue: unknown }) => {
+			if (job.id !== jobId) return;
+			worker.off('completed', surFin);
+			resolve(job.returnvalue);
+		};
+		worker.on('completed', surFin);
+	});
+
+beforeEach(async () => {
+	await file.obliterate({ force: true });
+	await dataSource.query('TRUNCATE TABLE messages, participations, villages, utilisateurs RESTART IDENTITY CASCADE');
+});
+
+it('à la fin du jour, la nuit tombe, les joueurs sont prévenus, et la fin de la nuit est programmée', async () => {
+	const village = await o.creerVillage('jour');
+	const client = await joueurDans(village);
+	const evenement = attendre(client, 'phase:changee');
+	const fini = termine(idFinDePhase(village, 'jour'));
+	await phases.programmerFin(village, 'jour', 200);
+	expect(await file.getDelayedCount()).toBe(1);
+
+	expect(await evenement).toEqual({ villageId: village, phase: 'nuit' });
+	expect(await fini).toBe('nuit');
+	expect(await phaseDe(village)).toBe('nuit');
+	const suivant = await file.getJob(idFinDePhase(village, 'nuit'));
+	expect(suivant?.data).toEqual({ villageId: village, phase: 'nuit' });
+	expect(await suivant?.getState()).toBe('delayed');
+	expect(suivant?.delay).toBe(60000);
+});
+```
+
+`file`("큐")은 `app.get<Queue>(getQueueToken('phases'))`에서 얻고, `joueurDans`("…에 있는 플레이어")는 플레이어를 마을에 연결하고(섹션 b), `phaseDe`("…의 단계")는 SQL로 단계를 다시 읽어요. `obliterate`는 테스트 사이에 큐를 비워요. `force: true`를 주면 실행 중인 작업이 남아 있어도 비워요.
+
+바로 이 테스트에서 함정을 만났어요. 클라이언트는 작업이 끝나기 **전에** `phase:changee`("단계: 바뀜")를 받아요(워커의 25행이 26행보다 먼저니까요). 첫 버전은 여기서 멈췄고, 다음 테스트들이 `Error: Missing key for job fin-jour-1. moveToFinished`로 실패했어요. 워커가 아직 끝내는 중이던 작업을 다음 테스트의 `obliterate`가 지워 버린 거예요. 그래서 `await fini`가 있어요. 테스트마다 **자기** 작업이 끝날 때까지 기다려요.
+
+테스트의 단계는 길어요(`.env.test`의 `DUREE_JOUR_MS=60000`). 테스트하는 동안 다음 단계는 실행되지 않고, 예약됐는지만 확인해요. Vitest의 가짜 타이머도 쓰지 않아요. `vi.useFakeTimers()`를 쓰고 시간을 61초 앞당겨 봤지만, 60초짜리 작업은 여전히 `delayed`였어요. 지연 시간은 Redis와 워커가 관리하지, Vitest가 빠르게 돌릴 수 있는 `setTimeout`이 관리하는 게 아니에요. 그래서 아주 짧은(200ms 또는 0) **진짜** 지연 시간을 예약해요.
+
+취소와 중복은 아무것도 기다리지 않고 Redis에 물어봐서 테스트해요.
+
+```ts title="test/phases.e2e-spec.ts"
+it('annule une fin de phase : le job disparaît de Redis', async () => {
+	const village = await o.creerVillage('jour');
+	await phases.programmerFin(village, 'jour', 60000);
+	expect(await phases.annulerFin(village, 'jour')).toBe(true);
+	expect(await file.getJob(idFinDePhase(village, 'jour'))).toBeUndefined();
+	expect(await file.getDelayedCount()).toBe(0);
+	expect(await phases.annulerFin(village, 'jour')).toBe(false);
+});
+
+it('programmer deux fois le même identifiant ne change rien', async () => {
+	const village = await o.creerVillage('jour');
+	await phases.programmerFin(village, 'jour', 60000);
+	await phases.programmerFin(village, 'jour', 100);
+	const job = await file.getJob(idFinDePhase(village, 'jour'));
+	expect(job?.delay).toBe(60000);
+	expect(await file.getDelayedCount()).toBe(1);
+});
+```
+
+유효하지 않은 작업은 지연 시간 0으로 테스트해요. 이미 밤인 마을에 `programmerFin(village, 'jour', 0)`을 호출하면, `await termine(…)`의 값은 `'ignoré'`("무시됨")예요.
+
+### 다시 시작하기
+
+이 모든 것을 하는 이유예요. 테스트는 작업이 기다리는 동안 애플리케이션을 멈추고, 새 애플리케이션을 시작하고, 그래도 단계가 바뀌는지 확인해요.
+
+```ts title="test/phases.e2e-spec.ts" {4,6,14}
+it('survit à un redémarrage du serveur', async () => {
+	const village = await o.creerVillage('jour');
+	await phases.programmerFin(village, 'jour', 1500);
+	await app.close(); // 서버는 멈추고, 작업은 Redis에서 기다려요
+
+	({ app, url, dataSource } = await demarrer());
+	o = outils(app, dataSource);
+	file = app.get<Queue>(getQueueToken('phases'));
+	phases = app.get(PhasesService);
+	expect(await file.getDelayedCount()).toBe(1);
+
+	const client = await joueurDans(village);
+	const fini = termine(idFinDePhase(village, 'jour'));
+	expect(await attendre(client, 'phase:changee')).toEqual({ villageId: village, phase: 'nuit' });
+	await fini;
+});
+```
+
+4행에서는 돌아가는 워커가 하나도 없어요. 6행에서는 과거를 전혀 모르는 완전히 새로운 애플리케이션이 시작돼요. 그런데도 1.5초가 지나면 새 애플리케이션의 워커가 작업을 가져가고, 이 새 서버에 연결된 플레이어는 밤이 됐다는 소식을 받아요. 타이머는 프로세스가 아니라 Redis에 있었던 거예요.
+
+## 여러 서버
+
+프로덕션에서는 부하를 견디거나, 게임을 끊지 않고 하나를 다시 시작하려고 같은 서버의 **인스턴스를 여러 개** 돌리는 일이 많아요. 인스턴스마다 워커가 있고, BullMQ는 작업마다 그중 **하나에만** 맡겨요. 여기서 생기는 문제를 테스트로 재현해 봤어요. 애플리케이션 A와 B가 있고, 플레이어는 A에 연결되어 있고, B의 워커가 작업을 가져가도록 A의 워커는 멈춰 뒀어요(`worker.pause()`).
+
+```text
+Error: phase:changee jamais reçu
+```
+
+B의 워커는 분명히 단계를 바꿨고 `diffuserPhase`도 이벤트를 보냈어요. 하지만 자기 클라이언트만 아는 **B의** socket.io 서버로 보냈죠. 채팅도 마찬가지예요. B에 연결된 늑대인간이 글을 써도 A에 연결된 동료는 아무것도 듣지 못해요(`chat:message jamais reçu`, "chat:message를 받지 못함"). socket.io의 룸은 기본적으로 인스턴스마다 **따로** 있어요.
+
+해결책은 **어댑터**예요. 보내는 이벤트를 다른 인스턴스로 중계하는 socket.io의 구성 요소이고, 여기서는 Redis를 거쳐요.
+
+```bash
+npm install @socket.io/redis-adapter
+```
+
+```ts title="src/jeu/redis-io.adapter.ts" {17,19,20,22,26}
+import type { INestApplicationContext } from '@nestjs/common';
+import { IoAdapter } from '@nestjs/platform-socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import { Redis } from 'ioredis';
+import type { Server, ServerOptions } from 'socket.io';
+
+export class RedisIoAdapter extends IoAdapter {
+	private readonly clients: Redis[] = [];
+
+	constructor(
+		app: INestApplicationContext,
+		private readonly redis: { host: string; port: number },
+	) {
+		super(app);
+	}
+
+	override createIOServer(port: number, options?: ServerOptions): Server {
+		const serveur: Server = super.createIOServer(port, options);
+		const publication = new Redis(this.redis);
+		const abonnement = publication.duplicate();
+		this.clients.push(publication, abonnement);
+		serveur.adapter(createAdapter(publication, abonnement));
+		return serveur;
+	}
+
+	override async dispose() {
+		await super.dispose();
+		await Promise.all(this.clients.map((client) => client.quit()));
+	}
+}
+```
+
+- 17행: `IoAdapter`는 NestJS가 기본으로 쓰는 어댑터이고, 이것을 확장해요. `createIOServer`는 socket.io 서버를 만들어요.
+- 19, 20행: 어댑터에는 Redis 연결이 두 개 필요해요. 하나는 이 인스턴스의 이벤트를 **발행하고**, 다른 하나는 나머지 인스턴스의 이벤트를 **구독해요**. `duplicate()`는 같은 설정으로 두 번째 연결을 만들어요.
+- 22행: socket.io 서버가 Redis 어댑터를 거치게 해요.
+- 26행: 애플리케이션이 멈출 때 NestJS가 `dispose`를 호출해요(확인했어요). 여기서 두 연결을 닫아요.
+
+어댑터는 `main.ts`가 **아니라** `configurerApp`에 연결해요.
+
+```ts title="src/configurer-app.ts" {7,8}
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { RedisIoAdapter } from './jeu/redis-io.adapter.js';
+
+export function configurerApp(app: INestApplication) {
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+	const config = app.get(ConfigService);
+	app.useWebSocketAdapter(new RedisIoAdapter(app, { host: config.getOrThrow('REDIS_HOST'), port: Number(config.getOrThrow('REDIS_PORT')) }));
+}
+```
+
+파트 6의 교훈이에요. `main.ts`에만 있는 것은 테스트에는 존재하지 않아요. `main.ts`에만 연결하면 테스트의 두 애플리케이션에는 어댑터가 없고, 위와 똑같이 실패할 거예요. 어댑터가 있으면 두 테스트 모두 통과해요. 그리고 두 번째 테스트는 `socketsLeave`(섹션 b)까지도 인스턴스를 넘나든다는 것을 보여 줘요. B가 A에 연결된 죽은 늑대인간을 늑대인간 룸에서 내보내면, 그 늑대인간은 더는 아무것도 읽지 못해요.
+
+## 파트 10의 Redis를 쓸 때 빠지는 함정 두 가지
+
+**기존 클라이언트 다시 쓰기.** `BullModule`에는 왜 이미 준비된 파트 10의 `REDIS` 클라이언트가 아니라 연결 옵션을 줄까요? 시험해 봤어요. 큐는 이 클라이언트를 받아들이지만, 워커는 `BullMQ: Your redis options maxRetriesPerRequest must be null.`이라며 시작을 거부해요. 워커는 오래 멈춰서 기다리는 Redis 명령으로 작업을 기다려요. 그런데 이 클라이언트는 빨리 실패하도록 `maxRetriesPerRequest: 1`로 설정되어 있어요. BullMQ가 자기 연결을 직접 열게 두세요.
+
+**Redis 비우기.** 파트 10의 남용 테스트는 카운터를 0으로 되돌리려고 `flushdb()`를 호출해요. 이것이 BullMQ에 어떤 영향을 주는지 확인했어요. 기다리던 지연 작업은 **사라지고**(`getJob`이 `undefined`를 반환해요), 워커는 새 작업을 계속 처리해요. 테스트에서는 파일마다 자기 작업을 준비하니 문제가 없어요. 하지만 프로덕션 Redis에서 `flushdb`를 실행하면, 진행 중인 모든 마을의 단계 종료 예약이 지워질 거예요.
+
+이 파트의 모든 테스트(채팅, 단계, 인스턴스 두 개, 섹션 d와 e의 테스트)를 열 번 연속으로 실행했어요. 실패는 한 번도 없었어요.
+
+<Exercices partie={11} de={7} a={9}>
+
+<Exercice numero="11.7" titre="결제되지 않은 주문 취소하기">
+BullMQ를 설치하세요(Redis는 파트 10부터 이미 돌아가고 있어요). 주문을 만들 때 `expiration-<commandeId>`를 식별자로, 설정의 `DELAI_PAIEMENT_MS`("결제 기한")를 지연 시간으로 하는 지연 작업 `expiration`("만료")을 예약하세요. 주문이 아직 `en_attente`("대기 중")면 워커는 주문을 `annulee`("취소됨")로 바꾸고(연습 문제 6.5의 `transitionner` 사용), 구매자의 `compte:<id>` 룸(연습 문제 11.5)에 `commande:statut`를 `{ commandeId, statut: "annulee" }`와 함께 보내고, `"annulee"`를 반환해요. 주문이 더는 `en_attente`가 아니면 아무것도 바꾸지 않고 `"ignoré"`("무시됨")를 반환해요. 지연 시간 200ms로 테스트하세요. 구매자는 이벤트를 받고, 데이터베이스의 주문은 `annulee`이고, 작업의 결과(워커의 `completed` 이벤트로 기다려요)는 `"annulee"`여야 해요. 식별자 `expiration:12`도 시험해 보고 오류를 적어 두세요.
+</Exercice>
+
+<Exercice numero="11.8" titre="결제하면 타이머가 멈춰요">
+주문을 `payee`("결제됨")로 바꾸고 `expiration-<id>` 작업을 취소하는 `CommandesService.marquerPayee(id)`("결제됨으로 표시")를 추가하세요(섹션 e에서 쓸 거예요). 테스트에서 메서드를 직접 호출해 확인하세요. 결제한 뒤 `getJob('expiration-<id>')`는 `undefined`를 반환하고, `getDelayedCount()`는 0이고, 주문은 계속 `payee`여야 해요. 한 번도 존재한 적 없는 식별자에 대해 네 BullMQ 버전의 `file.remove(…)`가 무엇을 반환하는지도 확인하고, 네 메서드가 왜 `getJob`을 거치는지 설명하세요.
+</Exercice>
+
+<Exercice numero="11.9" titre="다시 시작하기, 그리고 서버 두 대">
+다시 시작하는 테스트를 작성하세요. 1,500ms 뒤의 만료를 예약하고, 애플리케이션을 닫고, 새 애플리케이션을 시작하고, `getDelayedCount()`가 1인지 확인한 다음, 주문이 결국 `annulee`가 되는지 확인하세요. 그다음 같은 테스트에서 애플리케이션 두 개를 시작하고, 구매자의 클라이언트를 첫 번째에 연결하고, 첫 번째의 워커를 멈추고(`worker.pause()`), 0ms 뒤의 만료를 예약하세요. Redis 어댑터가 없을 때 테스트의 오류를 적어 두세요. `configurerApp`에 `RedisIoAdapter`를 추가하고, 구매자가 `commande:statut`를 받는지 확인하세요.
+</Exercice>
+
+</Exercices>

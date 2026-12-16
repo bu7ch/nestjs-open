@@ -1,0 +1,434 @@
+---
+title: "b · 经过身份认证的私密频道"
+description: "在连接时校验令牌，开一个只给狼人用的聊天，让死者保持沉默，并在断线后补上错过的内容。"
+projet: loup-garou
+duree: 80
+prerequis: "a 节（网关）；第 7 部分（JWT 令牌）；第 8 部分（隐藏角色）。"
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+到 a 节结束时，任何人都能连接进来，进入任何一个村庄，并用匿名标识在里面说话。对狼人杀来说，这不只是个缺陷：这个游戏靠的就是每个人**不知道**什么。狼人在夜里商量，村庄听不到；玩家只知道自己的角色；死者不能再给活人任何提示。只要有一条消息送错了地方，这场对局就毁了。
+
+这一节要做三件事：知道每个 socket 背后**是谁**；每条消息**只发给有权**阅读的人；让掉线的玩家能够**补上**对局进展，又不会比别人多知道任何东西。
+
+## 令牌，在连接时校验
+
+在 HTTP 里，每个请求都带着令牌。用 socket.io 时，连接一直保持打开：我们只在建立连接的那一刻校验**一次**令牌。这最初的一次交流叫作**握手**（*handshake*）。客户端把令牌放在 `auth` 选项里一起发送：
+
+```ts
+const socket = io('http://localhost:3000', { auth: { jeton } });
+```
+
+在服务器端，我们把身份存放在 socket 上的 `socket.data` 里，这个位置就是为此准备的。a 节的事件也顺便充实了一下：现在，消息有了标识和频道，加入村庄会返回它的完整状态，玩家死亡也会被宣布。
+
+```ts title="src/jeu/evenements.ts" {6,7,12-18,23,24,30,33-35}
+import type { RoleDeJeu } from '../villages/participation.entity.js';
+import type { Phase } from '../villages/village.entity.js';
+import type { Canal } from './message.entity.js';
+
+export interface MessageDeChat {
+	id: number;
+	canal: Canal;
+	auteur: string;
+	texte: string;
+}
+
+export interface EtatDuVillage {
+	villageId: number;
+	phase: Phase;
+	moi: { role: RoleDeJeu; vivant: boolean };
+	joueurs: { pseudo: string; vivant: boolean; role: RoleDeJeu | null }[];
+	messages: MessageDeChat[];
+}
+
+export type Reponse<T> = { ok: true; donnees: T } | { ok: false; erreur: string | string[] };
+
+export interface ClientVersServeur {
+	'village:rejoindre': (demande: { villageId: number }, ack: (reponse: Reponse<EtatDuVillage>) => void) => void;
+	'chat:envoyer': (demande: { villageId: number; canal: Canal; texte: string }, ack: (reponse: Reponse<MessageDeChat>) => void) => void;
+}
+
+export interface ServeurVersClient {
+	'chat:message': (message: MessageDeChat) => void;
+	'phase:changee': (evenement: { villageId: number; phase: Phase }) => void;
+	'joueur:elimine': (evenement: { villageId: number; pseudo: string; role: RoleDeJeu }) => void;
+}
+
+export interface DonneesSocket {
+	utilisateur: { id: number; pseudo: string };
+}
+```
+
+`DonneesSocket`（“socket 数据”，在最下面）描述我们存进 `socket.data` 的内容。`EtatDuVillage`（“村庄状态”）稍后细讲。
+
+socket.io 允许在服务器上安装**中间件**：每次有新连接时，在任何事件之前执行的函数，由它们接受或拒绝连接。这是校验令牌的理想位置。我们在 `afterInit` 里安装它，NestJS 会在 socket.io 服务器创建好之后调用这个方法：
+
+```ts title="src/jeu/jeu.gateway.ts" {1,6,11,13,17,19}
+type ServeurDeJeu = Server<ClientVersServeur, ServeurVersClient, never, DonneesSocket>;
+type SocketDeJeu = Socket<ClientVersServeur, ServeurVersClient, never, DonneesSocket>;
+
+@WebSocketGateway({ cors: { origin: ['http://localhost:5173'] } })
+@UseFilters(ErreursWsFilter)
+export class JeuGateway implements OnGatewayInit {
+	@WebSocketServer()
+	serveur: ServeurDeJeu;
+
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly villages: VillagesService,
+		@InjectRepository(Message) private readonly messages: Repository<Message>,
+	) {}
+
+	afterInit(serveur: ServeurDeJeu) {
+		serveur.use(async (socket, suivant) => {
+			const jeton: unknown = socket.handshake.auth.jeton;
+			if (typeof jeton !== 'string') return suivant(new Error('Jeton manquant'));
+			try {
+				const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+				socket.data.utilisateur = { id: payload.sub, pseudo: payload.pseudo };
+				suivant();
+			} catch {
+				suivant(new Error('Jeton invalide ou expiré'));
+			}
+		});
+	}
+	// …
+}
+```
+
+- 第 1 行：`Server` 的第四个类型参数描述 `socket.data`。第三个涉及多个服务器之间的通信，我们用不到：`never`。
+- 第 6 行：`OnGatewayInit` 是声明了 `afterInit` 的接口：这样 TypeScript 会检查方法的签名是否正确。
+- 第 11 行：网关接收 `JwtService`，和第 7 部分用的是同一个，它用同一个密钥校验签名和过期时间。
+- 第 13 行：聊天消息的 Repository，我们要把消息存进数据库（稍后会讲到）。
+- 第 17 行：`serveur.use` 安装中间件。`suivant()`（“下一个”）接受连接；`suivant(new Error(…))` 拒绝连接，错误消息会发给客户端。
+- 第 19 行：`handshake.auth` 来自客户端，也就是说可能来自任何人：使用之前，先检查它确实是一段文本。
+
+在客户端，拒绝会通过 `connect_error` 事件到达，并带上消息（`Jeton manquant` 意为“缺少令牌”，`Jeton invalide ou expiré` 意为“令牌无效或已过期”）：
+
+```text
+io(url)                                  → connect_error “Jeton manquant”
+io(url, { auth: { jeton: 'abc.def.ghi' } }) → connect_error “Jeton invalide ou expiré”
+io(url, { auth: { jeton: <vrai jeton> } }) → connect
+```
+
+还有一种常见的做法：在 `handleConnection` 里校验令牌，失败时调用 `client.disconnect()`。我们试过。客户端先收到 `connect`，以为自己连上了，接着收到 `disconnect`，原因是 `io server disconnect`，没有任何消息说明为什么。而中间件在连接**建立之前**就拒绝，并给出理由。
+
+“只在连接时校验一次”有一个后果：我们用一个有效期只有一秒的令牌连接客户端，等它过期，再发送 `village:rejoindre`。请求**被接受了**。令牌过期不会切断已经打开的 socket。如果你需要把某个玩家赶出去，比如账号被封禁了，就得自己断开他的连接。
+
+### CORS 什么都不保护
+
+在 a 节里，网关的 `cors` 选项在浏览器中放行前端，拦截其他源。后来我们又直接打开了一条 WebSocket 连接，带着 `Origin: http://mechant.example` 请求头和一个有效的令牌：它**被接受了**。CORS 是浏览器给自己定的规则；不是浏览器的程序根本不理会它。真正保护你的服务器的，是令牌。
+
+## 每个村庄三种房间
+
+每个连接上来的玩家，会根据他**有权**接收的内容进入不同的房间：
+
+| 房间 | 谁能进入 | 发送什么 |
+|---|---|---|
+| `village:12` | 所有参与者 | 白天的聊天、阶段切换、死亡 |
+| `village:12:loups` | **活着**的狼人 | 夜晚的聊天 |
+| `village:12:joueur:5` | 这个玩家的各个 socket（他可能开了两个标签页） | 只和他有关的内容 |
+
+```ts title="src/jeu/jeu.gateway.ts"
+export const salleDuVillage = (villageId: number) => `village:${villageId}`;
+export const salleDesLoups = (villageId: number) => `village:${villageId}:loups`;
+export const salleDuJoueur = (villageId: number, utilisateurId: number) => `village:${villageId}:joueur:${utilisateurId}`;
+```
+
+`village:rejoindre` 根据**数据库**来决定进入哪些房间，绝不听客户端自己怎么说：
+
+```ts title="src/jeu/jeu.gateway.ts" {3,4,5,9,10,11,13,14,15,16,17,18,30}
+@SubscribeMessage('village:rejoindre')
+async rejoindre(@ConnectedSocket() client: SocketDeJeu, @MessageBody() { villageId }: RejoindreDto): Promise<{ ok: true; donnees: EtatDuVillage }> {
+	const moi = client.data.utilisateur;
+	const participation = await this.villages.participationDe(villageId, moi.id);
+	if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+	const village = await this.villages.trouverSansParticipants(villageId);
+	if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+
+	const estLoup = participation.role === 'loup-garou' && participation.vivant;
+	await client.join([salleDuVillage(villageId), salleDuJoueur(villageId, moi.id)]);
+	if (estLoup) await client.join(salleDesLoups(villageId));
+
+	const participants = await this.villages.participantsDe(villageId);
+	const canaux: Message['canal'][] = estLoup ? ['village', 'loups'] : ['village'];
+	const derniers = await this.messages.find({
+		where: { village: { id: villageId }, canal: In(canaux) },
+		order: { id: 'DESC' },
+		take: 50,
+	});
+
+	return {
+		ok: true,
+		donnees: {
+			villageId,
+			phase: village.phase,
+			moi: { role: participation.role, vivant: participation.vivant },
+			joueurs: participants.map((p) => ({
+				pseudo: p.utilisateur.pseudo,
+				vivant: p.vivant,
+				role: p.utilisateur.id === moi.id || !p.vivant ? p.role : null,
+			})),
+			messages: derniers.reverse().map(({ id, canal, auteur, texte }) => ({ id, canal, auteur, texte })),
+		},
+	};
+}
+```
+
+- 第 3 至 5 行：身份来自中间件写入的 `client.data`，参与记录来自数据库。不属于这个村庄的玩家会被拒绝，不管他发送什么标识。
+- 第 9 至 11 行：狼人房间只对**活着**的狼人开放。角色以数据库为准：客户端没有任何办法自己选。
+- 第 13 至 18 行：确认回执包含村庄的**状态**，其中有这个玩家有权阅读的最近 50 条消息。对村民来说，绝不会有狼人的消息。读取时从最新到最旧，这样才能取到最后 50 条，然后用 `reverse()` 恢复成阅读顺序。
+- 第 30 行：和第 8 部分的 `MasquerRolesInterceptor` 规则相同：能看到自己的角色和死者的角色，其他活人的角色则是 `null`。
+
+为了让消息以后还能重新读取，我们把它们存进一张表：
+
+```ts title="src/jeu/message.entity.ts"
+export type Canal = 'village' | 'loups';
+
+@Entity('messages')
+export class Message {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@ManyToOne(() => Village, { onDelete: 'CASCADE' })
+	village: Village;
+
+	@Column({ type: 'varchar' })
+	canal: Canal;
+
+	@Column()
+	auteur: string;
+
+	@Column()
+	texte: string;
+
+	@CreateDateColumn()
+	envoyeLe: Date;
+}
+```
+
+`JeuModule` 导入 `TypeOrmModule.forFeature([Message])`。在测试数据库里，`synchronize` 会建表；对开发数据库，则要像第 5 部分那样编写迁移。
+
+## 说话，以及对谁说
+
+`EnvoyerMessageDto` 多了一个 `canal`（“频道”）字段，用 `@IsIn(['village', 'loups'])` 校验。规则在**发送的那一刻**检查：
+
+```ts title="src/jeu/jeu.gateway.ts" {6,10,11,12,13,14,16,18,19}
+@SubscribeMessage('chat:envoyer')
+async envoyer(@ConnectedSocket() client: SocketDeJeu, @MessageBody() dto: EnvoyerMessageDto): Promise<{ ok: true; donnees: MessageDeChat }> {
+	const moi = client.data.utilisateur;
+	const participation = await this.villages.participationDe(dto.villageId, moi.id);
+	if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+	if (!participation.vivant) throw new ForbiddenException('Les morts ne parlent plus');
+	const village = await this.villages.trouverSansParticipants(dto.villageId);
+	if (!village) throw new NotFoundException(`Village ${dto.villageId} introuvable`);
+
+	if (dto.canal === 'village' && village.phase !== 'jour') throw new ForbiddenException('Le village dort : c\'est la nuit');
+	if (dto.canal === 'loups') {
+		if (participation.role !== 'loup-garou') throw new ForbiddenException('Canal réservé aux loups');
+		if (village.phase !== 'nuit') throw new ForbiddenException('Les loups ne se parlent que la nuit');
+	}
+
+	const { id, canal, auteur, texte } = await this.messages.save({ village: { id: dto.villageId }, canal: dto.canal, auteur: moi.pseudo, texte: dto.texte });
+	const message = { id, canal, auteur, texte };
+	const salle = canal === 'loups' ? salleDesLoups(dto.villageId) : salleDuVillage(dto.villageId);
+	this.serveur.to(salle).emit('chat:message', message);
+	return { ok: true, donnees: message };
+}
+```
+
+- 第 6 行：死者不能再说话，在任何频道都不行。
+- 第 10 至 14 行：白天，大家对全村说话；夜晚，只有狼人之间可以交谈。
+- 第 16 行：作者是**令牌里**的昵称。客户端再也不能冒充别人说话。
+- 第 18 和 19 行：消息只发往与它的频道对应的那个房间。
+
+既然只有狼人在他们的房间里，为什么第 12 行还要检查角色？因为房间决定的是谁能**接收**，而不是谁能**发送**。没有这一行，一个村民发送 `{ canal: 'loups' }`，他虽然不在房间里，但消息照样会发进去，狼人也会读到：我们把这行去掉，验证过了。
+
+## 死者
+
+当一个玩家死亡时（第 8 部分的投票和袭击会导致死亡），数据库会记录下来，但他的 socket **仍然在各个房间里**：死去的狼人还能继续读狼人的聊天。这由网关来处理：
+
+```ts title="src/jeu/jeu.gateway.ts" {3}
+async eliminer(villageId: number, utilisateurId: number) {
+	const participation = await this.villages.eliminer(villageId, utilisateurId);
+	this.serveur.in(salleDuJoueur(villageId, utilisateurId)).socketsLeave(salleDesLoups(villageId));
+	this.serveur.to(salleDuVillage(villageId)).emit('joueur:elimine', { villageId, pseudo: participation.utilisateur.pseudo, role: participation.role });
+}
+```
+
+```ts title="src/villages/villages.service.ts"
+async eliminer(villageId: number, utilisateurId: number) {
+	const participation = await this.participationDe(villageId, utilisateurId);
+	if (!participation) throw new NotFoundException('Participation introuvable');
+	participation.vivant = false;
+	return this.participations.save(participation);
+}
+```
+
+第 3 行让这个玩家的**所有** socket（他的个人房间）离开狼人房间，不需要一个一个去找。`joueur:elimine`（“玩家:已淘汰”）这条公告会揭示死者的角色：这是游戏规则，也是第 8 部分的规则。为了拿到昵称，`participationDe` 必须加载 `utilisateur` 关系（选项 `relations: { utilisateur: true }`）。
+
+## 信息可能从哪里泄露
+
+上面的每条规则都有对应的测试，而每个测试我们都通过**故意破坏**规则验证过：去掉那一行，测试就必须失败。
+
+| 如果你去掉…… | 会泄露什么 | 失败的测试 |
+|---|---|---|
+| 进入狼人房间之前的 `if (estLoup)` | 狼人的聊天传到全村 | 夜晚，狼人收到狼人聊天，村民收不到 |
+| 发送时对角色的检查 | 村民能给狼人写消息 | 村民不能给狼人写消息 |
+| `eliminer` 里的 `socketsLeave` | 死去的狼人还能读到同伙的消息 | 被淘汰的狼人离开狼人频道 |
+| 补发消息时的频道过滤 | 重新连接的村民能读到狼人的夜聊 | 重新连接后补上错过的消息 |
+| 村庄状态里的角色隐藏 | 重新连接的玩家能看到所有人的角色 | 重新连接后补上错过的消息 |
+
+这才是编写这类测试的正确方式：如果规则消失了，测试还能通过，那它什么也保护不了（你在第 6 部分讲覆盖率时见过）。
+
+## 重新连接
+
+手机进了隧道，Wi-Fi 时断时续：连接就断了。socket.io 客户端会**自己**重新连接。但我们观察到两点：
+
+- 在服务器端，这是一个**新的** socket，**不在任何**房间里。重新连接之后发给村庄的消息，在它重新发送 `village:rejoindre` 之前，都到不了它那里；
+- 在它这样做**之前**发给村庄的消息，对它来说就丢失了：当时收不到，之后也收不到。
+
+所以前端要遵守这条规则：**每次**收到 `connect` 事件，而不只是第一次，都要重新发送 `village:rejoindre`。确认回执里有完整的状态和从数据库读出的最近消息，它会取代客户端以为自己知道的一切。补发内容遵守的规则和实时消息完全一样：一个回来的村民，并不会比一直在线时读到更多狼人夜里说的话。
+
+## 测试
+
+测试工具也丰富了：`connecter` 会带上令牌，`outils`（“工具”）用 SQL 创建玩家、村庄和参与记录，和第 8 部分一样。
+
+```ts title="test/aide.ts"
+export function connecter(url: string, jeton?: string): Promise<ClientDeJeu> {
+	const client: ClientDeJeu = io(url, { transports: ['websocket'], auth: jeton ? { jeton } : {}, reconnection: false });
+	return new Promise((resolve, reject) => {
+		client.once('connect', () => resolve(client));
+		client.once('connect_error', (erreur) => { client.close(); reject(erreur); });
+	});
+}
+
+export function outils(app: INestApplication, dataSource: DataSource) {
+	return {
+		creerJoueur: async (pseudo: string) => {
+			const [{ id }] = await dataSource.query('INSERT INTO utilisateurs (pseudo) VALUES ($1) RETURNING id', [pseudo]);
+			const jeton = await app.get(JwtService).signAsync({ sub: id, pseudo, role: 'joueur' });
+			return { id: id as number, jeton };
+		},
+		creerVillage: async (phase: 'jour' | 'nuit') => {
+			const [{ id }] = await dataSource.query('INSERT INTO villages (nom, phase) VALUES ($1, $2) RETURNING id', ['Lune Rousse', phase]);
+			return id as number;
+		},
+		faireParticiper: (villageId: number, utilisateurId: number, role: string, vivant = true) =>
+			dataSource.query('INSERT INTO participations (role, vivant, "villageId", "utilisateurId") VALUES ($1, $2, $3, $4)', [role, vivant, villageId, utilisateurId]),
+	};
+}
+```
+
+遭到拒绝时，`connecter` 会先关闭客户端，再拒绝 Promise：这样，等待这个拒绝的测试结束后，不会留下任何打开的连接。`beforeEach` 也会清空 `messages` 表：`TRUNCATE TABLE messages, participations, villages, utilisateurs RESTART IDENTITY CASCADE`。
+
+每个测试都从一场小对局开始：一个狼人、一个村民（Alice），还有一个已经死去的预言家（Clara）。
+
+```ts title="test/chat.e2e-spec.ts"
+it('refuse un client sans jeton', async () => {
+	await expect(connecter(url)).rejects.toThrow('Jeton manquant');
+});
+
+it('la nuit, le loup reçoit le chat des loups, le villageois non', async () => {
+	const { village, loup, alice } = await partie('nuit');
+	const loup2 = await o.creerJoueur('Loup2');
+	await o.faireParticiper(village, loup2.id, 'loup-garou');
+
+	const clientLoup = await ouvrir(loup.jeton);
+	const clientLoup2 = await ouvrir(loup2.jeton);
+	const clientAlice = await ouvrir(alice.jeton);
+	for (const c of [clientLoup, clientLoup2, clientAlice]) await c.emitWithAck('village:rejoindre', { villageId: village });
+	const recusParAlice: unknown[] = [];
+	clientAlice.onAny((evenement, contenu) => recusParAlice.push([evenement, contenu]));
+
+	const recu = attendre(clientLoup2, 'chat:message');
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'On mange Alice ?' });
+	expect(await recu).toMatchObject({ canal: 'loups', auteur: 'Loup', texte: 'On mange Alice ?' });
+
+	await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(recusParAlice).toEqual([]);
+});
+
+it('un loup éliminé quitte le canal des loups, et ne parle plus', async () => {
+	const { village, loup } = await partie('nuit');
+	const loup2 = await o.creerJoueur('Loup2');
+	await o.faireParticiper(village, loup2.id, 'loup-garou');
+	const clientLoup = await ouvrir(loup.jeton);
+	const clientLoup2 = await ouvrir(loup2.jeton);
+	await clientLoup.emitWithAck('village:rejoindre', { villageId: village });
+	await clientLoup2.emitWithAck('village:rejoindre', { villageId: village });
+
+	const annonce = attendre(clientLoup2, 'joueur:elimine');
+	await app.get(JeuGateway).eliminer(village, loup.id);
+	expect(await annonce).toEqual({ villageId: village, pseudo: 'Loup', role: 'loup-garou' });
+
+	const recusParLeMort: unknown[] = [];
+	clientLoup.on('chat:message', (m) => recusParLeMort.push(m));
+	await clientLoup2.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Je suis seul' });
+	expect(await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Vengez-moi' })).toEqual({
+		ok: false,
+		erreur: 'Les morts ne parlent plus',
+	});
+	expect(recusParLeMort).toEqual([]);
+});
+```
+
+`onAny` 监听**所有**事件：Alice 不应该收到任何东西，而不只是收不到 `chat:message`。在最后一个测试里，死者的那次往返（他被拒绝的尝试）充当同步点：第二个狼人的消息在这之前就发出了，所以如果它本该到达，那它已经到了。
+
+重新连接有两种测法。先 `disconnect()` 再 `connect()`，用来测试补发：
+
+```ts title="test/chat.e2e-spec.ts"
+it('rattrape les messages manqués, sans ceux des loups pour un villageois', async () => {
+	const { village, loup, alice } = await partie('jour');
+	const clientAlice = await ouvrir(alice.jeton);
+	const clientLoup = await ouvrir(loup.jeton);
+	await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	await clientLoup.emitWithAck('village:rejoindre', { villageId: village });
+
+	clientAlice.disconnect();
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'village', texte: 'Alice est partie ?' });
+	await dataSource.query('UPDATE villages SET phase = \'nuit\'');
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Cette nuit, Alice' });
+
+	clientAlice.connect();
+	await new Promise((resolve) => clientAlice.once('connect', () => resolve(null)));
+	const etat = await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(etat).toEqual({
+		ok: true,
+		donnees: {
+			villageId: village,
+			phase: 'nuit',
+			moi: { role: 'villageois', vivant: true },
+			joueurs: [
+				{ pseudo: 'Loup', vivant: true, role: null },
+				{ pseudo: 'Alice', vivant: true, role: 'villageois' },
+				{ pseudo: 'Clara', vivant: false, role: 'voyante' },
+			],
+			messages: [{ id: 1, canal: 'village', auteur: 'Loup', texte: 'Alice est partie ?' }],
+		},
+	});
+});
+```
+
+还有一次真正的断线，用来检查自动重新连接：创建这个客户端时使用 `reconnectionDelay: 50`（而不是 `reconnection: false`），然后 `clientAlice.io.engine.close()` 在它毫无准备时关闭连接，就像网络突然掉线一样。`clientAlice.io` 的 `reconnect` 事件到达后，测试会检查：**只有在**客户端重新发送了 `village:rejoindre` **之后**，它才能收到村庄的消息。
+
+<Exercices partie={11} de={4} a={6}>
+
+<Exercice numero="11.4" titre="经过身份认证的网关">
+给你的 `CommandesGateway` 加上连接中间件，使用第 7 部分的令牌。测试：没有令牌时，`connect_error` 带有 `Jeton manquant`；令牌是伪造的时，带有 `Jeton invalide ou expiré`。然后，`vendeur:suivre` 不再信任客户端：只有拥有这个卖家的账号（练习 7.14 的关系）或 `admin` 才能进入房间 `vendeur:3`。其他账号会收到 `{ ok: false, erreur: "Ce vendeur ne t'appartient pas" }`（“这个卖家不属于你”），之后也收不到这个卖家的任何 `commande:creee`。
+</Exercice>
+
+<Exercice numero="11.5" titre="各看各的明细">
+一个订单可以包含两个卖家的商品。让 `commande:creee` 只把每个卖家**自己的明细**发给他（绝不包含竞争对手的）。给 `Commande` 加上下单的账号（在 `POST /api/commandes` 里根据令牌填写，并编写迁移），让每个 socket 在连接时进入房间 `compte:<id>`，并在 `POST /api/commandes/:id/expedier` 成功时，向买家的房间发出 `commande:statut`（“订单:状态”），数据为 `{ commandeId, statut }`。用一个包含两个卖家商品的订单来测试：每个卖家只收到自己的明细，买家收到 `commande:statut`，另一个买家什么也收不到（用 `onAny` 验证）。然后去掉对明细的过滤：你的测试里应该有一个会失败。
+</Exercice>
+
+<Exercice numero="11.6" titre="补上错过的订单">
+现在，`vendeur:suivre` 的回执要返回包含该卖家商品的 `en_attente`（“待处理”）订单列表，并且只带他自己的明细。测试补发：卖家断开连接（`disconnect()`），有人下了一个订单，他重新连接（`connect()`）并再次发送 `vendeur:suivre`：这个订单就在回执里。再用 `client.io.engine.close()` 和 `reconnectionDelay: 50` 测试一次真正的断线：`reconnect` 事件之后，只有重新发送了 `vendeur:suivre`，新订单才会到达卖家。
+</Exercice>
+
+</Exercices>

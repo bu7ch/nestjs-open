@@ -1,0 +1,153 @@
+---
+title: "d · Las migraciones"
+description: "Hacer evolucionar el esquema de la base de datos de forma controlada, versionada y reversible."
+projet: loup-garou
+duree: 60
+prerequis: "Sección c (las relaciones)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Desde la sección a, `synchronize: true` mantiene tus tablas alineadas con tus entidades sin que tengas que hacer nada. Es cómodo, y ese es exactamente el problema: TypeORM aplica **cualquier diferencia** que encuentra, en cada arranque, sin preguntarte nada. Con una base que contiene datos reales, el riesgo es serio. Quita una propiedad de una entidad y, en el siguiente arranque, la columna **y sus datos** desaparecen sin avisar. Un cambio de tipo puede hacer lo mismo: en nuestras pruebas, los valores de una columna que pasó de texto a número se convirtieron en `null`. Así que una simple errata podría hacer lo mismo en producción. Una **migración** reemplaza este funcionamiento automático: es un archivo, versionado junto con tu código, que describe un cambio preciso del esquema e incluye lo necesario para deshacerlo. Lo revisas antes de aplicarlo, tu equipo también, y se ejecuta una sola vez.
+
+## Preparar la CLI
+
+La CLI de TypeORM necesita saber cómo conectarse a la base de datos, fuera de NestJS. Crea `src/data-source.ts`:
+
+```ts title="src/data-source.ts"
+import { DataSource } from 'typeorm';
+
+process.loadEnvFile();
+
+export default new DataSource({
+	type: 'postgres',
+	host: process.env.DB_HOST,
+	port: Number(process.env.DB_PORT),
+	username: process.env.DB_USER,
+	password: process.env.DB_PASSWORD,
+	database: process.env.DB_NAME,
+	entities: ['dist/**/*.entity.js'],
+	migrations: ['dist/migrations/*.js'],
+});
+```
+
+`process.loadEnvFile()` carga tu `.env` (lo incluye Node desde la versión 20.12 y, por tanto, cualquier versión LTS reciente). Fíjate en las rutas: `dist/…`. La CLI lee el JavaScript **compilado**, no el TypeScript, así que hay que compilar el proyecto antes de cada comando. Mejor automatizarlo, con cuatro scripts en `package.json`:
+
+```json title="package.json" {3-6}
+{
+	"scripts": {
+		"migration:generate": "nest build && typeorm migration:generate -d dist/data-source.js",
+		"migration:run": "nest build && typeorm migration:run -d dist/data-source.js",
+		"migration:revert": "nest build && typeorm migration:revert -d dist/data-source.js",
+		"migration:show": "nest build && typeorm migration:show -d dist/data-source.js"
+	}
+}
+```
+
+Añádelos al objeto `scripts` existente, sin reemplazarlo. Luego desactiva la sincronización automática en `AppModule`:
+
+```ts title="src/app.module.ts"
+synchronize: false,
+```
+
+## La primera migración
+
+Vuelve a empezar con una base vacía, para que TypeORM tenga que crearlo todo: `docker compose down -v` elimina el contenedor **y su volumen** (y, por tanto, todos los datos), y luego `docker compose up -d` arranca una base nueva (con Podman: `podman compose down -v` y luego `podman compose up -d`). Pídele entonces a TypeORM que compare tus entidades con la base de datos y que escriba la migración que cubre la diferencia:
+
+```bash
+npm run migration:generate -- src/migrations/CreerTables
+```
+
+El `--` separa los argumentos de `npm` de los del script: aquí, la ruta y el nombre de la migración. Aparece un archivo, con una marca de tiempo como prefijo para conservar el orden:
+
+```ts title="src/migrations/1790261259344-CreerTables.ts"
+import { MigrationInterface, QueryRunner } from "typeorm";
+
+export class CreerTables1790261259344 implements MigrationInterface {
+    name = 'CreerTables1790261259344'
+
+    public async up(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`CREATE TABLE "utilisateurs" ("id" SERIAL NOT NULL, "pseudo" character varying NOT NULL, CONSTRAINT "PK_…" PRIMARY KEY ("id"))`);
+        // … las demás tablas y luego las claves foráneas
+    }
+
+    public async down(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`DROP TABLE "utilisateurs"`);
+        // … en orden inverso
+    }
+}
+```
+
+`up` aplica el cambio, `down` lo deshace. Son consultas SQL sin más: léelas, de eso se trata. Aplica la migración:
+
+```bash
+npm run migration:run
+```
+
+Ahora las tablas existen, además de una tabla `migrations`: TypeORM anota en ella qué migraciones ya se han ejecutado, para no repetir nunca la misma. Vuelve a arrancar el servidor: arranca como antes, pero ahora es la migración la que ha creado el esquema.
+
+Una consecuencia que debes conocer: si olvidas `migration:run` en una base vacía, el servidor arranca **sin quejarse**, y la primera petición falla con `relation "utilisateurs" does not exist`. Sin `synchronize`, nadie crea las tablas por ti.
+
+## Hacer evolucionar el esquema
+
+Una aldea tiene una fase: día o noche. Añádela a la entidad:
+
+```ts title="src/villages/village.entity.ts"
+export type Phase = 'jour' | 'nuit';
+
+	@Column({ type: 'varchar', default: 'jour' })
+	phase: Phase;
+```
+
+Con el tipo `Phase` (`'jour'` o `'nuit'`, nada más), TypeScript rechaza cualquier otro valor: lo volverás a ver en los guards de la parte 8. `type: 'varchar'` le dice a TypeORM qué columna crear, para no depender de lo que deduzca de un tipo unión.
+
+Genera la migración, con un nombre que diga lo que hace:
+
+```bash
+npm run migration:generate -- src/migrations/AjouterPhaseAuVillage
+```
+
+Solo contiene la diferencia, ni un byte más:
+
+```ts
+await queryRunner.query(`ALTER TABLE "villages" ADD "phase" character varying NOT NULL DEFAULT 'jour'`);
+```
+
+Como la columna tiene un `default`, las aldeas que ya están en la base de datos reciben `'jour'`: no se pierde ninguna fila y ninguna se queda sin valor. Sin `default`, la migración fallaría: la base de datos se niega a añadir una columna obligatoria a una tabla que ya contiene filas, con `column "phase" of relation "villages" contains null values`. Aplícala con `npm run migration:run`.
+
+Vuelve a lanzar `migration:generate` sin haber cambiado nada, y TypeORM se niega a crear un archivo vacío: `No changes in database schema were found - cannot generate a migration.`
+
+## Deshacer, y ver en qué punto estás
+
+```bash
+npm run migration:revert   # deshace la última migración ejecutada (ejecuta su `down`)
+npm run migration:show     # lista las migraciones: [X] aplicada, [ ] todavía no
+```
+
+Después de un `revert`, la columna `phase` ha desaparecido de la tabla, pero las aldeas están intactas, y `migration:show` muestra `[ ] AjouterPhaseAuVillage`. Un nuevo `migration:run` la vuelve a poner.
+
+Tres reglas para trabajar con ellas:
+
+1. **Una migración ya aplicada nunca se modifica.** Para corregir, se escribe una migración nueva. Si no, tu base de datos y la de tus compañeros dejan de contar la misma historia.
+2. **Las migraciones van en los commits, junto con el código.** Son las que permiten recrear la base de datos desde cero, en otra máquina o en producción.
+3. **En producción solo se ejecuta `migration:run`**, nunca `synchronize`. Volveremos a ello en la parte 10.
+
+<Exercices partie={5} de={14} a={16}>
+
+<Exercice numero="5.14" titre="Pasar a las migraciones">
+En tu marketplace: desactiva `synchronize`, escribe `src/data-source.ts` y añade los cuatro scripts `migration:*`. Vuelve a empezar con una base vacía (`docker compose down -v` y luego `up -d`), genera una primera migración `CreerTables` que cree las cinco tablas y ejecútala. Comprueba con `\dt` que existen las tablas y la tabla `migrations`, y que el servidor vuelve a arrancar con normalidad.
+</Exercice>
+
+<Exercice numero="5.15" titre="Añadir una columna sin perder nada">
+Crea algunos productos. Añade a `Produit` una columna `actif` (activo; booleana, `default: true`), genera la migración correspondiente, lee el SQL que contiene y ejecútala. Comprueba que los productos ya creados están todos en `actif`. Luego vuelve a lanzar `migration:generate` sin cambiar nada: anota el mensaje.
+</Exercice>
+
+<Exercice numero="5.16" titre="Deshacer y volver a ejecutar">
+Deshaz tu migración con `migration:revert`: la columna `actif` debe desaparecer y los productos deben seguir ahí. Consulta `migration:show` y vuelve a ejecutar la migración. Por último, observa el peligro del que habla esta sección, con datos desechables: vuelve a poner `synchronize: true`, quita la propiedad `actif` de `Produit`, reinicia el servidor y comprueba con `\d produits` que la columna ha desaparecido, sin migración y sin avisar. Vuelve a poner la propiedad, reinicia otra vez (la columna vuelve, con su valor por defecto) y deja de nuevo `synchronize` en `false`.
+</Exercice>
+
+</Exercices>

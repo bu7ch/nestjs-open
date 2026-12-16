@@ -1,0 +1,243 @@
+---
+title: "c · Routen schützen"
+description: "Ein Guard, der das Token in der ganzen Anwendung prüft, mit öffentlichen Routen als Ausnahme."
+projet: loup-garou
+duree: 65
+prerequis: "Abschnitt b (Registrierung und Anmeldung)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Der Client hat jetzt ein Token. Nun müssen wir es auch verlangen: Für jede geschützte Route müssen wir den Header `Authorization` lesen, das Token prüfen und die Anfrage ablehnen, noch bevor deine Controller-Methode ausgeführt wird. Das ist die Aufgabe eines **Guards** („Wächter“).
+
+Ein Guard ist eine Klasse, die `CanActivate` implementiert. NestJS ruft ihn **vor** dem Controller auf: Gibt er `true` zurück, läuft die Anfrage weiter. Wirft er eine Exception, ist dort Schluss, mit dem Statuscode der Exception. Du erkennst die Idee der Middleware aus Teil 2 wieder (Code, der sich vor deine Route schiebt), nur strukturierter: Ein Guard weiß zum Beispiel, welche Methode welches Controllers gleich aufgerufen wird.
+
+## Standardmäßig sicher
+
+Wir könnten `@UseGuards(AuthGuard)` an jeden geschützten Controller schreiben. Das Risiko: eine Route zu vergessen und sie für alle zu öffnen, ohne dass irgendetwas darauf hinweist. Wir drehen die Logik deshalb um: Der Guard gilt für **die ganze Anwendung**, und die offenen Routen müssen ausdrücklich markiert werden.
+
+Diese Markierung übernimmt ein eigener Decorator, gebaut mit `SetMetadata`, das eine Information an eine Methode oder eine Klasse heftet:
+
+```ts title="src/auth/public.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+
+export const EST_PUBLIC = 'estPublic';
+export const Public = () => SetMetadata(EST_PUBLIC, true);
+```
+
+Zwei kleine Typen beschreiben, was der Guard an der Anfrage ablegt:
+
+```ts title="src/auth/types.ts"
+import type { Request } from 'express';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+
+export interface PayloadJwt {
+	sub: number;
+	pseudo: string;
+	role: Role;
+}
+
+export interface UtilisateurCourantDonnees {
+	id: number;
+	pseudo: string;
+	role: Role;
+}
+
+export type RequeteAuthentifiee = Request & { utilisateur?: UtilisateurCourantDonnees };
+```
+
+`import type` taucht wieder auf: Diese Typen existieren nur beim Kompilieren, und TypeScript verlangt diese Form, sobald ein importierter Typ in einer Signatur mit Decorator verwendet wird (Teil 5, Abschnitt c).
+
+## Der Guard
+
+```ts title="src/auth/auth.guard.ts" {15,16,19,20,23,24}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { EST_PUBLIC } from './public.decorator.js';
+import type { PayloadJwt, RequeteAuthentifiee } from './types.js';
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly reflector: Reflector,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+		if (estPublic) return true;
+
+		const requete = contexte.switchToHttp().getRequest<RequeteAuthentifiee>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		try {
+			const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+			requete.utilisateur = { id: payload.sub, pseudo: payload.pseudo, role: payload.role };
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+		return true;
+	}
+}
+```
+
+- Zeilen 15 und 16: Der `Reflector` liest die Markierung `@Public()`, zuerst an der Methode, dann an der Klasse (`getAllAndOverride`). Eine öffentliche Route kommt ohne jede Prüfung durch.
+- Zeilen 19 und 20: Erwartet wird ein Token in der Form `Authorization: Bearer <jeton>` (`jeton` heißt „Token“). Sonst gibt es `401`.
+- Zeile 23: `verifyAsync` kontrolliert die Signatur **und** den Ablauf und wirft einen der Fehler aus der Tabelle in Abschnitt b. In der Antwort unterscheiden wir die Ursachen nicht: Dem Client genügt `Jeton invalide ou expiré` („Token ungültig oder abgelaufen“).
+- Zeile 24: Wenn alles in Ordnung ist, **legt der Guard die Identität an der Anfrage ab**, wo die Controller-Methoden sie lesen können.
+
+Damit er überall gilt, registrieren wir ihn als speziellen Provider, `APP_GUARD`, im `AuthModule`:
+
+```ts title="src/auth/auth.module.ts" {1,9}
+import { APP_GUARD } from '@nestjs/core';
+// … weitere Importe
+
+@Module({
+	imports: [UtilisateursModule, JwtModule.registerAsync({ /* … */ })],
+	controllers: [AuthController],
+	providers: [
+		AuthService,
+		{ provide: APP_GUARD, useClass: AuthGuard },
+	],
+})
+export class AuthModule {}
+```
+
+`APP_GUARD` macht aus `AuthGuard` einen **globalen** Guard, der trotzdem von der Dependency Injection profitiert (er bekommt `JwtService` und `Reflector`). Die beiden Routen, die offen bleiben müssen, werden markiert:
+
+```ts title="src/auth/auth.controller.ts" {1,5}
+@Public()
+@Post('inscription')
+inscrire(@Body() dto: InscriptionDto) { /* … */ }
+
+@Public()
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+## Wissen, wer aufruft
+
+Eine Controller-Methode will oft wissen, wer der aktuelle Benutzer ist. Statt mit dem Request-Objekt zu hantieren, schreiben wir einen **Parameter-Decorator**:
+
+```ts title="src/auth/utilisateur-courant.decorator.ts"
+import { createParamDecorator, ExecutionContext } from '@nestjs/common';
+import type { RequeteAuthentifiee } from './types.js';
+
+export const UtilisateurCourant = createParamDecorator((_donnees: unknown, contexte: ExecutionContext) => {
+	return contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur;
+});
+```
+
+```ts title="src/auth/auth.controller.ts"
+@Get('moi')
+moi(@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return this.authService.profil(utilisateur.id);
+}
+```
+
+`profil` liest den Benutzer mit `trouverParId` („nach ID finden“) neu aus der Datenbank, ohne besonderes `select`: Dank `select: false` aus Abschnitt a wird `motDePasseHache` nicht geladen und erscheint deshalb nie in der Antwort. Das Ergebnis mit `curl`:
+
+```text
+GET /api/auth/moi                                     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer abc)        → 401 {"message":"Jeton invalide ou expiré", …}
+GET /api/auth/moi  (Authorization: Basic <Token>)     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer <echtes Token>) → 200 {"id":1,"pseudo":"LouveGrise","role":"joueur"}
+```
+
+## End-to-End testen
+
+Ein Guard wird mit echten Anfragen getestet, wie in Teil 6, Abschnitt c. Die Tests aus Teil 6 dienen als Vorlage: `configurerApp`, die Testdatenbank, ein `TRUNCATE` vor jedem Test.
+
+```ts title="test/auth.e2e-spec.ts"
+describe('Auth (e2e)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	const http = () => request(app.getHttpServer());
+	const inscrire = (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') =>
+		http().post('/api/auth/inscription').send({ pseudo, motDePasse });
+	const connecter = async (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') => {
+		const reponse = await http().post('/api/auth/connexion').send({ pseudo, motDePasse });
+		return reponse.body.accessToken as string;
+	};
+
+	// beforeAll: Anwendung + dataSource, beforeEach: TRUNCATE, afterAll: app.close()
+
+	describe('GET /api/auth/moi', () => {
+		it('refuse une requête sans jeton', async () => {
+			await http().get('/api/auth/moi').expect(401);
+		});
+
+		it('renvoie le profil avec un jeton valide, sans le hachage', async () => {
+			await inscrire();
+			const jeton = await connecter();
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+			expect(reponse.body).toEqual({ id: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+
+		it('refuse un jeton falsifié', async () => {
+			await inscrire();
+			const [entete, , signature] = (await connecter()).split('.');
+			const faux = Buffer.from(JSON.stringify({ sub: 1, pseudo: 'LouveGrise', role: 'admin' })).toString('base64url');
+			await http().get('/api/auth/moi').set('Authorization', `Bearer ${entete}.${faux}.${signature}`).expect(401);
+		});
+
+		it('refuse un jeton expiré', async () => {
+			await inscrire();
+			const expire = await app.get(JwtService).signAsync({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' }, { expiresIn: -10 });
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${expire}`).expect(401);
+			expect(reponse.body.message).toBe('Jeton invalide ou expiré');
+		});
+	});
+});
+```
+
+Das gefälschte Token behält Header und Signatur eines echten Tokens, aber sein Inhalt behauptet `role: 'admin'`: Genau diesen Angriff soll die Signatur aufhalten, und der Test beweist, dass sie es tut.
+
+Drei Fallen, in die wir beim Schreiben dieser Tests alle getappt sind, solltest du kennen.
+
+**Ein `await` mitten in einer Anfrage.** Schreibst du das:
+
+```ts
+await http().get('/api/auth/moi').set('Authorization', await connecter()).expect(200);
+```
+
+dann scheitert der Test mit `Error: ECONNREFUSED: Connection refused`. Supertest öffnet seinen Port, sobald die Anfrage **gebaut** wird, `http().get(…)`, und schließt ihn, sobald keine Anfrage mehr **gerade gesendet wird**: Eine gebaute, aber noch nicht gesendete Anfrage zählt nicht. Während wir auf `connecter()` („anmelden“) warten, wird die Anmeldeanfrage fertig und schließt damit den Port: Die erste Anfrage hat keinen Server mehr. Die Regel: Hole das Token **vorher** in eine Variable und baue dann die Anfrage, wie in den Tests oben.
+
+**Der in `main.ts` deklarierte Guard.** Registriere ihn mit `app.useGlobalGuards(...)` in `main.ts` statt mit `APP_GUARD`, und alle Tests, die die Authentifizierung prüfen, schlagen fehl:
+
+```text
+Error: expected 401 "Unauthorized", got 500 "Internal Server Error"
+Error: expected 200 "OK", got 500 "Internal Server Error"
+```
+
+Ein Test erzeugt seine eigene Anwendung, ohne `main.ts` zu durchlaufen (Teil 6, Abschnitt c): Der Guard existiert dort nicht, die Anfrage erreicht den Controller ohne Identität, und der stürzt beim Lesen von `utilisateur.id` ab. `APP_GUARD` dagegen wird in einem **Modul** deklariert und ist daher überall vorhanden, auch in den Tests. Das ist ein Grund, es vorzuziehen.
+
+**Ein `TRUNCATE`, das sich weigert.** Sobald eine andere Tabelle über einen Fremdschlüssel auf `utilisateurs` verweist (die Teilnahmen aus Teil 5), scheitert `TRUNCATE TABLE utilisateurs` mit `cannot truncate a table referenced in a foreign key constraint`. Nenne alle betroffenen Tabellen im selben Befehl: `TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY`.
+
+<Exercices partie={7} de={8} a={11}>
+
+<Exercice numero="7.8" titre="Ein globaler Guard">
+Schreibe `AuthGuard` und den Decorator `@Public()` und registriere den Guard mit `APP_GUARD`. Markiere Registrierung und Anmeldung als öffentlich. Prüfe mit `curl`, dass `GET /api/produits` (und alle anderen Routen deines Marktplatzes) ohne Token jetzt mit `401` antwortet. Deine Tests aus Teil 6 schlagen nun fehl, und das ist normal: Passe sie so an, dass sie sich zuerst anmelden.
+</Exercice>
+
+<Exercice numero="7.9" titre="Wer bin ich?">
+Schreibe den Decorator `@CompteCourant()` („aktuelles Konto“) und die Route `GET /api/auth/moi`, die `{ id, email, role }` aus der Datenbank zurückgibt. Prüfe, dass die Antwort nie `motDePasseHache` enthält, auch wenn du der Entity ein Feld hinzufügst.
+</Exercice>
+
+<Exercice numero="7.10" titre="Den Guard End-to-End testen">
+Schreibe den E2E-Test der Route `moi` („ich“): ohne Token, mit einem gefälschten Token (Inhalt geändert, Signatur beibehalten), mit einem abgelaufenen Token (`expiresIn: -10`) und mit einem gültigen Token. Stelle dann die Supertest-Falle absichtlich nach: Setze ein `await connecter()` in `.set('Authorization', …)`, notiere den genauen Fehler und behebe ihn, indem du das Token in eine Variable auslagerst.
+</Exercice>
+
+<Exercice numero="7.11" titre="Der Guard in main.ts, absichtlich">
+Ersetze `APP_GUARD` durch `app.useGlobalGuards(app.get(AuthGuard))` in `main.ts` (der Guard wird dann zu einem einfachen Provider von `AuthModule`). Starte `npm run test:e2e`: Notiere, welche Statuscodes du anstelle der `401` bekommst, und erkläre, warum. Stelle `APP_GUARD` wieder her.
+</Exercice>
+
+</Exercices>

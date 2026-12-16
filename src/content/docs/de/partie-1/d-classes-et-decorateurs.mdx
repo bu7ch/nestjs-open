@@ -1,0 +1,116 @@
+---
+title: "d · TypeScript, Klassen und Decorators"
+description: "Klassen, implementierte Interfaces und eine erste Begegnung mit Decorators."
+duree: 40
+prerequis: "Abschnitt c (TypeScript, die Grundlagen)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Zwei letzte Konzepte, bevor wir in NestJS eintauchen: Klassen und die Decorators, die sie im Framework überall begleiten. Wir bauen ein einziges Beispiel Schritt für Schritt auf und geben ihm jedes Mal eine neue Fähigkeit.
+
+## Klassen
+
+Eine Klasse bündelt Daten und die Funktionen, die mit ihnen arbeiten. TypeScript bringt eine sehr praktische Kurzschreibweise mit: Du kannst eine Eigenschaft direkt in den Parametern des Konstruktors deklarieren und zuweisen.
+
+```ts
+class Village {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+}
+
+const luneRousse = new Village('Lune Rousse');
+luneRousse.ajouterJoueur('Clémence');
+luneRousse.joueurs; // ['Clémence']
+```
+
+`public nom: string` erledigt drei Dinge in einer Zeile: Es deklariert die Eigenschaft, gibt ihr einen Typ und weist ihr das Argument zu, das der Konstruktor erhält. Ohne diese Kurzschreibweise müsstest du `this.nom = nom;` selbst in den Konstruktor schreiben.
+
+## Ein Interface implementieren
+
+Eine Klasse kann ein Interface **implementieren**: TypeScript prüft dann, ob sie wirklich alle erwarteten Felder und Methoden hat. Geben wir `Village` diese Fähigkeit:
+
+```ts
+interface Presentable {
+	presenter(): string;
+}
+
+class Village implements Presentable {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+
+	presenter(): string {
+		return `${this.nom} (${this.joueurs.length} joueurs)`;
+	}
+}
+```
+
+Wenn du `presenter()` aus der Klasse entfernst, weigert sich TypeScript zu kompilieren: Sie erfüllt das Interface nicht mehr, das sie angeblich implementiert.
+
+## Decorators
+
+Ein **Decorator** ist eine Funktion mit vorangestelltem `@`, die auf eine Klasse, eine Methode oder eine Eigenschaft angewendet wird. Er kann das, was er dekoriert, beobachten oder verändern, ohne dessen Code anzufassen. Geben wir `Village` einen:
+
+```ts
+function Journal() {
+	return function (classe: any) {
+		console.log(`Classe chargée : ${classe.name}`);
+	};
+}
+
+@Journal()
+class Village implements Presentable {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+
+	presenter(): string {
+		return `${this.nom} (${this.joueurs.length} joueurs)`;
+	}
+}
+// gibt hier schon aus: Classe chargée : Village
+
+new Village('Lune Rousse');
+```
+
+`Journal()` ist eine **Decorator-Factory**: eine Funktion, die den Decorator zurückgibt, der tatsächlich angewendet wird. Deshalb schreibst du `@Journal()` mit Klammern und nicht nur `@Journal`.
+
+Achte darauf, wo der Kommentar steht: Die Meldung erscheint, sobald die Klasse **deklariert** wird, also beim Laden der Datei – nicht bei jedem `new Village(...)`. Ein Klassen-Decorator beobachtet die Deklaration, nicht die Instanzen, die man später daraus erzeugt.
+
+Decorators gehören zur Sprache: Für das Beispiel oben musst du in `tsconfig.json` nichts aktivieren. NestJS aktiviert in seiner eigenen trotzdem zwei Optionen, `experimentalDecorators` und `emitDecoratorMetadata`, damit seine Decorators den Typ deiner Abhängigkeiten automatisch erkennen – in einem mit der NestJS-CLI erstellten Projekt sind sie schon aktiv, du musst also nichts tun, wenn es so weit ist.
+
+Einen so einfachen Decorator wirst du in echtem Code nie sehen, aber das Prinzip ist genau das, das dir ab Teil 3 bei NestJS begegnet: `@Controller('api/villages')` oder `@Injectable()` sind Decorators, nur ausgefeilter. Das Framework liest sie, um zu wissen, wie es deine Anwendung zusammensetzen soll.
+
+<Exercices partie={1} de={12} a={14}>
+
+<Exercice numero="1.12" titre="Eine Klasse für Spieler">
+Schreibe ein Interface `JoueurDonnees` mit `pseudo: string` und `role: string | null`. Schreibe dann eine Klasse `Joueur`, die es implementiert, mit `pseudo` und `role` als Eigenschaften im Konstruktor (die Kurzschreibweise `public`) und einer Methode `estVivant(): boolean` („ist am Leben“), die `true` zurückgibt (vorerst sind alle Spieler am Leben).
+</Exercice>
+
+<Exercice numero="1.13" titre="Einen Decorator anwenden">
+Wende den Decorator `Journal()` aus der Lektion auf deine Klasse `Joueur` aus der vorigen Übung an. Prüfe in der Konsole, dass die Meldung schon beim Ausführen der Datei erscheint – noch bevor du eine Instanz erzeugst.
+</Exercice>
+
+<Exercice numero="1.14" titre="Einen eigenen Decorator schreiben">
+Jetzt schreibst du selbst einen Decorator nach dem Vorbild von `Journal()`. Schreibe `Horodate()` („mit Zeitstempel“), der `Déclarée à` und dahinter die Uhrzeit (`new Date().toLocaleTimeString()`) ausgibt, sobald die Klasse deklariert wird. Wende ihn zusätzlich zu `@Journal()` auf deine Klasse `Joueur` an – eine Klasse darf ohne Weiteres mehrere Decorators haben.
+</Exercice>
+
+</Exercices>

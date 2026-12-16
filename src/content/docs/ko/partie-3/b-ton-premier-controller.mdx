@@ -1,0 +1,86 @@
+---
+title: "b · 첫 컨트롤러"
+description: "@Controller, @Get, @Param, @Query: res.json()을 한 번도 부르지 않는 라우팅."
+projet: loup-garou
+duree: 40
+prerequis: "섹션 a (NestJS 설치하기)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**컨트롤러**(controller)는 같은 도메인의 라우트를 한데 모아요. `@Controller('api/villages')`는 모든 라우트에 공통으로 붙는 접두사를 정해요. 각 메서드는 `@Get()` 같은 데코레이터를 붙이면 라우트가 돼요.
+
+```ts title="src/villages/villages.controller.ts"
+import { Controller, Get } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Controller('api/villages')
+export class VillagesController {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	@Get()
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+}
+```
+
+파트 2의 Express와 비교해 보세요. `res.json(...)`도 없고, 직접 쓰는 헤더도 없어요. 값을 **반환**하면 NestJS가 알아서 JSON으로 바꿔요. 이 컨트롤러가 동작하려면 `AppModule`의 `controllers`에 추가해야 해요(`npx nest g controller villages`로 생성하면 자동으로 추가돼요).
+
+## URL 매개변수
+
+`@Param('id')`는 경로의 `:id` 부분을 꺼내 인자로 바로 넣어 줘요. `req.params`를 직접 읽을 필요가 없어요.
+
+```ts
+import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
+
+@Get(':id')
+trouverUn(@Param('id') id: string): Village {
+	const village = this.villages.find((v) => v.id === id);
+	if (!village) throw new NotFoundException('Village introuvable');
+	return village;
+}
+```
+
+`NotFoundException`은 NestJS가 제공하는 클래스예요. `throw`로 던지기만 하면 상태 코드 `404`와 JSON 본문 `{ "message": "...", "statusCode": 404 }`가 응답으로 나가요. `res.status(404)`를 쓸 필요가 없어요. NestJS에는 흔한 HTTP 오류 코드마다 이런 클래스가 있어요(`BadRequestException`, `ForbiddenException`…).
+
+## 쿼리 문자열의 값
+
+`@Query('...')`는 `?cle=valeur`("키=값")에 대해 같은 일을 해요.
+
+```ts
+import { Query } from '@nestjs/common';
+
+@Get()
+trouverTous(@Query('tri') tri?: string): Village[] {
+	if (tri === 'nom') return [...this.villages].sort((a, b) => a.nom.localeCompare(b.nom));
+	return this.villages;
+}
+```
+
+<Exercices partie={3} de={4} a={6}>
+
+<Exercice numero="3.4" titre="상품 컨트롤러">
+`ProduitsController`("상품 컨트롤러")를 생성하고(`npx nest g controller produits`), 메모리에 상품 배열을 두세요(`id`, `nom`, `categorie`). 배열 전체를 돌려주는 `GET /api/produits`를 추가하세요.
+</Exercice>
+
+<Exercice numero="3.5" titre="특정 상품 하나">
+`@Param('id')`를 써서 `GET /api/produits/:id`를 추가하세요. 해당하는 상품이 없으면 `NotFoundException`을 던지세요.
+</Exercice>
+
+<Exercice numero="3.6" titre="카테고리로 필터링하기">
+`@Query('categorie')`를 써서 `GET /api/produits`가 `?categorie=...`를 지원하게 하세요. 카테고리가 주어지면 그 카테고리의 상품만 돌려주세요.
+</Exercice>
+
+</Exercices>

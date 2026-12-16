@@ -1,0 +1,45 @@
+---
+title: "a · Web 是如何工作的"
+description: "客户端、服务器、HTTP 和 JSON。"
+duree: 30
+prerequis: "除了课程本身的学习前提，不需要别的。只要在旁边打开浏览器和终端就好。"
+exercices: 2
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+当你在浏览器里输入一个地址时，浏览器会向服务器发送一个 **HTTP 请求**。服务器则返回一个 **HTTP 响应**。整门课程都建立在这一来一回之上。
+
+```http
+GET /api/villages HTTP/1.1
+Host: localhost:3000
+Accept: application/json
+```
+
+服务器返回一个状态码（`200`：一切正常），在这个例子里还有一段 **JSON**。在服务器这边，用 NestJS 写的话，产生这个响应的方法大致长这样。真正干活的是高亮的两行：先读取请求的是哪个村庄，再把它返回。
+
+```ts title="src/villages/villages.controller.ts" {6,7}
+import { Controller, Get, Param } from '@nestjs/common';
+
+@Controller('api/villages')
+export class VillagesController {
+  @Get(':id')
+  trouverUn(@Param('id') id: string) {
+    return { id, phase: 'nuit', tour: 3 }; // NestJS 会把它转换成 JSON
+  }
+}
+```
+
+别慌：你会在第 3 部分写出自己的第一个控制器。现在只要记住“先请求，后响应”这个过程。
+
+<Exercices partie={0} de={1} a={2} test={false}>
+	<Exercice numero="0.1" titre="观察一个请求">
+		打开浏览器的开发者工具（“网络”标签页），然后随便刷新一个网页。记下第一个请求的方法、URL 和状态码。
+	</Exercice>
+	<Exercice numero="0.2" titre="亲手发出第一个请求">
+		用 `curl` 获取 `https://api.github.com/users/octocat`，并在返回的 JSON 中找到 `login` 和 `public_repos` 字段。
+	</Exercice>
+</Exercices>

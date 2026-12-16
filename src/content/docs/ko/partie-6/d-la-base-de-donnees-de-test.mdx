@@ -1,0 +1,251 @@
+---
+title: "d · 테스트용 데이터베이스"
+description: "진짜 데이터는 절대 건드리지 않고, 진짜 PostgreSQL로 E2E 테스트하기."
+projet: loup-garou
+duree: 65
+prerequis: "섹션 c (E2E 테스트)와 파트 5."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+섹션 b의 테스트 더블은 SQL 쿼리가 정말 동작하는지 알려 주지 않아요. 알아내려면 진짜 PostgreSQL이 필요해요. 하지만 개발용 데이터베이스에 쓰는 테스트는 그곳을 어지럽히고, 테이블을 **비우는** 테스트(곧 작성할 거예요)는 데이터를 다 지워 버려요. 그래서 테스트 전용 데이터베이스를 따로 써요. 언제든 미련 없이 없애고 다시 만들 수 있어요.
+
+파트 5의 컨테이너에서 기존 데이터베이스 옆에 하나 더 만드세요.
+
+```bash
+docker compose exec db psql -U loupgarou -d loupgarou -c 'CREATE DATABASE loupgarou_test;'
+```
+
+## 테스트용 설정
+
+Vitest는 실행될 때 `NODE_ENV=test`를 설정해요. 이를 이용해 환경 파일을 골라요. 평소에는 `.env`, 테스트할 때는 `.env.test`예요.
+
+```bash title=".env.test"
+PORT=3001
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=loupgarou
+DB_PASSWORD=loupgarou
+DB_NAME=loupgarou_test
+NOMBRE_MAX_VILLAGES=50
+```
+
+`.env.test` 파일은 `.env`를 **대신해요**. 그러니 파트 4의 검증이 요구하는 변수(여기서는 `NOMBRE_MAX_VILLAGES`)를 포함해 애플리케이션에 필요한 모든 변수가 들어 있어야 해요. 하나라도 빠지면 테스트가 `property NOMBRE_MAX_VILLAGES has failed the following constraints`로 실패하고, 이어서 헷갈리는 메시지 `Cannot read properties of undefined (reading 'close')`가 나와요. 뒤의 메시지는 애플리케이션이 시작조차 못 해서 생긴 결과일 뿐이에요.
+
+```ts title="src/app.module.ts" {3,8,10,11,21,22}
+ConfigModule.forRoot({
+	isGlobal: true,
+	envFilePath: process.env.NODE_ENV === 'test' ? '.env.test' : '.env',
+}),
+TypeOrmModule.forRootAsync({
+	inject: [ConfigService],
+	useFactory: (config: ConfigService) => {
+		const enTest = process.env.NODE_ENV === 'test';
+		const base = String(config.get('DB_NAME'));
+		if (enTest && !base.endsWith('_test')) {
+			throw new Error(`Base « ${base} » refusée en test : son nom doit finir par _test`);
+		}
+		return {
+			type: 'postgres' as const,
+			host: config.get('DB_HOST'),
+			port: config.get('DB_PORT'),
+			username: config.get('DB_USER'),
+			password: config.get('DB_PASSWORD'),
+			database: base,
+			autoLoadEntities: true,
+			synchronize: enTest,
+			dropSchema: enTest,
+		};
+	},
+}),
+```
+
+- 3번째 줄: 상황에 맞는 `.env` 파일을 골라요.
+- 21~22번째 줄: 테스트할 때만, 애플리케이션이 시작되면 `dropSchema`가 **모든 테이블**을 삭제하고 `synchronize`가 엔티티에 맞춰 다시 만들어요. 그래서 테스트를 실행할 때마다 새 스키마에서 시작해요. (파트 5, 섹션 d에서 말한 위험에도 불구하고 여기서 `synchronize`를 쓰는 이유는 테스트용 데이터베이스가 버려도 되는 것이기 때문이에요. 대신 마이그레이션은 테스트하지 못해요.)
+- 10~11번째 줄: **안전장치**예요. 엉뚱한 데이터베이스에 `dropSchema`를 실행하면 모든 데이터를 잃어요. 환경 변수 하나만 잘못 설정해도 일어날 수 있는 일이에요. 데이터베이스 이름이 `_test`로 끝나지 않으면 애플리케이션은 아무것도 건드리기 전에 시작을 거부해요. `DB_NAME=loupgarou npm run test:e2e`로 테스트를 실행해 보세요. `Base « loupgarou » refusée en test`("테스트에서 데이터베이스 loupgarou가 거부됨") 오류가 나오고, 개발용 데이터베이스의 테이블은 그대로 남아 있어요.
+
+## 테스트할 라우트
+
+데이터베이스를 쓰는 테스트를 하려면 데이터베이스를 쓰는 라우트가 필요해요. 파트 5의 `VillagesService`에 컨트롤러를 붙이고, 파트 4에서처럼 검증되는 DTO를 쓸게요.
+
+```ts title="src/villages/dto/rejoindre-village.dto.ts"
+import { IsIn, IsInt } from 'class-validator';
+
+export class RejoindreVillageDto {
+	@IsInt()
+	utilisateurId: number;
+
+	@IsIn(['loup-garou', 'villageois', 'voyante'])
+	role: string;
+}
+```
+
+```ts title="src/villages/villages.controller.ts"
+import { Body, Controller, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+import { RejoindreVillageDto } from './dto/rejoindre-village.dto.js';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		return this.villagesService.creer(dto.nom);
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id', ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Post(':id/rejoindre')
+	rejoindre(@Param('id', ParseIntPipe) id: number, @Body() dto: RejoindreVillageDto) {
+		return this.villagesService.rejoindre(id, dto.utilisateurId, dto.role);
+	}
+}
+```
+
+`CreerVillageDto`("마을 생성 DTO")는 `nom`이 비어 있지 않은지 검증해요. 테스트 중에 플레이어를 만들 수 있도록, 작은 `UtilisateursController`가 `POST /api/utilisateurs`를 제공해요(비어 있지 않은 `pseudo`가 필요해요).
+
+## 테스트
+
+```ts title="test/villages.e2e-spec.ts" {13,17,21}
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module.js';
+import { configurerApp } from '../src/configurer-app.js';
+
+describe('Villages (e2e, avec la vraie base)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+		app = module.createNestApplication();
+		configurerApp(app);
+		await app.init();
+		dataSource = app.get(DataSource);
+	});
+
+	beforeEach(async () => {
+		await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('crée un village, puis le relit', async () => {
+		const creation = await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' }).expect(201);
+		expect(creation.body).toMatchObject({ id: 1, nom: 'Lune Rousse' });
+
+		const lecture = await request(app.getHttpServer()).get('/api/villages/1').expect(200);
+		expect(lecture.body).toEqual({ id: 1, nom: 'Lune Rousse', participations: [] });
+	});
+
+	it('fait rejoindre un joueur, avec son pseudo dans la réponse', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		await request(app.getHttpServer()).post('/api/utilisateurs').send({ pseudo: 'LouveGrise' });
+
+		await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 1, role: 'loup-garou' })
+			.expect(201);
+
+		const lecture = await request(app.getHttpServer()).get('/api/villages/1').expect(200);
+		expect(lecture.body.participations).toHaveLength(1);
+		expect(lecture.body.participations[0]).toMatchObject({
+			role: 'loup-garou',
+			vivant: true,
+			utilisateur: { pseudo: 'LouveGrise' },
+		});
+	});
+
+	it('répond 404 pour un village inconnu', async () => {
+		await request(app.getHttpServer()).get('/api/villages/99').expect(404);
+	});
+
+	it('répond 404 si l\'utilisateur n\'existe pas, et n\'écrit rien', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 42, role: 'voyante' })
+			.expect(404);
+
+		const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM participations');
+		expect(total).toBe(0);
+	});
+
+	it('répond 400 pour un rôle inconnu', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		const reponse = await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 1, role: 'sorcière' })
+			.expect(400);
+		expect(reponse.body.message[0]).toContain('role must be one of the following values');
+	});
+});
+```
+
+이번에는 테스트가 `AppModule`을 가져와요. 애플리케이션 전체가 진짜 데이터베이스 연결과 함께 들어온다는 뜻이에요. 새로운 줄이 세 개 있어요.
+
+- 13번째 줄: 모듈 하나 대신 `AppModule`을 써요.
+- 17번째 줄: 테스트에서 데이터베이스와 직접 통신하려고 TypeORM 연결인 `DataSource`를 가져와요.
+- 21번째 줄: `TRUNCATE … RESTART IDENTITY`가 **테스트마다 그 전에** 테이블을 비우고 식별자를 1로 되돌려요(파트 5의 테스트 데이터 스크립트에서 이미 본 명령이에요). 이제 앞선 테스트가 무엇을 남겼는지 신경 쓰지 않아도 돼요.
+
+참가에 대한 마지막 테스트가 진짜 데이터베이스의 장점을 보여 줘요. 아무것도 저장되지 않았는지 **테이블에서 직접** 확인하거든요. 어떤 테스트 더블로도 증명할 수 없는 일이에요.
+
+## 서로 격리된 테스트
+
+21번째 줄을 지우면 코드는 올바른데도 테스트 하나가 실패해요.
+
+```text
+AssertionError: expected 1 to be +0 // Object.is equality
+```
+
+"n'écrit rien"("아무것도 저장하지 않는다") 테스트예요. 참가의 수를 세는데, **앞선** 테스트가 남긴 것이 하나 있어요. 어질러 놓은 테스트가 아니라 그 뒤에 온 테스트가 실패해요. 그래서 이런 버그는 찾기가 괴로워요. 어떤 순서로 실행하든 모든 테스트는 빈 데이터베이스에서 시작해야 해요.
+
+## 한 번에 파일 하나씩
+
+Vitest는 **여러 테스트 파일을** 별도의 프로세스에서 **병렬로** 실행해요. E2E 파일 두 개가 같은 데이터베이스를 쓰면, 한쪽이 테이블을 읽는 동안 다른 쪽이 비워 버릴 수 있어요. 이때 나타나는 증상은 **간헐적인** 실패예요. 코드가 바뀌지 않았는데 어떤 때는 실패하고 어떤 때는 성공해요.
+
+```text
+Error: expected 200 "OK", got 404 "Not Found"
+```
+
+직접 시험해 보니, 테스트를 일부러 느리게 만들어야만 확실히 재현할 수 있었어요(`dropSchema`를 쓰면 PostgreSQL이 두 번째 파일을 기다리게 하는 일이 많아 문제가 가려져요. 여기에 기대지는 마세요). 해결책은 `vitest.config.e2e.ts`에서 파일 간 병렬 실행을 끄는 거예요.
+
+```ts title="vitest.config.e2e.ts" {5}
+test: {
+  globals: true,
+  root: './',
+  include: ['**/*.e2e-spec.ts'],
+  fileParallelism: false,
+},
+```
+
+이제 파일이 하나씩 차례로 실행돼요. 조금 느리지만 결과는 매번 같아요. 사흘에 한 번 실패하는 빠른 테스트보다 느려도 믿을 수 있는 테스트가 나아요.
+
+<Exercices partie={6} de={12} a={14}>
+
+<Exercice numero="6.12" titre="마켓플레이스용 테스트 데이터베이스">
+컨테이너에 `marketplace_test` 데이터베이스를 만들고, 이를 가리키는 `.env.test`를 작성하세요. `NODE_ENV`에 따라 환경 파일을 고르고, 테스트할 때만 `synchronize`와 `dropSchema`를 켜고, 이름 끝의 `_test`를 확인하는 안전장치를 추가하세요. `.env.test`에는 파트 4의 검증이 요구하는 변수(`NOMBRE_MAX_PRODUITS`)도 넣으세요. 테스트가 다른 데이터베이스가 아니라 `marketplace_test`에 테이블을 만드는지 `\dt`로 확인하고, `DB_NAME=marketplace npm run test:e2e`가 데이터베이스를 건드리지 않고 거부되는지도 확인하세요.
+</Exercice>
+
+<Exercice numero="6.13" titre="판매자의 전체 주기">
+파트 5의 라우트를 차례로 거치는 E2E 테스트를 작성하세요. 판매자를 만들고(`POST`), 다시 읽고(`GET`), 이름을 바꾸고(`PATCH`), 삭제한 다음(`DELETE`, `204`), `GET`이 `404`로 응답하는지 확인하세요. 연습 문제 5.13의 경우도 추가하세요. 상품과 그 옵션, 주문을 만든 뒤에 판매자를 삭제하면 `409`로 응답해야 해요.
+</Exercice>
+
+<Exercice numero="6.14" titre="서로 발목을 잡지 않는 테스트">
+`beforeEach`에 테이블 다섯 개를 비우는 `TRUNCATE … RESTART IDENTITY`를 추가하세요. 잠깐 지워 보고, 어떤 테스트가 왜 실패하는지 적어 두세요. 그다음 같은 데이터베이스를 쓰는 두 번째 E2E 파일을 추가하고, `vitest.config.e2e.ts`에 `fileParallelism: false`를 넣으세요. `npm run test:e2e`를 연달아 다섯 번 실행하세요. 결과가 매번 같아야 해요.
+</Exercice>
+
+</Exercices>

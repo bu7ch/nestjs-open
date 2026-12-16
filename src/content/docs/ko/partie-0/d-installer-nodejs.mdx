@@ -1,0 +1,39 @@
+---
+title: "d · Node.js 설치하기"
+description: "Node.js를 설치하고 첫 JavaScript 스크립트 실행하기."
+duree: 25
+prerequis: "섹션 c (Git과 VS Code)."
+exercices: 2
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**Node.js**는 브라우저 밖에서 JavaScript를 실행해요. 앞으로 만들 NestJS 서버도 Node.js가 돌려요. [nodejs.org](https://nodejs.org/)에서 **LTS** 버전(*Long Term Support*, 가장 안정적인 버전)을 설치한 다음 확인해 보세요.
+
+```bash
+node --version
+npm --version
+```
+
+`npm`(*Node Package Manager*)은 Node와 함께 설치돼요. 프로젝트에 필요한 라이브러리를 내려받는 도구이고, NestJS도 그런 라이브러리 중 하나예요.
+
+Node는 `.js` 파일을 바로 실행해요.
+
+```bash
+node mon-script.js
+```
+
+<Exercices partie={0} de={7} a={8} test={false}>
+
+<Exercice numero="0.7" titre="설치 확인하기">
+Node.js의 LTS 버전을 설치한 다음, `--version` 옵션으로 `node`와 `npm`의 버전을 확인하세요.
+</Exercice>
+
+<Exercice numero="0.8" titre="첫 스크립트">
+`console.log("Bonjour, NestJS Open !")`("안녕하세요, NestJS Open!")를 실행하는 `bonjour.js` 파일을 만든 다음, `node bonjour.js`로 실행해 보세요.
+</Exercice>
+
+</Exercices>

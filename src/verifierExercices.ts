@@ -4,6 +4,8 @@
 // progression sans rien signaler. Appelé par src/routeData.ts à chaque rendu de page
 // (le build échoue), testé par tests/verifierExercices.test.ts.
 
+import { separerLangue } from './langues.mjs';
+
 export interface PageExercices {
 	/** Identifiant de l'entrée docs, par exemple « partie-8/c-interceptors ». */
 	id: string;
@@ -41,12 +43,12 @@ export const numerosDExercices = (body: string) => numerosDe(sansBlocsDeCode(bod
 
 /** Partie d'après le dossier : « partie-8/… » ou « en/partie-8/… » → 8. */
 const partieDuDossier = (id: string) => {
-	const m = /^(?:[a-z]{2}\/)?partie-(\d+)\//.exec(id);
+	const m = /^partie-(\d+)\//.exec(separerLangue(id).reste);
 	return m ? Number(m[1]) : undefined;
 };
 
 /** Langue d'après l'identifiant : « en/… » → « en », sinon la langue par défaut. */
-const langueDe = (id: string) => /^([a-z]{2})\//.exec(id)?.[1] ?? 'fr';
+const langueDe = (id: string) => separerLangue(id).code;
 
 /** Erreurs de cohérence d'une page (tableau vide si tout va bien). */
 export function verifierPage({ id, body, exercices }: PageExercices): string[] {

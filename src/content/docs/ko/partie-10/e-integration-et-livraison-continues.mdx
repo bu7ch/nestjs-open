@@ -1,0 +1,303 @@
+---
+title: "e · 지속적 통합과 지속적 전달"
+description: "push할 때마다 테스트하고 이미지를 빌드해 게시하는 GitHub Actions 워크플로, 그리고 Docker Compose를 이용한 배포의 원리."
+projet: loup-garou
+duree: 70
+prerequis: "섹션 a, b, c, d; GitHub 계정."
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+지금까지는 테스트를 실행하는 것도, 이미지를 빌드하는 것도 네 몫이었어요. 언젠가 금요일 저녁에 한 번은 잊어버릴 거예요. **지속적 통합**(CI, *continuous integration*)은 이 일을 기계에 맡겨요. `git push`를 할 때마다 서버가 코드를 가져오고, 의존성을 설치하고, **모든** 테스트를 실행해요. **지속적 전달**(CD, *continuous delivery*)은 한 걸음 더 나아가요. 테스트가 통과하면 같은 기계가 이미지를 만들어, 바로 배포할 수 있게 게시해요.
+
+**GitHub Actions**는 GitHub의 CI 서비스예요. `.github/workflows/` 폴더의 YAML 파일에 할 일을 적으면 GitHub가 자기 컴퓨터에서 실행해 줘요. 공개 저장소는 무료예요.
+
+## 실제 예 두 가지: 바로 이 강좌
+
+지금 읽고 있는 사이트는 강좌 저장소의 워크플로 `.github/workflows/deploy.yml`이 빌드하고 게시해요.
+
+```yaml title=".github/workflows/deploy.yml (발췌)"
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    # … dist 폴더를 GitHub Pages에 게시해요
+```
+
+필요한 용어가 여기 다 있어요.
+
+- `on`: 워크플로를 **언제** 실행할지 정해요. 여기서는 `main`에 push할 때마다, 그리고 **Actions** 탭에서 직접(`workflow_dispatch`) 실행해요.
+- `jobs`: 실행할 **잡**이에요. 잡마다 새 컴퓨터에서 실행돼요(`runs-on: ubuntu-latest`). 기본적으로는 동시에 돌아가요. `needs: build`를 쓰면 `deploy`는 `build`가 성공할 때까지 기다려요.
+- `steps`: 잡의 단계를 순서대로 적어요. `uses`는 **액션**을 호출해요. 다른 사람이 공개한, 재사용할 수 있는 워크플로 조각이에요(`actions/checkout`은 저장소의 코드를 가져오고, `actions/setup-node`는 Node를 설치해요). `run`은 명령을 실행해요.
+- `cache: npm`은 npm의 캐시를 다음 실행까지 보관해요. `npm ci`가 다운로드할 양이 줄어요.
+
+연습 문제 저장소에도 네 연습 문제의 테스트를 실행하는 `ci.yml`이라는 워크플로가 있어요. 여기에는 데이터베이스를 쓰는 테스트에 필요한 것이 추가돼 있어요. 바로 **서비스**예요. 섹션 c와 똑같이 헬스 체크를 갖추고 잡 옆에서 시작하는 PostgreSQL 컨테이너죠.
+
+```yaml title="연습 문제 저장소의 .github/workflows/ci.yml (발췌)"
+services:
+  postgres:
+    image: postgres:16
+    env:
+      POSTGRES_USER: marketplace
+      POSTGRES_PASSWORD: marketplace
+      POSTGRES_DB: marketplace_test
+    ports:
+      - 5432:5432
+    options: >-
+      --health-cmd "pg_isready -U marketplace -d marketplace_test"
+      --health-interval 5s
+      --health-timeout 5s
+      --health-retries 10
+```
+
+두 워크플로는 모두 통과했어요. 하지만 2026년 9월 25일의 마지막 실행에는 이런 경고가 있었어요.
+
+```text
+Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4.
+```
+
+액션은 자기만의 Node 버전을 쓰는 프로그램이에요. `v4` 버전들은 2023년에 나왔고, GitHub는 Node 20 지원을 그만두면서 벌써 이 액션들을 강제로 Node 24에서 실행하고 있어요. 워크플로도 다른 코드처럼 낡아요. 우리는 액션들을 최신 메이저 버전(`checkout@v7`, `setup-node@v7`, `upload-pages-artifact@v5`, `deploy-pages@v5`)으로 올렸어요. 네 포크에서도 같은 일을 하게 될 거예요. 경고는 읽고, 고치는 거예요.
+
+## 늑대인간 게임의 워크플로
+
+```yaml title=".github/workflows/ci.yml" {11,25,34,52-55,60,61}
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: loupgarou
+          POSTGRES_PASSWORD: loupgarou
+          POSTGRES_DB: loupgarou_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U loupgarou -d loupgarou_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_USER: loupgarou
+      DB_PASSWORD: loupgarou
+      DB_NAME: loupgarou_test
+      NOMBRE_MAX_VILLAGES: 50
+      JWT_SECRET: un-secret-de-test-uniquement-pour-la-ci-32-caracteres
+      REDIS_HOST: localhost
+      THROTTLE_ACTIF: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: 빈 데이터베이스에 마이그레이션이 적용되는지 확인
+        run: npx typeorm migration:run -d dist/data-source.js
+      - name: 빠뜨린 마이그레이션이 없는지 확인
+        run: npx typeorm migration:generate --check -d dist/data-source.js src/migrations/Oubli
+      - run: npm test
+      - run: npm run test:e2e
+
+  image:
+    needs: tests
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+### `tests` 잡
+
+- **서비스 두 개:** PostgreSQL과 Redis를 CI 컴퓨터의 평소 포트에 공개하고, 테스트는 `localhost`로 연결해요. 데이터베이스 이름이 `loupgarou_test`라서 파트 6의 `_test` 안전장치도 통과해요.
+- **`env`:** 잡의 변수예요. 모두 **테스트용** 값이에요. 여기의 `JWT_SECRET`은 아무것도 보호하지 않고 테스트 토큰에만 쓰이니, 파일에 적어도 괜찮아요. 진짜 비밀 값은 **저장소의 secrets**에 넣어요(저장소 설정의 *Secrets and variables*, 그다음 `${{ secrets.NOM }}`). 아래의 `GITHUB_TOKEN`이 그런 예예요. 환경 변수는 `.env.test`보다 우선하고, `ConfigModule`은 빠진 값을 채울 때만 이 파일을 읽어요.
+- **두 번 확인하는 마이그레이션.** 파트 6에서 봤듯이, E2E 테스트는 `synchronize`로 테이블을 만들기 때문에 **마이그레이션은 테스트하지 않아요**. 두 단계가 이 빈틈을 메워요. 첫 번째 단계는 섹션 b처럼 TypeORM CLI로 CI의 새 데이터베이스에 모든 마이그레이션을 실행해요. 실패하는 마이그레이션이 여기서 드러나요. 두 번째 단계는 **빠뜨린** 마이그레이션(엔티티에 컬럼을 추가하고 마이그레이션은 생성하지 않은 경우)을 잡아내요. 그냥 두면 모든 테스트를 통과하고 나서 프로덕션을 망가뜨릴 거예요. `migration:generate --check`는 방금 마이그레이션한 데이터베이스와 엔티티를 비교해요. 생성할 것이 없으면 `No changes in database schema were found`를 출력해요. 있으면 `Unexpected changes in database schema were found in check mode:`와 함께 빠진 마이그레이션을 출력하고, 파일은 만들지 않은 채 실패해요. 마이그레이션 없이 `Village`에 `tour`("라운드") 컬럼을 추가해서 확인했어요. 그다음 E2E 테스트는 새 스키마에서 다시 시작해요(`dropSchema`).
+- 테스트 전의 `npm run build`: 컴파일하면서 타입을 확인해요. Vitest는 하지 않는 일이에요.
+
+### `image` 잡
+
+- `needs: tests`: **모든** 테스트가 성공했을 때만 이미지를 빌드해요.
+- `if: github.event_name == 'push'`: 아직 코드가 받아들여지지 않은 *pull request*에서는 실행하지 않아요. `on.push`가 `main`만 대상으로 하니, 기본 브랜치만 이미지를 게시해요.
+- **GHCR**(*GitHub Container Registry*, `ghcr.io`)은 GitHub의 이미지 레지스트리예요. Docker Hub와 같은 역할을 하고 네 계정에 연결돼 있어요. `permissions: packages: write`는 워크플로가 여기에 쓸 수 있게 허용하고, `secrets.GITHUB_TOKEN`은 GitHub가 실행할 때마다 만들어 주는 토큰으로 그 실행 동안만 유효해요. 네가 만들어야 할 비밀 값은 없어요.
+- `docker/metadata-action`은 이미지의 이름을 만들어요. `latest`, 그리고 `sha-` 뒤에 커밋의 첫 일곱 글자가 붙은 이름이에요. 두 번째 이름은 **정확히 한 버전**을 가리켜요. 배포가 잘못되어 되돌리려면 이전 커밋의 이미지를 다시 실행하면 돼요. `latest`는 push할 때마다 바뀌어요.
+- `cache-from`과 `cache-to`는 이미지의 레이어를 다음 실행까지 보관해요(GitHub Actions의 캐시, `type=gha`). 이것이 없으면 실행할 때마다 처음부터 다시 빌드하게 되고, 섹션 b에서 공들여 정한 Dockerfile의 순서가 아무 소용이 없어요.
+
+사소하지만 실패로 이어지는 점이 하나 있어요. Docker 이미지 이름은 **소문자로** 써야 해요. 저장소 이름이 `Bu7ch/Loup-Garou`라면 Docker는 `ghcr.io/Bu7ch/Loup-Garou`를 거부해요.
+
+```text
+invalid reference format: repository name (Bu7ch/Loup-Garou) must be lowercase
+```
+
+`metadata-action`은 이름을 소문자로 바꿔 줘요. `tags`에 이름을 직접 쓴다면 네가 바꿔야 해요.
+
+## push하기 전에 워크플로 확인하기
+
+워크플로는 GitHub에서만 실행돼요. 오타는 push한 다음 Actions 탭에서야 드러나죠. **actionlint**는 그 전에 네 컴퓨터에서 파일을 확인해 줘요. 우리는 Docker 이미지로 실행했어요.
+
+```bash
+docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color=false .github/workflows/ci.yml
+```
+
+출력이 없고 코드가 `0`이면 파일이 올바른 거예요. 파일 이름을 주지 않으면 actionlint는 Git 저장소를 찾고, 저장소가 아닌 폴더에서는 `no project was found in any parent directories`라고 답해요. 확인하는 것은 문법, `${{ … }}` 표현식, `run`의 스크립트(shellcheck 사용), 그리고 actionlint가 아는 액션이라면 매개변수 이름이에요. `actions/checkout@v4` 아래에 `fetch-deph: 1`을 쓰면 `input "fetch-deph" is not defined in action "actions/checkout@v4"`가 나와요. 하지만 같은 오타를 `actions/checkout@v7` 아래에 썼을 때는 알려 주지 **않았어요**. actionlint 1.7.12는 아직 이 버전의 매개변수를 모르거든요. 이런 최신 액션은 `action.yml` 파일을 보고 매개변수를 하나하나 직접 확인했어요.
+
+`tests` 잡도 새로 복사한 프로젝트에서, 새 PostgreSQL과 Redis와 같은 변수를 써서 다시 실행해 봤어요. `npm ci`, `npm run build`, 마이그레이션(`Migration CreerTables… has been executed successfully`), 그다음 `npm test`와 `npm run test:e2e`가 모두 통과했고, 마지막으로 `docker build`도 성공했어요. 반면 `image` 잡은 이 강좌를 준비하면서 실행하지 않았어요. GitHub에서, 네 계정으로만 실행되니까요(연습 문제 10.14에서 해 볼 거예요).
+
+## 배포의 원리
+
+이제 이미지를 어딘가에서 실행하는 일이 남았어요. 방법은 수십 가지예요. 가장 이해하기 쉬운 방법은 지금까지 한 것을 모두 다시 활용해요. Docker가 설치된 **서버**(호스팅 업체에서 빌린 Linux 컴퓨터)와 Compose 파일 하나면 돼요.
+
+서버에서는 아무것도 빌드하지 않아요. CI가 게시한 이미지를 **다운로드**할 뿐이에요. 프로덕션용 파일은 섹션 c의 파일과 네 가지가 달라요.
+
+```yaml title="compose.prod.yaml (발췌)" {3,6,8,9}
+services:
+  migrations:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    # … command, environment, depends_on은 섹션 c와 같아요
+  api:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    ports:
+      - "127.0.0.1:3000:3000"
+    stop_grace_period: 30s
+    # … environment, depends_on, healthcheck, restart는 섹션 c와 같아요
+  db:
+    # … 섹션 c와 같지만 ports가 없어요. redis도 마찬가지예요
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+```
+
+- `build` 대신 `image`: 이미지를 레지스트리에서 가져와요.
+- 데이터베이스와 Redis에는 이제 `ports`가 **없어요**. 전용 네트워크의 다른 컨테이너만 접근할 수 있어요. 인터넷에서는 아무도 데이터베이스에 비밀번호를 시험해 볼 수 없어요.
+- `127.0.0.1:3000:3000`은 API를 인터넷이 아니라 **서버 자신에게만** 공개해요. 그 앞에서 **리버스 프록시**(예를 들어 Caddy나 Nginx)가 HTTPS 연결을 받고, 인증서를 관리하고, 요청을 `127.0.0.1:3000`으로 전달해요.
+- `stop_grace_period: 30s`(섹션 d).
+
+새 이미지가 나올 때마다 하는 업데이트는 명령 두 개면 돼요. 서버에서, 프로덕션용 `.env`가 있는 곳에서 실행해요.
+
+```bash
+docker compose -f compose.prod.yaml pull
+docker compose -f compose.prod.yaml up -d
+```
+
+`pull`은 새 이미지를 다운로드하고, `up -d`는 이미지가 바뀐 컨테이너를 다시 만들어요. 순서를 관찰해 봤어요. Compose는 먼저 예전 API를 멈추고(`SIGTERM` 덕분에 처리 중인 요청을 마칠 수 있어요, 섹션 d), 새 이미지로 마이그레이션을 실행한 다음, 새 API를 시작해요. 업데이트하는 동안 100ms마다 `/sante`를 호출해 보니, API는 1.6초 동안 응답하지 않았어요. 이 중단을 없애려면 인스턴스가 여러 개 있어야 하고, 프록시가 인스턴스 사이를 전환해 줘야 해요. 파트 12에서 다룰 주제예요. GHCR의 이미지가 비공개라면, 서버에서 먼저 `docker login ghcr.io`로 로그인해야 해요.
+
+확인한 것과 확인하지 않은 것을 밝혀 둘게요. 이 `compose.prod.yaml`은 개발용 컴퓨터에서, 로컬에서 빌드해 레지스트리의 이미지와 같은 이름을 붙인 이미지로 실행했어요. 마이그레이션, 헬스 체크, `127.0.0.1:3000`의 API, 포트를 공개하지 않은 데이터베이스, `up -d`를 이용한 업데이트가 모두 동작해요. `docker compose ps`조차 변수가 필요해요. 파일이 없으면 똑같이 `required variable DB_USER is missing a value`로 멈춰요. GHCR에서 하는 `pull`과, 리버스 프록시를 갖춘 실제 서버는 여기서 테스트하지 않았어요.
+
+### 프록시 뒤에서: 클라이언트의 주소
+
+파트 7에서 예고했듯이, 리버스 프록시 뒤에 있는 API에는 **프록시의 주소**가 보여요. 모든 클라이언트가 같은 주소로 보이죠. 그러면 throttler는 모두를 합쳐서 세요. 누군가 로그인을 다섯 번 잘못하면 **모든** 플레이어의 로그인이 막혀요. 프록시는 `X-Forwarded-For` 헤더에 실제 클라이언트의 주소를 넣어 줘요. 하지만 Express에게 이 헤더를 믿으라고 알려 줘야 해요.
+
+```ts title="src/configurer-app.ts" {2}
+export function configurerApp(app: INestApplication) {
+	app.getHttpAdapter().getInstance().set('trust proxy', 1);
+	app.use(helmet());
+	// … 나머지는 파트 9와 같아요
+}
+```
+
+`app.getHttpAdapter().getInstance()`는 NestJS 아래에 있는 Express 애플리케이션을 돌려주고, `'trust proxy', 1`은 중간 서버 **하나**를 믿으라고 알려 줘요. 그 프록시가 쓴 주소가 클라이언트의 주소가 돼요. 테스트는 이래요.
+
+```ts title="test/proxy.e2e-spec.ts"
+const connexion = (ip: string) =>
+	http().post('/api/auth/connexion').set('X-Forwarded-For', ip).send({ pseudo: 'personne', motDePasse: 'mauvais-mdp' });
+
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	// … 애플리케이션 생성, 평소와 같아요
+});
+
+beforeEach(async () => {
+	await app.get<Redis>(REDIS).flushdb();
+});
+
+it('compte chaque client à part, d\'après X-Forwarded-For', async () => {
+	for (let i = 0; i < 5; i++) await connexion('203.0.113.1').expect(401);
+	await connexion('203.0.113.1').expect(429);
+	await connexion('203.0.113.2').expect(401);
+});
+```
+
+`trust proxy` 줄이 없으면 마지막 호출은 `429`를 받아요: `expected 401 "Unauthorized", got 429 "Too Many Requests"`. 모든 클라이언트가 카운터 하나를 함께 쓰기 때문이에요.
+
+이면에 있는 중요한 문제도 알아 두세요. `X-Forwarded-For`는 헤더라서 **누구나** 쓸 수 있어요. 프록시를 거치지 않고 API에 접근할 수 있다면, 공격자는 이 테스트가 하는 것처럼 헤더를 바꿔 시도할 때마다 주소를 바꾸고, 절대 제한에 걸리지 않을 거예요. 그러니 `trust proxy`는 프록시**만** 접근할 수 있는 API에서만 쓰세요. 위의 `127.0.0.1:3000:3000`이 그 역할을 해요.
+
+<Exercices partie={10} de={13} a={15}>
+
+<Exercice numero="10.13" titre="마켓플레이스의 CI">
+연습 문제 10.8부터 마켓플레이스에는 Redis가 필요해요. 그래서 연습 문제 저장소의 `.github/workflows/ci.yml` 워크플로는 실패할 거예요. `exercices` 잡에 `redis` 서비스(헬스 체크 포함)와 `REDIS_HOST: localhost`를 추가하세요. 그다음 `npm test` 앞에 `npm run build` 단계와, 빈 데이터베이스에 마이그레이션을 실행하는 단계를 추가하세요. 액션을 `v7`로 올리고(`actions/checkout`, `actions/setup-node`) actionlint로 파일을 확인하세요. push한 다음, **Actions** 탭에서 잡이 통과하고 Node.js 20 관련 경고가 사라졌는지 확인하세요. 마지막으로 마이그레이션에 일부러 오류를 넣어 보세요(존재하지 않는 테이블 이름). 어느 단계가 어떤 메시지로 실패하나요?
+</Exercice>
+
+<Exercice numero="10.14" titre="이미지 게시하기">
+워크플로에 `image` 잡을 추가하세요. 테스트 잡을 가리키는 `needs`와, `main`에 push했을 때만 실행되게 하는 `if` 조건(`github.event_name`과 `github.ref`)을 넣으세요. `main`에 push한 뒤 GitHub 프로필의 **Packages** 탭에서 패키지를 찾으세요. 태그가 두 개 있어야 해요. `latest`, 그리고 `sha-` 뒤에 일곱 글자가 붙은 태그인데, 이 글자는 마지막 커밋(`git rev-parse --short HEAD`)과 같아야 해요. `docker pull ghcr.io/<ton-compte>/<ton-depot>:latest`로 이미지를 네 컴퓨터에 다운로드하고(`<ton-compte>`는 네 계정, `<ton-depot>`은 네 저장소예요. 패키지가 비공개면 먼저 `docker login ghcr.io`를 실행하세요), `docker run --rm <image> id`가 `uid=1000(node)`를 출력하는지 확인하세요. pull request를 하나 열어 보세요. `image` 잡은 실행되지 않아야 해요.
+</Exercice>
+
+<Exercice numero="10.15" titre="배포 리허설">
+`.gitignore`에 `production.env`를 추가하세요(비밀 값이 들어갈 파일인데, `.env*`도 현재 파일도 이것을 포함하지 않아요). 마켓플레이스의 `compose.prod.yaml`을 작성하세요. 연습 문제 10.14의 이미지를 쓰고, 데이터베이스와 Redis에는 `ports`를 넣지 않고, API는 `127.0.0.1:3000`에, 그리고 `stop_grace_period: 30s`를 넣어요. 프로덕션 전용 값이 담긴 파일로 실행하세요(`docker compose -f compose.prod.yaml --env-file production.env pull`, 그다음 `up -d`). `curl http://127.0.0.1:3000/sante/pret`는 `200`으로 응답하고, `docker compose -f compose.prod.yaml ps`에는 `db`와 `redis`의 공개된 포트가 하나도 없어야 해요. `configurerApp`에 `trust proxy`를, 그리고 `test/proxy.e2e-spec.ts`를 추가하세요. `203.0.113.1`에서 로그인을 다섯 번 실패하면 여섯 번째는 `429`로 거부되고, `203.0.113.2`에서 실패한 로그인은 `401`을 받아요. 이 마지막 테스트가 `trust proxy` 없이는 실패하는지 확인하세요.
+</Exercice>
+
+</Exercices>

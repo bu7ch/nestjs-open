@@ -1,0 +1,383 @@
+---
+title: "d · Salud, logs y parada limpia"
+description: "Rutas de salud que dicen la verdad, logs en JSON con el identificador de la petición y un SIGTERM que deja terminar las peticiones en curso."
+projet: loup-garou
+duree: 65
+prerequis: "Sección c; parte 8, secciones b y e (el middleware del identificador, el filtro de excepciones)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Una vez en producción, ya no hay nadie delante de tu API. Surgen entonces tres preguntas que normalmente respondemos mirando la consola: ¿está bien? ¿Qué pasó a las 3:12? ¿Y qué ocurre con la partida en curso cuando la reiniciamos para una actualización? Esta sección da una respuesta que pueden leer los **programas**: el orquestador (Docker Compose y, más adelante, Kubernetes en la parte 12), la herramienta que recoge los logs y el sistema que detiene los contenedores.
+
+## Viva y lista
+
+La ruta `/sante` de la parte 8 responde `{ "statut": "ok" }` en cuanto el servidor está en marcha. Es útil, pero no lo dice todo: un servidor en marcha puede perfectamente haber perdido su base de datos. Distinguimos dos preguntas:
+
+- **Viva** (*liveness*): ¿responde el proceso? Si no, tiene sentido **reiniciarlo**.
+- **Lista** (*readiness*): ¿puede atender peticiones, con su base de datos y su Redis? Si no, hay que **dejar de enviarle tráfico**, pero reiniciarla no serviría de nada: no es ella la que está averiada.
+
+Mezclar las dos es un error clásico. Una ruta «viva» que comprueba la base de datos hace que la API se reinicie en bucle durante una caída de PostgreSQL, sin arreglar nada. Así que dejamos `/sante` tal cual (viva, sin comprobar nada) y añadimos `/sante/pret` («salud/listo»).
+
+```bash
+npm install @nestjs/terminus
+```
+
+`@nestjs/terminus` ofrece comprobaciones ya hechas (la base de datos TypeORM, la memoria, el disco…) y una forma uniforme de combinarlas.
+
+```ts title="src/sante/sante.controller.ts" {9,10,11,29-33}
+import { Controller, Get, Inject, UseFilters } from '@nestjs/common';
+import { HealthCheck, HealthCheckService, HealthIndicatorService, TypeOrmHealthIndicator } from '@nestjs/terminus';
+import { SkipThrottle } from '@nestjs/throttler';
+import { Redis } from 'ioredis';
+import { Public } from '../auth/public.decorator.js';
+import { REDIS } from '../redis/redis.module.js';
+import { SanteFilter } from './sante.filter.js';
+
+@Public()
+@SkipThrottle()
+@UseFilters(SanteFilter)
+@Controller('sante')
+export class SanteController {
+	constructor(
+		private readonly sante: HealthCheckService,
+		private readonly base: TypeOrmHealthIndicator,
+		private readonly indicateurs: HealthIndicatorService,
+		@Inject(REDIS) private readonly redis: Redis,
+	) {}
+
+	@Get()
+	vivant() {
+		return { statut: 'ok' };
+	}
+
+	@Get('pret')
+	@HealthCheck()
+	pret() {
+		return this.sante.check([
+			() => this.base.pingCheck('base').withTimeout(1000),
+			() => this.indicateurs.check('redis').attempt(async () => {
+				await this.redis.ping();
+			}).withTimeout(1000),
+		]);
+	}
+}
+```
+
+```ts title="src/sante/sante.module.ts"
+import { Module } from '@nestjs/common';
+import { TerminusModule } from '@nestjs/terminus';
+import { SanteController } from './sante.controller.js';
+
+@Module({
+	imports: [TerminusModule],
+	controllers: [SanteController],
+})
+export class SanteModule {}
+```
+
+Importa `SanteModule` en `AppModule` y elimina el antiguo controlador `sante` de la parte 8.
+
+- Líneas 29 a 33: `check` lanza las comprobaciones y reúne sus resultados. `pingCheck` envía una consulta mínima a la base de datos (`SELECT 1`); para Redis, que no tiene una comprobación ya hecha, `attempt` ejecuta una función: si lanza un error, Redis se declara `down`. `withTimeout(1000)` también cuenta como fallo una respuesta que tarda más de un segundo: una base de datos que responde en diez segundos no está lista.
+- Líneas 9 a 11: tres decoradores sobre toda la clase. Cada uno corrige un problema que nos encontramos; los detallamos más abajo.
+
+Cuando todo va bien, `/sante/pret` responde `200`:
+
+```json
+{
+  "status": "ok",
+  "info": { "base": { "responseTime": 2, "status": "up" }, "redis": { "responseTime": 1, "status": "up" } },
+  "error": {},
+  "details": { "base": { "responseTime": 2, "status": "up" }, "redis": { "responseTime": 1, "status": "up" } }
+}
+```
+
+Y después de `docker compose kill db`, `503`, con la causa:
+
+```json
+{
+  "status": "error",
+  "info": { "redis": { "responseTime": 4, "status": "up" } },
+  "error": { "base": { "message": "getaddrinfo ENOTFOUND db", "responseTime": 96, "status": "down" } },
+  "details": { "…": "…" }
+}
+```
+
+Mientras tanto, `/sante` sigue respondiendo `200`: el proceso está bien. El healthcheck de la sección c llama a `/sante/pret`: unos treinta segundos después de detener la base de datos (tres fallos separados por diez segundos), `docker compose ps` muestra la API como `unhealthy`, sin reiniciarla; cuando vuelve la base de datos, pasa de nuevo a `healthy` por sí sola, y las aldeas siguen ahí (el volumen).
+
+## Tres trampas, tres decoradores
+
+Sin las líneas 9 a 11, observamos tres comportamientos incorrectos.
+
+**El filtro de excepciones se traga los detalles.** Cuando una comprobación falla, Terminus lanza una `ServiceUnavailableException` que contiene todo el informe. El `ToutesExceptionsFilter` de la parte 8 captura todas las excepciones y solo conserva el `message`, que aquí no existe. Resultado, con la base de datos cortada:
+
+```json
+{ "statusCode": 503, "message": "Service Unavailable Exception", "chemin": "/sante/pret", "…": "…" }
+```
+
+Imposible saber qué se ha caído. Lo vimos en la parte 8: cuando hay varios filtros posibles, **gana el más específico**. Un filtro puesto en el controlador, que solo trata esta excepción, devuelve el informe tal cual:
+
+```ts title="src/sante/sante.filter.ts"
+import { ArgumentsHost, Catch, ExceptionFilter, ServiceUnavailableException } from '@nestjs/common';
+import type { Response } from 'express';
+
+@Catch(ServiceUnavailableException)
+export class SanteFilter implements ExceptionFilter {
+	catch(exception: ServiceUnavailableException, hote: ArgumentsHost) {
+		hote.switchToHttp().getResponse<Response>().status(503).json(exception.getResponse());
+	}
+}
+```
+
+El informe nombra los componentes y su error (`getaddrinfo ENOTFOUND db`), sin contraseñas ni consultas SQL. Si tu ruta de salud es accesible desde Internet, pregúntate de todos modos si quieres publicar esos detalles.
+
+**La limitación de peticiones se aplica a la salud.** El guard global de la parte 7 cuenta también las llamadas a `/sante` (las respuestas llevaban una cabecera `X-RateLimit-Limit`). Un orquestador que consulta la ruta cada diez segundos no es un abuso. Y, sobre todo, desde que los contadores están en Redis, con Redis detenido `/sante` respondía **`500`**: el guard fallaba incluso antes de llegar a la ruta. La ruta «viva» decía, pues, «muerta» por culpa de Redis: exactamente el error descrito más arriba. `@SkipThrottle()` la saca de la limitación.
+
+**El middleware solo la excluye a medias.** En la parte 8 excluimos `/sante` del `RequeteIdMiddleware`, para no llenar los logs con una llamada cada diez segundos. Pero `exclude` compara la ruta **exactamente**: `/sante/pret` recibía un identificador y una línea de log. Probamos tres formas de escribirlo:
+
+| `exclude(…)` | `/sante` | `/sante/pret` |
+|---|---|---|
+| `{ path: 'sante', … }` (parte 8) | excluida | registrada |
+| `'sante/{*reste}'` | registrada | excluida |
+| `{ path: 'sante{/*reste}', method: RequestMethod.GET }` | excluida | excluida |
+
+Las llaves hacen que lo que sigue sea **opcional**: `sante`, seguido o no de una `/` y del resto. La antigua forma `'sante/*'`, en cambio, provoca una advertencia del Express 5 de NestJS 12 (`Unsupported route path: "/sante/*"`) y no excluye `/sante`.
+
+```ts title="src/app.module.ts"
+consumer.apply(RequeteIdMiddleware).exclude({ path: 'sante{/*reste}', method: RequestMethod.GET }).forRoutes('*');
+```
+
+### Probar
+
+```ts title="test/sante.e2e-spec.ts"
+describe('Santé (e2e)', () => {
+	let app: INestApplication;
+	const journal = vi.fn();
+	const http = () => request(app.getHttpServer());
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+		app = module.createNestApplication();
+		app.useLogger({ log: journal, warn: vi.fn(), error: vi.fn() });
+		configurerApp(app);
+		await app.init();
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('vivant : 200 sans jeton, sans rien vérifier', async () => {
+		const reponse = await http().get('/sante').expect(200);
+		expect(reponse.body).toEqual({ statut: 'ok' });
+	});
+
+	it('prêt : 200 quand la base et Redis répondent', async () => {
+		const reponse = await http().get('/sante/pret').expect(200);
+		expect(reponse.body).toMatchObject({ status: 'ok', info: { base: { status: 'up' }, redis: { status: 'up' } } });
+	});
+
+	it('n\'est ni limité, ni identifié, ni journalisé', async () => {
+		const reponse = await http().get('/sante/pret');
+		expect(reponse.headers['x-ratelimit-limit']).toBeUndefined();
+		expect(reponse.headers['x-request-id']).toBeUndefined();
+		expect(journal).not.toHaveBeenCalledWith(expect.stringContaining('/sante'), expect.anything(), 'HTTP');
+	});
+
+	it('prêt : 503 et le détail quand la base est coupée ; vivant reste à 200', async () => {
+		await app.get(DataSource).destroy();
+		const reponse = await http().get('/sante/pret').expect(503);
+		expect(reponse.body).toMatchObject({ status: 'error', error: { base: { status: 'down' } }, info: { redis: { status: 'up' } } });
+		await http().get('/sante').expect(200);
+		await app.get(DataSource).initialize();
+	});
+});
+```
+
+Para simular una caída de la base de datos sin detener PostgreSQL, el último test **cierra** la conexión de la aplicación (`destroy`) y luego la vuelve a abrir (`initialize`) para no molestar a los siguientes.
+
+## Logs en JSON
+
+En desarrollo, los logs los lees tú. En producción los leen herramientas: los recogen, los indexan y te permiten buscar «todos los errores del identificador `abc-123`». Una línea de texto como `GET /api/villages 200 3 ms [abc-123]` obliga a adivinar dónde está cada dato. Una línea **JSON** les pone nombre. El logger de NestJS sabe escribir en JSON:
+
+```ts title="src/journal.ts"
+import { ConsoleLogger } from '@nestjs/common';
+
+export function creerLogger(production: boolean) {
+	return new ConsoleLogger({
+		json: production,
+		logLevels: production ? ['log', 'warn', 'error', 'fatal'] : ['verbose', 'debug', 'log', 'warn', 'error', 'fatal'],
+	});
+}
+```
+
+```ts title="src/main.ts" {2,3}
+async function bootstrap() {
+	const production = process.env.NODE_ENV === 'production';
+	const app = await NestFactory.create(AppModule, { logger: creerLogger(production) });
+	configurerApp(app);
+	if (!production) configurerSwagger(app);
+	app.enableShutdownHooks();
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+```
+
+- `json: production`: JSON en producción, el texto en color habitual en tu máquina.
+- `logLevels`: los **niveles** que se escriben. Del más hablador al más grave: `verbose`, `debug`, `log`, `warn`, `error`, `fatal`. En producción desactivamos `verbose` y `debug`, que sirven para buscar un problema en tu máquina y ahogarían lo demás.
+- El logger se pasa a `NestFactory.create`: lo usan todos los `new Logger(...)` de tu código y también los del propio NestJS.
+
+Para que el identificador de la petición sea un **campo**, y no solo texto dentro del mensaje, el `RequeteIdMiddleware` de la parte 8 pasa un segundo argumento al logger:
+
+```ts title="src/commun/requete-id.middleware.ts" {3-9}
+reponse.on('finish', () => {
+	const duree = Math.round(performance.now() - debut);
+	this.logger.log(`${requete.method} ${requete.originalUrl} ${reponse.statusCode} ${duree} ms [${id}]`, {
+		requeteId: id,
+		methode: requete.method,
+		url: requete.originalUrl,
+		statut: reponse.statusCode,
+		dureeMs: duree,
+	});
+});
+```
+
+Esta es una línea real, leída en `docker compose logs api`:
+
+```json
+{"level":"log","pid":1,"timestamp":1790342248329,"message":"POST /api/villages 201 7 ms [abc-123]","context":"HTTP","params":{"requeteId":"abc-123","methode":"POST","url":"/api/villages","statut":201,"dureeMs":7}}
+```
+
+Una línea por evento, el nivel, la hora (en milisegundos desde 1970), el contexto (`HTTP`, el nombre que le dimos a `new Logger('HTTP')`) y los parámetros dentro de `params`. Un error `500` registrado por el `ToutesExceptionsFilter` de la parte 8 lleva además un campo `stack` con la pila de llamadas. `pid` vale `1`: en el contenedor, `node` es el primer proceso (volveremos a ello más abajo).
+
+Este segundo argumento cambia la forma en que se llama al logger, y el test de la parte 8 (`toHaveBeenCalledWith(…, 'HTTP')`) falla: el logger falso recibe ahora **tres** argumentos, el mensaje, los parámetros y luego `'HTTP'`. Actualizamos la aserción:
+
+```ts title="test/requete-id.e2e-spec.ts"
+await vi.waitFor(() => {
+	expect(journal).toHaveBeenCalledWith(
+		expect.stringMatching(/^GET \/inconnue 404 \d+ ms \[abc-123\]$/),
+		expect.objectContaining({ requeteId: 'abc-123', statut: 404 }),
+		'HTTP',
+	);
+});
+```
+
+Y el formato se prueba sin aplicación, interceptando lo que el logger escribe en la salida estándar:
+
+```ts title="src/journal.spec.ts"
+import { creerLogger } from './journal.js';
+
+describe('creerLogger', () => {
+	let ecrit: string[];
+
+	beforeEach(() => {
+		ecrit = [];
+		vi.spyOn(process.stdout, 'write').mockImplementation((texte) => {
+			ecrit.push(String(texte));
+			return true;
+		});
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('en production, écrit une ligne JSON par message, avec le contexte et les paramètres', () => {
+		creerLogger(true).log('GET /api/villages 200 3 ms [abc-123]', { requeteId: 'abc-123', statut: 200 }, 'HTTP');
+
+		expect(ecrit).toHaveLength(1);
+		expect(JSON.parse(ecrit[0]!)).toEqual({
+			level: 'log',
+			pid: process.pid,
+			timestamp: expect.any(Number),
+			message: 'GET /api/villages 200 3 ms [abc-123]',
+			context: 'HTTP',
+			params: { requeteId: 'abc-123', statut: 200 },
+		});
+	});
+
+	it('en production, ignore les niveaux debug et verbose', () => {
+		const logger = creerLogger(true);
+		logger.debug('détail', 'Test');
+		logger.verbose('encore plus de détail', 'Test');
+		expect(ecrit).toHaveLength(0);
+	});
+
+	it('en développement, écrit du texte, pas du JSON', () => {
+		creerLogger(false).log('bonjour', 'Test');
+		expect(() => JSON.parse(ecrit[0]!)).toThrow();
+		expect(ecrit[0]).toContain('bonjour');
+	});
+});
+```
+
+Espiar `process.stdout.write` no plantea el problema de la parte 8 (espiar `Logger.prototype` rompía NestJS): no tocamos el logger, solo el lugar donde escribe.
+
+## Detenerse sin cortar
+
+Para detener un contenedor (`docker compose stop`, un despliegue, un reinicio del servidor), Docker envía la señal **`SIGTERM`** al primer proceso del contenedor, espera y, si sigue en marcha, lo mata con **`SIGKILL`**, que ningún programa puede interceptar. Entre las dos, la aplicación debe rechazar las peticiones nuevas, **terminar** las que están en curso, cerrar sus conexiones a la base de datos y a Redis, y después detenerse.
+
+Es lo que hace NestJS con `app.enableShutdownHooks()` (sección a). Para verlo, una ruta que simula un tratamiento largo y que lee la base de datos **al final**:
+
+```ts title="src/demo.controller.ts"
+@Controller('api/demo')
+export class DemoController {
+	constructor(private readonly dataSource: DataSource) {}
+
+	@Get('lente')
+	async lente() {
+		await new Promise((resoudre) => setTimeout(resoudre, 5000));
+		const [{ total }] = await this.dataSource.query('SELECT count(*)::int AS total FROM villages');
+		return { termine: true, villages: total };
+	}
+}
+```
+
+Y un mensaje en el momento en que llega la señal, gracias a un **hook** (un método que NestJS llama en un momento preciso de la vida de la aplicación, como el `onApplicationShutdown` del módulo de Redis):
+
+```ts title="src/app.module.ts"
+export class AppModule implements NestModule, BeforeApplicationShutdown {
+	private readonly logger = new Logger('Arret');
+
+	beforeApplicationShutdown(signal?: string) {
+		this.logger.log(`Signal ${signal} reçu : fin des requêtes en cours, puis arrêt`);
+	}
+	// … configure(consumer) como antes
+}
+```
+
+Lanzamos `GET /api/demo/lente` (con un token, porque la ruta no es pública) y, un segundo después, detenemos el contenedor (`docker stop`, que es también lo que hace `docker compose stop`). Esto es lo que medimos:
+
+| Situación | La petición lenta | La parada |
+|---|---|---|
+| `enableShutdownHooks()`, `CMD ["node", "dist/main.js"]` | **terminada: `200` en 5,02 s**, lectura en la base de datos incluida | 4,1 s, código de salida `0` |
+| Sin `enableShutdownHooks()` | terminada: `200` | **10,2 s**, código `137` (matado por `SIGKILL`) |
+| Con él, pero `docker stop -t 2` (2 s de plazo) | cortada: `Empty reply from server` | 2,2 s, código `137` |
+| Con él, pero `CMD ["npm", "run", "start:prod"]` | terminada: `200` | 4,7 s, código `1`, y líneas `npm error` |
+
+Qué hay que recordar:
+
+- **Con `enableShutdownHooks()`**, el log muestra `Signal SIGTERM reçu…`, el servidor ya no acepta conexiones nuevas (fuera de Docker, una petición enviada justo después de la señal fue rechazada: es lo deseado, debe recibirla otro contenedor) y la petición en curso llega hasta el final, **incluida su consulta SQL**: la conexión a la base de datos solo se cierra después de la última respuesta, mediante los hooks `onApplicationShutdown` (el de TypeORM y el del módulo de Redis de la sección c). Después, el proceso termina limpiamente.
+- **Sin él**, el resultado sorprende. En el contenedor, `node` es el proceso número 1, y Linux trata ese proceso de forma especial: una señal para la que no ha previsto ninguna reacción se **ignora**. El `SIGTERM` no hace nada, pues; Docker espera sus 10 segundos y luego lo mata todo con `SIGKILL`. Aquí, la petición de 5 segundos tuvo tiempo de terminar, pero cada parada cuesta 10 segundos, y una petición más larga se cortaría en seco. Fuera del contenedor ocurre lo contrario: el mismo `SIGTERM` mató `node` de inmediato, y curl no recibió ninguna respuesta.
+- **El plazo importa.** Docker espera 10 segundos por defecto antes de `SIGKILL`. Si tus peticiones pueden durar más, amplíalo en el servicio `api` del `docker-compose.yml` con `stop_grace_period: 30s`.
+- **Nada de `npm` para lanzar.** Con `npm run start:prod`, el primer proceso es `npm`. Transmite bien la señal a `node`, pero sale con el código `1` y escribe líneas que no son JSON (`npm error signal SIGTERM`, `npm error command sh -c node dist/main`), y una herramienta de supervisión lo interpreta como una caída. De ahí el `CMD ["node", "dist/main.js"]` de la sección b, y el `pid: 1` en los logs.
+
+<Exercices partie={10} de={10} a={12}>
+
+<Exercice numero="10.10" titre="Viva y lista">
+Instala `@nestjs/terminus` y añade a tu marketplace `GET /sante/pret` (base de datos y Redis), conservando `GET /sante` del ejercicio 8.6, con `SanteFilter`, `@SkipThrottle()` y la exclusión `sante{/*reste}` del middleware. Escribe `test/sante.e2e-spec.ts`: `/sante/pret` responde `200` con `status: 'ok'`, sin las cabeceras `X-RateLimit-Limit` ni `X-Request-Id` (lanza este test con `THROTTLE_ACTIF=true`: con la limitación desactivada, la ausencia de la cabecera no demuestra nada); después de `destroy()` de la `DataSource`, `503` con `error.base.status` en `down`, y `/sante` sigue en `200`. Cuidado con el envoltorio del 8.13: la respuesta `200` llega dentro de `data` (`reponse.body.data.status`), pero no la `503`, que pasa por el filtro. Vuelve a poner `/sante/pret` en el healthcheck de tu `compose.yaml` (ejercicio 10.7).
+</Exercice>
+
+<Exercice numero="10.11" titre="Logs en JSON">
+Añade `creerLogger` y pásalo a `NestFactory.create`. Haz que tu `RequeteIdMiddleware` (ejercicio 8.4) pase los parámetros `requeteId`, `methode`, `url`, `statut` y `dureeMs`, y luego corrige el test del ejercicio 8.5, que debe fallar antes de tu corrección. Escribe `src/journal.spec.ts` (una línea JSON con `context` y `params` en producción, nada para `debug` en producción, texto en desarrollo). Por último, con Compose, envía `curl -H 'X-Request-Id: essai-10-11' http://localhost:3000/api/produits` y encuentra la línea con `docker compose logs api | grep essai-10-11`.
+</Exercice>
+
+<Exercice numero="10.12" titre="Detener sin cortar">
+Añade a tu marketplace `GET /api/demo/longue`: espera 5 segundos, luego cuenta los productos en la base de datos y devuelve `{ termine: true, produits: N }` (sin el interceptor de tiempo límite del ejercicio 8.12). Con Compose, lánzala y, un segundo después, `docker compose stop api`: la petición debe recibir `200` y el log debe contener tu mensaje `BeforeApplicationShutdown`. Repite sin `enableShutdownHooks()`: anota la duración de la parada y el código de salida (`docker inspect --format '{{.State.ExitCode}}'`). Repite por último con `docker compose stop -t 2 api`: esta vez la petición se corta, y curl debe mostrar `Empty reply from server`. Déjalo todo como estaba y añade `stop_grace_period: 30s` al servicio `api`.
+</Exercice>
+
+</Exercices>

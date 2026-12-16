@@ -1,0 +1,197 @@
+---
+title: "d · Filtern, sortieren und Ranglisten bilden"
+description: "Filter, Suche und Sortierung nach Wahl des Clients, ohne ihm je zu vertrauen, und dann eine Rangliste, die die Datenbank berechnet."
+projet: loup-garou
+duree: 60
+prerequis: "Abschnitt c (Paginierung); Teil 5 (TypeORM, Beziehungen)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Eine paginierte Liste reicht nicht: Der Client will die Dörfer, in denen gerade **Nacht** ist, die, deren Name „lune“ („Mond“) enthält, nach Namen sortiert. Diese Wünsche kommen in der URL an, also von außen: Sie müssen validiert werden. Und für die Rangliste der Spieler gibt es keine Tabelle, die man nur lesen müsste. Man muss **rechnen**.
+
+## Parameter, die die Paginierung erweitern
+
+```ts title="src/villages/dto/lister-villages.dto.ts"
+export const COLONNES_DE_TRI = { id: 'v.id', nom: 'v.nom', creeLe: 'v.creeLe' } as const;
+export type ChampDeTri = keyof typeof COLONNES_DE_TRI;
+
+export class ListerVillagesDto extends PaginationDto {
+	@ApiPropertyOptional({ description: 'Texte cherché dans le nom (sans tenir compte des majuscules)', maxLength: 50 })
+	@IsOptional()
+	@IsString()
+	@MaxLength(50)
+	recherche?: string;
+
+	@ApiPropertyOptional({ enum: ['jour', 'nuit'] })
+	@IsOptional()
+	@IsIn(['jour', 'nuit'])
+	phase?: 'jour' | 'nuit';
+
+	@ApiPropertyOptional({ enum: Object.keys(COLONNES_DE_TRI), default: 'creeLe' })
+	@IsIn(Object.keys(COLONNES_DE_TRI))
+	tri: ChampDeTri = 'creeLe';
+
+	@ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'desc' })
+	@IsIn(['asc', 'desc'])
+	ordre: 'asc' | 'desc' = 'desc';
+}
+```
+
+`extends PaginationDto` übernimmt `page` und `limite`, samt Validierung **und** Dokumentation. Am wichtigsten ist `COLONNES_DE_TRI` („Sortierspalten“): eine **Whitelist**, also eine Liste der erlaubten Werte. Der Client schickt nie einen Spaltennamen, der unverändert verwendet wird. Er schickt einen Schlüssel (`nom`, „Name“), und dein Code kennt die SQL-Spalte dazu (`v.nom`).
+
+### Warum eine Whitelist?
+
+Ein Wert in einem `WHERE` wird als **Parameter** übergeben (`:phase`): Die Datenbank behandelt ihn als Daten, nie als SQL. Ein Spaltenname in einem `ORDER BY` kann kein Parameter sein. Klebst du ihn direkt in die Abfrage, schreibt der Client SQL. Wir haben es mit ``orderBy(`v.${tri}`)`` ausprobiert (`tri` heißt „Sortierung“):
+
+| Gesendeter Wert von `tri` | Ergebnis |
+|---|---|
+| `nom` | normale Sortierung |
+| `inconnu` | SQL-Fehler: `column v.inconnu does not exist` (ein `500`) |
+| `id DESC, (SELECT 1/0)` | SQL-Fehler: `division by zero` |
+
+Die dritte Zeile ist die beunruhigende: `1/0` wurde **von der Datenbank ausgeführt**. Anstelle von `1/0` setzt ein Angreifer jede Abfrage ein, die er will (eine andere Tabelle lesen, die Datenbank ausbremsen). Der Versuch `id; DROP TABLE villages` hat dagegen nichts zerstört: Die so entstandene Abfrage ist ungültig (`syntax error`), und die Tabelle war danach unversehrt. Das ist keine Garantie, nur ein gescheiterter Versuch: Schon ein missbräuchlicher Lesezugriff reicht, um Schaden anzurichten.
+
+Mit `find({ order: { [tri]: 'ASC' } })` lehnt TypeORM einen unbekannten Namen ab (`EntityPropertyNotFoundError`), aber der Fehler ist immer noch ein `500`: Der Client hätte ein `400` bekommen müssen. Die Whitelist löst beide Fälle: `@IsIn` lehnt alles ab, was kein bekannter Schlüssel ist, noch bevor es den Service erreicht.
+
+## Die Abfrage
+
+```ts title="src/villages/villages.service.ts" {3,4,6,7}
+async lister(q: ListerVillagesDto) {
+	const requete = this.villages.createQueryBuilder('v');
+	if (q.phase) requete.andWhere('v.phase = :phase', { phase: q.phase });
+	if (q.recherche) requete.andWhere("v.nom ILIKE :motif ESCAPE '\\'", { motif: `%${echapperLike(q.recherche)}%` });
+
+	requete.orderBy(COLONNES_DE_TRI[q.tri], q.ordre === 'asc' ? 'ASC' : 'DESC');
+	if (q.tri !== 'id') requete.addOrderBy('v.id', 'ASC');
+
+	const [donnees, total] = await requete
+		.skip((q.page - 1) * q.limite)
+		.take(q.limite)
+		.getManyAndCount();
+	return creerPage(donnees, total, q.page, q.limite);
+}
+```
+
+- Zeilen 3 und 4: Jeder vorhandene Filter fügt eine `AND`-Bedingung hinzu. Das zurückgegebene `total` zählt die **gefilterten** Ergebnisse: Mit `?phase=nuit` (`nuit` heißt „Nacht“) ist `total` bei unseren 25 Dörfern 12, und `totalPages` passt sich an.
+- Zeile 4: `ILIKE` ignoriert Groß- und Kleinschreibung (`?recherche=TERCE` findet „Tercelieu“; `recherche` heißt „Suche“).
+- Zeilen 6 und 7: die gewünschte Sortierung, danach die ID für den Fall eines Gleichstands.
+
+### Falle 1: das Zweitkriterium, das die Sortierung überschreibt
+
+Zeile 7 hat ein `if`, das man beim ersten Versuch nicht schreibt. Mit einem einfachen `.addOrderBy('v.id', 'ASC')` kam die Anfrage `?tri=id&ordre=desc` in **aufsteigender** Reihenfolge zurück: TypeORM merkt sich pro Spalte nur eine Richtung, und das danach hinzugefügte Zweitkriterium `id ASC` hat das gewünschte `id DESC` überschrieben. Der Test „Sortierung nach ID absteigend ist wirklich absteigend“ hat es entdeckt. Nichts anderes hätte es bemerkt: kein Fehler, nur eine verkehrt herum sortierte Liste.
+
+### Falle 2: `%` und `_` in der Suche
+
+In `ILIKE` bedeutet `%` „irgendetwas“ und `_` „ein beliebiges Zeichen“. Wer nach „100%“ sucht, sähe auch „100x“, und „Lune_“ würde „LuneXRousse“ finden. Wir maskieren diese Zeichen, bevor wir sie in das Suchmuster einsetzen:
+
+```ts title="src/commun/echapper-like.ts"
+export function echapperLike(texte: string): string {
+	return texte.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+```
+
+`ESCAPE '\\'` in der Abfrage sagt der Datenbank, dass `\` das Maskierungszeichen ist. Bei zwei Dörfern namens „Hameau 100%“ und „Hameau 100x“ liefert `?recherche=100%25` (das `%` schreibt man in einer URL als `%25`) nur das erste. Bei „Lune_Rousse“ und „LuneXRousse“ liefert `?recherche=Lune_` nur „Lune_Rousse“.
+
+## Die Rangliste: mit der Datenbank rechnen
+
+Die Rangliste der Spieler ist nirgends gespeichert: Sie ergibt sich aus den Teilnahmen. Eine Aggregationsabfrage zählt für jeden Spieler seine Spielrunden und die, die er überlebt hat:
+
+```ts title="src/classement/classement.controller.ts"
+@Get()
+@ApiOperation({ summary: 'Classement des joueurs par nombre de parties survécues' })
+@ApiPage(LigneClassementDto)
+async classement(@Query() { page, limite }: PaginationDto) {
+	const lignes = await this.participations
+		.createQueryBuilder('p')
+		.innerJoin('p.utilisateur', 'u')
+		.select('u.pseudo', 'pseudo')
+		.addSelect('COUNT(*)::int', 'parties')
+		.addSelect('COUNT(*) FILTER (WHERE p.vivant)::int', 'survies')
+		.groupBy('u.id')
+		.orderBy('survies', 'DESC')
+		.addOrderBy('parties', 'DESC')
+		.addOrderBy('u.id', 'ASC')
+		.offset((page - 1) * limite)
+		.limit(limite)
+		.getRawMany<{ pseudo: string; parties: number; survies: number }>();
+
+	const total = await this.participations
+		.createQueryBuilder('p')
+		.select('COUNT(DISTINCT p."utilisateurId")::int', 'n')
+		.getRawOne<{ n: number }>();
+
+	const donnees = lignes.map((l, i) => ({ rang: (page - 1) * limite + i + 1, ...l }));
+	return creerPage(donnees, total?.n ?? 0, page, limite);
+}
+```
+
+Gegenüber der Liste der Dörfer ändert sich einiges:
+
+- **`getRawMany` statt `getMany`.** Das Ergebnis ist keine Entity mehr, sondern eine berechnete Zeile (`pseudo`, `parties`, `survies`: Spitzname, Spielrunden, überlebte Spielrunden). Wir verwenden `offset` und `limit` (die Entsprechungen von `skip` und `take` für rohe Zeilen) und **zählen getrennt**, wie viele Spieler in der Rangliste stehen.
+- **`::int`.** PostgreSQL liefert `COUNT` als Text (`'3'`), weil der Wert sehr groß werden kann. Wir wandeln ihn um, damit im JSON eine Zahl steht.
+- **`COUNT(*) FILTER (WHERE p.vivant)`** zählt nur die Zeilen der Gruppe, in denen der Spieler noch lebt: Eine einzige Abfrage liefert gespielte **und** überlebte Spielrunden.
+- **Die Rangliste hat drei Kriterien** (überlebte Spielrunden, dann alle Spielrunden, dann ID): Zwei Spieler mit Gleichstand stehen immer in derselben Reihenfolge, die Seiten bleiben also stabil.
+- **Der Rang** ergibt sich aus der Position: Der Erste auf Seite 2 ist bei 20 pro Seite der 21.
+
+Mit einem von Hand erstellten Datensatz prüft der Test die Regel der Rangliste:
+
+```ts title="test/classement.e2e-spec.ts"
+// ana: 3 Spielrunden, 3 überlebt; bob: 3 Spielrunden, 1 überlebt; cleo: 2 Spielrunden, 1 überlebt; dan: 1 Spielrunde, 1 überlebt
+it('classe par survies, puis parties, puis ancienneté', async () => {
+	const r = await http().get('/api/classement').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([
+		{ rang: 1, pseudo: 'ana', parties: 3, survies: 3 },
+		{ rang: 2, pseudo: 'bob', parties: 3, survies: 1 },
+		{ rang: 3, pseudo: 'cleo', parties: 2, survies: 1 },
+		{ rang: 4, pseudo: 'dan', parties: 1, survies: 1 },
+	]);
+});
+
+it('pagine sans perdre les rangs', async () => {
+	const r = await http().get('/api/classement?limite=2&page=2').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((l: { rang: number; pseudo: string }) => [l.rang, l.pseudo])).toEqual([[3, 'cleo'], [4, 'dan']]);
+	expect(r.body.meta).toEqual({ page: 2, limite: 2, total: 4, totalPages: 2 });
+});
+```
+
+`bob` und `cleo` haben beide **eine** Spielrunde überlebt: Die Anzahl der Spielrunden (3 gegenüber 2) entscheidet. Ohne dieses zweite Kriterium wäre ihre Reihenfolge nicht garantiert.
+
+## Die Filter testen
+
+```ts title="test/villages.e2e-spec.ts"
+it('filtre par phase et compte le total filtré', async () => {
+	const r = await http().get('/v2/api/villages?phase=nuit&limite=100').set('Authorization', entete).expect(200);
+	expect(r.body.meta.total).toBe(12);
+	expect(r.body.donnees.every((v: { phase: string }) => v.phase === 'nuit')).toBe(true);
+});
+
+it('tri par id décroissant est bien décroissant', async () => {
+	const r = await http().get('/v2/api/villages?tri=id&ordre=desc&limite=5').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((v: { id: number }) => v.id)).toEqual([25, 24, 23, 22, 21]);
+});
+
+it.each(['tri=motdepasse', 'ordre=up', 'phase=aube'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+```
+
+<Exercices partie={9} de={10} a={12}>
+
+<Exercice numero="9.10" titre="Den Katalog filtern">
+Füge `GET /v2/api/produits` die Filter `categorie`, `prixMin` und `prixMax` hinzu (positive Zahlen, in derselben Einheit wie dein Preis) und zeige nur aktive Produkte an. Ist `prixMin` größer als `prixMax`, muss ein `400` mit einer klaren Meldung kommen (`prixMin ne peut pas dépasser prixMax`, „prixMin darf prixMax nicht überschreiten“). Schreibe die Tests: ein kombinierter Filter, ein `total`, das sich dem Filter anpasst, und das `400`.
+</Exercice>
+
+<Exercice numero="9.11" titre="Mit einer Whitelist sortieren">
+Füge `tri` (`id`, `nom`, `prix`) und `ordre` („Reihenfolge“) mit einer Whitelist hinzu, wie `COLONNES_DE_TRI`. Schreibe einen Test für `?tri=prix&ordre=desc` und einen für `?tri=motdepasse` (`400`). Klebe dann **in einem Wegwerf-Branch** `tri` direkt in `orderBy` und schicke `id DESC, (SELECT 1/0)`: Notiere den Fehler und erkläre, warum er ein Problem beweist. Entferne schließlich das `if (q.tri !== 'id')` aus deinem Zweitkriterium und schreibe den Test, der fehlschlägt.
+</Exercice>
+
+<Exercice numero="9.12" titre="Die Rangliste der Verkäufer">
+Schreibe `GET /api/classement-vendeurs` („Verkäufer-Rangliste“): für jeden Verkäufer die Anzahl der Bestellungen und den Gesamtumsatz, vom höchsten zum niedrigsten, paginiert und mit Rang. Verwende eine Aggregation (`COUNT`, `SUM`, `groupBy`) und `getRawMany`. Schreibe einen Test mit einem von Hand erstellten Datensatz, in dem zwei Verkäufer denselben Umsatz haben, um dein Kriterium bei Gleichstand zu prüfen.
+</Exercice>
+
+</Exercices>

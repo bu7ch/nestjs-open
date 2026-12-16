@@ -1,0 +1,53 @@
+---
+title: "a · DTOs"
+description: "Dem, was @Body() empfängt, eine typisierte Form geben."
+projet: loup-garou
+duree: 30
+prerequis: "Teil 3 abgeschlossen: Controller, Module, Services und Dependency Injection."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+In Teil 3 hat `POST /api/villages` `@Body() village: Village` angenommen – aber nichts garantierte, dass der gesendete Body wirklich wie ein `Village` aussah. Ein **DTO** (*Data Transfer Object*) beschreibt die Form der Daten, die eine Route als Eingabe erwartet.
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	nombreDeJoueurs: number;
+	rolesEnJeu: string[];
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2,7}
+import { Body, Controller, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		// dto.nombreDeJoueurs und dto.rolesEnJeu sind typisiert
+	}
+}
+```
+
+Das ist schon besser als ein implizites `any`: Dein Editor kennt `dto.nombreDeJoueurs` (die Anzahl der Spieler), und ein Tippfehler im Namen fällt beim Kompilieren auf. Aber es ist nur ein **Versprechen von TypeScript** – sobald `tsc` fertig ist, ist es verschwunden. Nichts hindert einen Client daran, `{ "nombreDeJoueurs": "beaucoup" }` zu schicken, also einen String statt einer Zahl: Zur Laufzeit prüft das niemand. Abschnitt b schließt diese Lücke.
+
+<Exercices partie={4} de={1} a={3}>
+
+<Exercice numero="4.1" titre="Ein DTO zum Erstellen eines Produkts">
+Erstelle `CreerProduitDto` mit `nom: string`, `prix: number` und `categorie: string`. Verwende es in `@Body()` bei `POST /api/produits`.
+</Exercice>
+
+<Exercice numero="4.2" titre="Ein Feld für die Varianten">
+Füge `CreerProduitDto` ein Feld `variantes: string[]` hinzu (die verfügbaren Größen oder Farben dieses Produkts). Prüfe mit `curl`, dass ein mit `"variantes": ["S", "M", "L"]` erstelltes Produkt sie unverändert zurückgibt.
+</Exercice>
+
+<Exercice numero="4.3" titre="Der Beweis, dass noch nichts geprüft wird">
+Schicke ein `POST /api/produits` mit negativem `prix` und ein weiteres ganz ohne das Feld `nom`. Beobachte: Beide werden mit dem Status `201` angenommen. Heb dir diese beiden Anfragen auf, in Abschnitt b schickst du sie noch einmal.
+</Exercice>
+
+</Exercices>

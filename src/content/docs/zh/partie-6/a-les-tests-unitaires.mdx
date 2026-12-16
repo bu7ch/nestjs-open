@@ -1,0 +1,281 @@
+---
+title: "a · 单元测试"
+description: "为单个函数编写测试：不需要服务器，不需要数据库，几毫秒就能跑完。"
+projet: loup-garou
+duree: 60
+prerequis: "已完成第 5 部分。"
+exercices: 5
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**单元测试**是一个小程序：它用选定的值调用你的一小段代码（一个函数或一个方法），并检查结果是否符合预期。没有服务器，没有数据库，也没有 `curl`：它几毫秒就能执行完，你可以在每次修改后运行几百个。
+
+要做到这一点，代码必须容易隔离。狼人杀的引擎就很合适：它的规则（谁赢了？谁出局了？）不依赖任何 HTTP 请求，也不依赖任何数据表。我们把规则写在一个服务里，不掺杂别的东西：
+
+```ts title="src/moteur/moteur.service.ts" {18}
+import { Injectable } from '@nestjs/common';
+
+export type Role = 'loup-garou' | 'villageois' | 'voyante';
+
+export interface Joueur {
+	pseudo: string;
+	role: Role;
+	vivant: boolean;
+}
+
+export interface Vote {
+	votant: string;
+	cible: string;
+}
+
+@Injectable()
+export class MoteurService {
+	distribuerRoles(pseudos: string[], aleatoire: () => number = Math.random): Joueur[] {
+		if (pseudos.length < 4) throw new Error('Il faut au moins 4 joueurs');
+		const loups = Math.floor(pseudos.length / 4);
+		const roles: Role[] = [
+			...Array<Role>(loups).fill('loup-garou'),
+			'voyante',
+			...Array<Role>(pseudos.length - loups - 1).fill('villageois'),
+		];
+		for (let i = roles.length - 1; i > 0; i--) {
+			const j = Math.floor(aleatoire() * (i + 1));
+			[roles[i], roles[j]] = [roles[j], roles[i]];
+		}
+		return pseudos.map((pseudo, i) => ({ pseudo, role: roles[i], vivant: true }));
+	}
+
+	resoudreNuit(joueurs: Joueur[], cibleDesLoups: string): Joueur[] {
+		const cible = joueurs.find((j) => j.pseudo === cibleDesLoups);
+		if (!cible || !cible.vivant) throw new Error(`${cibleDesLoups} ne peut pas être dévoré`);
+		if (cible.role === 'loup-garou') throw new Error('Les loups ne se dévorent pas entre eux');
+		return joueurs.map((j) => (j.pseudo === cibleDesLoups ? { ...j, vivant: false } : j));
+	}
+
+	compterVotes(votes: Vote[]): string | null {
+		const compte = new Map<string, number>();
+		for (const { cible } of votes) compte.set(cible, (compte.get(cible) ?? 0) + 1);
+		let maximum = 0;
+		let elimines: string[] = [];
+		for (const [cible, nombre] of compte) {
+			if (nombre > maximum) {
+				maximum = nombre;
+				elimines = [cible];
+			} else if (nombre === maximum) {
+				elimines.push(cible);
+			}
+		}
+		return elimines.length === 1 ? elimines[0] : null;
+	}
+
+	verifierVictoire(joueurs: Joueur[]): 'villageois' | 'loups' | null {
+		const vivants = joueurs.filter((j) => j.vivant);
+		const loups = vivants.filter((j) => j.role === 'loup-garou').length;
+		if (loups === 0) return 'villageois';
+		if (loups >= vivants.length - loups) return 'loups';
+		return null;
+	}
+}
+```
+
+每个方法都通过参数接收数据，并**返回**结果：不从其他任何地方读取。高亮的那一行值得停下来看看：`distribuerRoles`（“分配角色”）会随机打乱角色，而测试没法检查一个每次调用都不同的结果。所以随机函数被做成了一个**参数**，默认值是 `Math.random`。在生产环境中我们不传它；在测试中，则传入一个我们知道返回值的函数。
+
+## 第一个测试
+
+测试文件放在被测代码旁边，后缀是 `.spec.ts`。先从最简单的方法 `verifierVictoire`（“检查胜利”）开始：
+
+```ts title="src/moteur/moteur.service.spec.ts"
+import { MoteurService, type Joueur } from './moteur.service.js';
+
+const joueur = (pseudo: string, role: Joueur['role'], vivant = true): Joueur => ({ pseudo, role, vivant });
+
+describe('MoteurService', () => {
+	const moteur = new MoteurService();
+
+	describe('verifierVictoire', () => {
+		it('donne la victoire aux villageois quand plus aucun loup n\'est vivant', () => {
+			const joueurs = [joueur('a', 'loup-garou', false), joueur('b', 'villageois')];
+			expect(moteur.verifierVictoire(joueurs)).toBe('villageois');
+		});
+
+		it('donne la victoire aux loups quand ils sont aussi nombreux que les autres', () => {
+			const joueurs = [joueur('a', 'loup-garou'), joueur('b', 'villageois')];
+			expect(moteur.verifierVictoire(joueurs)).toBe('loups');
+		});
+	});
+});
+```
+
+- `describe` 把测试分组，`it` 用一句话描述**一个行为**，读起来就像一条游戏规则。测试失败时，你在报告里看到的就是这些句子：要用心写。
+- `expect(valeur)`（`valeur` 是要检查的值）后面跟一个 **matcher**（匹配器，如 `toBe`、`toEqual`、`toBeNull`……），用来比较结果和预期。
+- 每个测试都遵循同样的顺序：**准备**数据，**调用**代码，**检查**结果。
+- `describe`、`it` 和 `expect` 不需要导入：生成的项目让它们在任何地方都可以直接使用。
+- 只要 `new MoteurService()` 就够了：这个服务没有任何依赖，所以不需要 NestJS 来创建什么。
+
+运行测试：
+
+```bash
+npm test
+```
+
+```text
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+```
+
+还有两条命令你会经常用到：`npm test -- moteur` 只运行文件名包含 `moteur` 的测试文件，`npm run test:watch` 则在你每次保存文件时重新运行测试。
+
+:::note[CLI 生成的测试]
+用 CLI 创建的项目已经包含一个测试 `src/app.controller.spec.ts`。如果你在第 3 部分删除了 `app.controller.ts`，也要删除它的测试，否则 `npm test` 会失败，报错 `Cannot find module './app.controller.js'`（找不到模块）。
+:::
+
+## 边界情况
+
+测试的价值，主要在于它选择了哪些情况。以统计票数为例，除了正常情况，还有两种没有人出局的情况：
+
+```ts
+describe('compterVotes', () => {
+	it('élimine le joueur le plus voté', () => {
+		const votes = [
+			{ votant: 'a', cible: 'c' },
+			{ votant: 'b', cible: 'c' },
+			{ votant: 'c', cible: 'a' },
+		];
+		expect(moteur.compterVotes(votes)).toBe('c');
+	});
+
+	it('n\'élimine personne en cas d\'égalité', () => {
+		const votes = [
+			{ votant: 'a', cible: 'b' },
+			{ votant: 'b', cible: 'a' },
+		];
+		expect(moteur.compterVotes(votes)).toBeNull();
+	});
+
+	it('n\'élimine personne sans vote', () => {
+		expect(moteur.compterVotes([])).toBeNull();
+	});
+});
+```
+
+当几种情况只有数据不同时，`it.each` 可以避免重复抄写测试。数组的每一行都会变成一个测试；`%s` 会把该行的第一个值插入标题：
+
+```ts
+describe('verifierVictoire', () => {
+	it.each([
+		['plus aucun loup vivant', [joueur('a', 'loup-garou', false), joueur('b', 'villageois')], 'villageois'],
+		['autant de loups que de villageois', [joueur('a', 'loup-garou'), joueur('b', 'villageois')], 'loups'],
+		['loups minoritaires', [joueur('a', 'loup-garou'), joueur('b', 'villageois'), joueur('c', 'voyante')], null],
+	])('%s', (_cas, joueurs, attendu) => {
+		expect(moteur.verifierVictoire(joueurs as Joueur[])).toBe(attendu);
+	});
+});
+```
+
+## 错误，以及不该被修改的东西
+
+要检查代码会**抛出**错误，就把调用包在一个箭头函数里，并把预期消息的一部分传给 matcher `toThrow`：
+
+```ts
+it('refuse de dévorer un loup', () => {
+	expect(() => moteur.resoudreNuit(joueurs, 'a')).toThrow('Les loups ne se dévorent pas entre eux');
+});
+```
+
+`resoudreNuit`（“结算夜晚”）应当**返回**一个新列表，而不碰它收到的那个列表。这个承诺同样可以测试：
+
+```ts
+describe('resoudreNuit', () => {
+	const joueurs = [joueur('a', 'loup-garou'), joueur('b', 'villageois'), joueur('c', 'voyante')];
+
+	it('tue la cible des loups', () => {
+		const apres = moteur.resoudreNuit(joueurs, 'b');
+		expect(apres.find((j) => j.pseudo === 'b')?.vivant).toBe(false);
+		expect(apres.find((j) => j.pseudo === 'c')?.vivant).toBe(true);
+	});
+
+	it('ne modifie pas la liste reçue', () => {
+		moteur.resoudreNuit(joueurs, 'b');
+		expect(joueurs.every((j) => j.vivant)).toBe(true);
+	});
+});
+```
+
+## 随机性
+
+对于角色分配，我们不检查**谁**拿到了哪个角色，因为每次都不一样。我们检查的是**无论怎么抽**都成立的事：有几个狼人，几个预言家，所有人都活着，昵称的顺序不变。而且多亏了参数 `aleatoire`（“随机”），我们还可以把随机性固定下来：
+
+```ts
+describe('distribuerRoles', () => {
+	it('donne un loup pour 4 joueurs, et une voyante', () => {
+		const joueurs = moteur.distribuerRoles(['a', 'b', 'c', 'd']);
+		expect(joueurs.filter((j) => j.role === 'loup-garou')).toHaveLength(1);
+		expect(joueurs.filter((j) => j.role === 'voyante')).toHaveLength(1);
+		expect(joueurs.filter((j) => j.role === 'villageois')).toHaveLength(2);
+	});
+
+	it('refuse moins de 4 joueurs', () => {
+		expect(() => moteur.distribuerRoles(['a', 'b', 'c'])).toThrow('Il faut au moins 4 joueurs');
+	});
+
+	it('donne le même résultat avec le même tirage', () => {
+		const tirage = () => 0.3;
+		expect(moteur.distribuerRoles(['a', 'b', 'c', 'd'], tirage)).toEqual(
+			moteur.distribuerRoles(['a', 'b', 'c', 'd'], tirage),
+		);
+	});
+});
+```
+
+`toEqual` 比较两个对象或数组的**内容**；`toBe` 则要求是同一个值，对于两个不同的数组，它永远会失败。小数也有类似的陷阱：`expect(0.1 + 0.2).toBe(0.3)` 会失败，显示 `expected 0.30000000000000004 to be 0.3`，因为计算机无法精确表示这些小数。要比较小数，可以先对计算结果四舍五入，或者使用允许极小误差的 `toBeCloseTo(0.3, 2)`。
+
+## 从没失败过的测试什么也证明不了
+
+代码正确时，测试会通过；但如果测试根本没检查任何有用的东西，它也会通过。要确定是哪一种，只有一个办法：**故意把代码弄坏**。在 `verifierVictoire` 中，把 `>=` 换成 `>`：
+
+```ts
+if (loups > vivants.length - loups) return 'loups';
+```
+
+重新运行 `npm test`：
+
+```text
+ FAIL  src/moteur/moteur.service.spec.ts > MoteurService > verifierVictoire > autant de loups que de villageois
+AssertionError: expected null to be 'loups' // Object.is equality
+
+- Expected:
+"loups"
+
++ Received:
+null
+```
+
+报告给出了测试的名称（所以那些句子很重要），显示了预期结果和实际结果，并指出测试中失败的那一行。十五个测试里只有一个失败了：正是保护这条规则的那个。把 `>=` 改回来。
+
+<Exercices partie={6} de={1} a={5}>
+
+<Exercice numero="6.1" titre="阶梯价格">
+你来编写订单价格的计算：`PrixService.calculerTotal(prixUnitaire, quantite)`（“计算总价”，参数是单价和数量）。1 到 9 件按原价，10 到 49 件打九折（减 10%），50 件起打八折（减 20%）。先从**测试**开始：创建一个空方法（`return 0`），为单价 100 欧元的 1 件、10 件和 50 件写测试，看着它们失败。然后实现这个方法，直到测试通过。
+</Exercice>
+
+<Exercice numero="6.2" titre="边界值，以及故意弄坏代码">
+错误总是藏在边界上。用 `it.each` 测试数量 1、9、10、49、50 和 100（单价 100 欧元时，预期是 100、900、900、4410、4000 和 8000）。然后故意弄坏代码：把 `>= 10` 改成 `> 10`，检查至少有一个测试失败。再把代码恢复原样。
+</Exercice>
+
+<Exercice numero="6.3" titre="精确到分的四舍五入">
+单价 0.70 欧元时，十二件直接计算得到 `7.559999999999999`：这就是本节所说的小数陷阱。写一个测试，用 `toBe` 期望得到 `7.56`，看着它失败，然后在 `calculerTotal` 中把总价四舍五入到分，让测试通过。
+</Exercice>
+
+<Exercice numero="6.4" titre="无效的数量">
+数量为 0、负数或非整数都没有意义：`calculerTotal` 必须抛出一个包含“entier positif”（“正整数”）的错误。用 `it.each` 和 `toThrow` 测试 0、-3 和 2.5 这几个值，然后让测试通过。
+</Exercice>
+
+<Exercice numero="6.5" titre="订单的状态流转">
+订单会依次经过这些状态：`en_attente`（“待付款”）、`payee`（“已付款”）、`expediee`（“已发货”）、`livree`（“已送达”），或者以 `annulee`（“已取消”）结束（只能从 `en_attente` 或 `payee` 取消）。写出 `transitionner(actuel, cible)`（“流转”，参数是当前状态和目标状态；这是一个导出的函数，放在 `src/` 下你选择的文件里），返回新状态，或者抛出 `Passage impossible : … vers …`（“无法从……变为……”）。只允许 `en_attente → payee → expediee → livree` 这些转换和上面描述的取消：其余一律拒绝，包括停留在同一状态或跳过某一步（`payee → livree`）。用 `it.each` 测试至少四种允许的转换和四种拒绝的转换，其中要包括 `livree` 到 `annulee` 以及 `en_attente` 到 `livree`。
+</Exercice>
+
+</Exercices>

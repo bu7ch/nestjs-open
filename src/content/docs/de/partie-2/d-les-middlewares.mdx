@@ -1,0 +1,73 @@
+---
+title: "d · Middlewares"
+description: "app.use, die Reihenfolge der Ausführung und der Baustein, den Express mit NestJS teilt."
+duree: 35
+prerequis: "Abschnitt c (Express)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Eine Middleware hast du schon benutzt, ohne dass wir sie so genannt haben: `express.json()` in Abschnitt c. Eine **Middleware** ist eine Funktion `(req, res, next)`, die zwischen der Anfrage und deiner Route sitzt: Sie kann `req` lesen oder verändern, direkt antworten oder mit `next()` an die nächste Station weitergeben.
+
+```js
+function journal(req, res, next) {
+	console.log(`${req.method} ${req.url}`);
+	next();
+}
+
+app.use(journal);
+```
+
+`app.use(middleware)` wendet sie auf **alle** Anfragen an, in der Reihenfolge, in der du sie hinzufügst – setze `journal` (das „Protokoll“) vor deine Routen, sonst werden Anfragen, die vorher schon bearbeitet wurden, nie protokolliert. Eine Middleware, die weder `next()` aufruft noch antwortet, lässt die Anfrage für immer hängen.
+
+## Eine Middleware für eine einzige Route
+
+Übergibst du eine Middleware als zweites Argument einer Route, gilt sie nur für diese Route:
+
+```js
+function exigerPseudo(req, res, next) {
+	if (!req.headers['x-pseudo']) {
+		res.status(400).json({ message: "En-tête x-pseudo manquant" });
+		return;
+	}
+	next();
+}
+
+app.post('/api/villages', exigerPseudo, (req, res) => {
+	// req.headers['x-pseudo'] ist hier garantiert vorhanden
+});
+```
+
+## Eine Route, die es nicht gibt
+
+Ein letztes `app.use` nach all deinen Routen fängt alles ab, was auf keine von ihnen gepasst hat:
+
+```js
+app.use((req, res) => {
+	res.status(404).json({ message: 'Route inconnue' });
+});
+```
+
+Es muss ganz am Ende stehen: Express probiert alle Routen und Middlewares **in der Reihenfolge, in der sie im Code stehen**, und hört bei der ersten auf, die antwortet.
+
+Dieses Prinzip begegnet dir unter anderen Namen wieder: *Pipes* (Teil 4), *Guards* (Teil 7) und *Interceptors* sind in NestJS ebenfalls Code, der sich zwischen die Anfrage und deine Route schiebt – nur stärker strukturiert und mit Decorators deklariert statt mit `app.use`. Teil 8 stellt sie alle neben die Middlewares und zeigt dir, in welcher Reihenfolge sie ausgeführt werden.
+
+<Exercices partie={2} de={12} a={14}>
+
+<Exercice numero="2.12" titre="Eine Middleware zum Protokollieren">
+Schreibe eine Middleware `journal`, die Methode und URL jeder Anfrage ausgibt, und wende sie mit `app.use` auf die ganze Anwendung an. Prüfe, dass die Ausgabe bei allen deinen Routen aus Abschnitt c erscheint.
+</Exercice>
+
+<Exercice numero="2.13" titre="Eine Middleware für eine einzige Route">
+Schreibe `exigerPseudo` („Spitznamen verlangen“, siehe oben) und wende die Funktion nur auf `POST /api/villages` an. Prüfe es mit zwei `curl`-Anfragen: eine ohne den Header `x-pseudo` (muss mit `400` scheitern), eine mit ihm (muss gelingen).
+</Exercice>
+
+<Exercice numero="2.14" titre="Route nicht gefunden">
+Füge ganz am Ende eine Middleware hinzu, die auf jede Anfrage, zu der keine Route passt, mit `404` und `{ "message": "Route inconnue" }` antwortet. Prüfe, dass eine vorhandene Route nicht betroffen ist, eine erfundene dagegen schon.
+</Exercice>
+
+</Exercices>

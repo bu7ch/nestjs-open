@@ -1,0 +1,162 @@
+---
+title: "f · 防范滥用"
+description: "限制登录尝试次数、添加安全响应头，并配置 CORS。"
+projet: loup-garou
+duree: 55
+prerequis: "e 节（Refresh token）。"
+exercices: 3
+sidebar:
+  order: 6
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+光有缓慢的哈希和守口如瓶的错误消息还不够：没有什么能阻止一个程序在你的登录路由上尝试成千上万个密码，或者用海量请求淹没你的服务器。本节会加上三道防护，既简单又有效。
+
+## 限制请求数量
+
+**速率限制**（rate limiting）的原理是：统计每个客户端的请求数，超过阈值后，在一段时间内返回 `429 Too Many Requests`。NestJS 有现成的包：
+
+```bash
+npm install @nestjs/throttler
+```
+
+```ts title="src/app.module.ts" {3,4}
+ThrottlerModule.forRootAsync({
+	useFactory: () => ({
+		throttlers: [{ ttl: 60_000, limit: 100 }],
+		skipIf: () => process.env.THROTTLE_ACTIF === 'false',
+	}),
+}),
+```
+
+还要在 `AppModule` 的 `providers` 中添加 `{ provide: APP_GUARD, useClass: ThrottlerGuard }`：这又是一个全局守卫。
+
+- 第 3 行：整个应用的**默认**限制，每个客户端每分钟 100 次请求（`ttl` 以毫秒为单位），客户端通过 IP 地址识别。
+- 第 4 行：为测试留的一个出口，下文会解释。
+
+敏感路由需要严格得多的限制。我们用一个装饰器来设置：
+
+```ts title="src/auth/auth.controller.ts" {2}
+@Public()
+@Throttle({ default: { limit: 5, ttl: 60_000 } })
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+用同样的方式给 `inscription`（注册）和 `rafraichir`（刷新）加上它。客户端如果在一分钟内发送第六次请求，就会收到：
+
+```text
+429 {"statusCode":429,"message":"ThrottlerException: Too Many Requests"}
+```
+
+每分钟五次尝试，对输错密码的真人来说足够了，却让尝试成千上万个密码变得不切实际。
+
+有两个局限需要知道。计数器保存在**应用的内存里**：如果服务器有多个实例，每个实例各记各的，攻击者的配额就会成倍增加（要共享计数，就需要 Redis 这样的公共存储）。另外，如果前面有一台中间服务器（*reverse proxy*，反向代理），应用看到的 IP 地址可能是中间服务器的，这样所有客户端就会共用一个计数器：第 10 部分讲上线部署时会再谈到。
+
+### 速率限制与测试
+
+如果一个测试连续登录十次，就会触发每分钟五次的限制，测到的就不再是我们以为的东西。因此，我们用一个环境变量在测试中关闭限制，只在专门测试它的文件里重新打开。在 `.env.test` 中：
+
+```bash title=".env.test"
+THROTTLE_ACTIF=false
+```
+
+如果你忘了这个变量，让所有测试都在限制开启的情况下运行，它们就会以一种误导人的方式失败：
+
+```text
+Error: expected 201 "Created", got 401 "Unauthorized"
+Error: expected 200 "OK", got 401 "Unauthorized"
+```
+
+这些不是 `429`，而是 `401`：登录被拦住了，没有返回任何令牌，后续的请求自然也没有令牌可以出示。在我们的项目里，二十五个测试中有七个失败，却没有任何线索指向真正的原因。
+
+测试限制的那个文件会明确地重新打开它：
+
+```ts title="test/abus.e2e-spec.ts"
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	configurerApp(app);
+	await app.init();
+});
+
+afterAll(async () => {
+	await app.close();
+	delete process.env.THROTTLE_ACTIF;
+});
+
+it('bloque la 6e tentative de connexion en une minute (429)', async () => {
+	for (let i = 1; i <= 5; i++) {
+		await http().post('/api/auth/connexion').send({ pseudo: 'Fantome', motDePasse: 'faux' }).expect(401);
+	}
+	const reponse = await http().post('/api/auth/connexion').send({ pseudo: 'Fantome', motDePasse: 'faux' }).expect(429);
+	expect(reponse.body.message).toBe('ThrottlerException: Too Many Requests');
+});
+```
+
+为什么 `skipIf` 用 `process.env` 而不是 `ConfigService`？因为 `ConfigModule` 在 `AppModule` **被导入时**就读取了 `.env.test`，早于你的 `beforeAll` 修改任何东西：文件里的值那时已经固定了。而 `skipIf` 在**每次请求**时都会被调用，并在那一刻读取 `process.env`，所以能看到测试设置的值。我们试过另一种写法：第六次尝试返回的是 `401`，而不是 `429`。
+
+## 安全响应头
+
+浏览器会遵守一些响应头，它们限制页面能做的事（从别处加载脚本、自行猜测内容类型……）。**Helmet** 一次性加上一组合理的响应头，并去掉 `X-Powered-By`，后者会告诉所有人你的服务器是 Express：
+
+```bash
+npm install helmet
+```
+
+## CORS
+
+浏览器执行**同源策略**：由 `https://mon-site.fr` 提供的页面，其 JavaScript 不能读取发往 `https://mon-api.fr` 的请求的响应，除非 API 明确允许。这就是 **CORS**。如果开发时你的前端运行在 `http://localhost:5173`，而 API 运行在 `http://localhost:3000`，那么只要 API 没有说“允许这个源”，浏览器就会拦截一切。
+
+我们列出允许的源，而且**只**列出它们。写一个星号，就等于允许所有人。注意一个常见的误解：CORS 保护的是**你的用户的浏览器**，而不是你的 API。`curl` 或任何其他程序都会无视它，真正守门的是你的认证。
+
+这两项设置放在 `configurerApp` 中，也就是第 6 部分里由 `main.ts` 和测试共用的函数：
+
+```ts title="src/configurer-app.ts" {5,6}
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import helmet from 'helmet';
+
+export function configurerApp(app: INestApplication) {
+	app.use(helmet());
+	app.enableCors({ origin: ['http://localhost:5173'] });
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+}
+```
+
+以及它们的测试，与限制的测试放在同一个文件里：
+
+```ts
+it('ajoute les en-têtes de sécurité de helmet et retire X-Powered-By', async () => {
+	const reponse = await http().get('/api/auth/moi');
+	expect(reponse.headers['x-content-type-options']).toBe('nosniff');
+	expect(reponse.headers['x-powered-by']).toBeUndefined();
+});
+
+it('autorise l\'origine du front, et seulement elle (CORS)', async () => {
+	const autorisee = await http().get('/api/auth/moi').set('Origin', 'http://localhost:5173');
+	expect(autorisee.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+
+	const etrangere = await http().get('/api/auth/moi').set('Origin', 'http://mechant.example');
+	expect(etrangere.headers['access-control-allow-origin']).toBeUndefined();
+});
+```
+
+<Exercices partie={7} de={18} a={20}>
+
+<Exercice numero="7.18" titre="限制登录">
+安装 `@nestjs/throttler`，用 `APP_GUARD` 注册 `ThrottlerGuard`，启用每分钟 100 次请求的全局限制，并给注册、登录和续期设置每分钟 5 次的限制。编写 e2e 测试：五次错误的登录得到 `401`，第六次得到 `429`，消息为 `ThrottlerException: Too Many Requests`。
+</Exercice>
+
+<Exercice numero="7.19" titre="不弄坏其他测试">
+添加从 `process.env.THROTTLE_ACTIF` 读取的 `skipIf` 出口，在 `.env.test` 中设为 `false`，并在测试滥用的文件中重新启用。然后用 `THROTTLE_ACTIF=true npm run test:e2e` 运行全部测试：记下有多少测试失败、状态码是什么，并解释为什么是 `401` 而不是 `429`。
+</Exercice>
+
+<Exercice numero="7.20" titre="响应头与 CORS">
+在 `configurerApp` 中添加 `helmet()` 和 `enableCors`，后者填入你的前端的源。编写测试：`X-Content-Type-Options: nosniff` 存在，`X-Powered-By` 不存在，允许的源会在 `Access-Control-Allow-Origin` 中返回，陌生的源则没有这个响应头。最后，用 `curl -i -H "Origin: http://mechant.example" …` 在运行中的服务器上确认同样的行为，并解释为什么这并不能阻止恶意的 `curl` 脚本调用你的 API。
+</Exercice>
+
+</Exercices>

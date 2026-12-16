@@ -1,0 +1,45 @@
+---
+title: "c · 安装 Git 和 VS Code"
+description: "用 Git 跟踪代码的变化，用 VS Code 编辑代码。"
+duree: 30
+prerequis: "b 节（终端）。"
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+这两个工具，课程的每个部分你都会用到。
+
+## Git
+
+**Git** 保存着你代码的历史：每个 **commit**（提交）都是项目在某一时刻的快照，你随时可以找回来。从 [git-scm.com](https://git-scm.com) 安装它，然后检查一下：
+
+```bash
+git --version
+```
+
+Git 需要知道你是谁，才能给你的提交署名：
+
+```bash
+git config --global user.name "你的名字"
+git config --global user.email "you@email.com"
+```
+
+## VS Code
+
+**VS Code** 是一款免费的代码编辑器，自带终端，对 TypeScript 的支持也很好，这一点对本课程很重要。从 [code.visualstudio.com](https://code.visualstudio.com/) 安装它。
+
+<Exercices partie={0} de={5} a={6} test={false}>
+
+<Exercice numero="0.5" titre="配置 Git">
+安装 Git，然后用 `git config --global` 填写你的名字和邮箱。用 `git config --global user.name` 检查结果。
+</Exercice>
+
+<Exercice numero="0.6" titre="第一次提交">
+在练习 0.4 创建的 `nestjs-open` 文件夹里运行 `git init`。创建一个文件 `notes.md`，写上一行文字，然后用 `git add notes.md` 和 `git commit -m "Premier commit"`（“第一次提交”）完成你的第一次提交。
+</Exercice>
+
+</Exercices>

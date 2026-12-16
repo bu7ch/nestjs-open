@@ -1,0 +1,190 @@
+---
+title: "c · 관계"
+description: "테이블을 서로 연결하고, 연결된 데이터를 불러오고, 데이터베이스가 무엇을 거부하는지 이해하기."
+projet: loup-garou
+duree: 65
+prerequis: "섹션 b (리포지토리)."
+exercices: 5
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+마을에는 플레이어들이 있고, 플레이어마다 역할이 있어요. 모든 것을 테이블 하나에 넣는 대신 **마을**용 테이블, **사용자**용 테이블, 그리고 세 번째 테이블 `participations`("참가")를 만들어요. 세 번째 테이블은 "이 사용자가 이 마을에서, 이 역할로 게임을 하고 있고, 살아 있거나 죽었다"를 나타내요. `participations`의 각 행에는 **외래 키**가 두 개 있어요. 마을의 번호와 사용자의 번호예요.
+
+외래 키는 다른 테이블에 있는 행의 `id`와 값이 일치해야 하는 컬럼이에요. TypeORM은 서로 짝을 이루는 두 데코레이터를 보고 외래 키를 만들어 줘요.
+
+- `@ManyToOne`: "여러 개"인 쪽이에요. **컬럼을 실제로 갖는 쪽이에요**. 마을 하나에 참가가 여러 개 있어요.
+- `@OneToMany`: 반대편, "하나"인 쪽이에요. 컬럼을 만들지 않고, 마을에서 참가 목록을 읽을 수 있게만 해 줘요.
+
+```ts title="src/villages/village.entity.ts" {2,12,13}
+import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';
+import type { Participation } from './participation.entity.js';
+
+@Entity('villages')
+export class Village {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	nom: string;
+
+	@OneToMany('Participation', 'village')
+	participations: Participation[];
+}
+```
+
+```ts title="src/villages/participation.entity.ts" {2,16,17,19,20}
+import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
+import type { Village } from './village.entity.js';
+import { Utilisateur } from '../utilisateurs/utilisateur.entity.js';
+
+@Entity('participations')
+export class Participation {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	role: string;
+
+	@Column({ default: true })
+	vivant: boolean;
+
+	@ManyToOne('Village', 'participations', { onDelete: 'CASCADE' })
+	village: Village;
+
+	@ManyToOne(() => Utilisateur)
+	utilisateur: Utilisateur;
+}
+```
+
+설명이 필요한 부분이 두 가지 있어요.
+
+**따옴표로 감싼 이름과 `import type`.** `Village`는 `Participation`을 알고, `Participation`도 `Village`를 알아요. 두 파일이 서로를 가져오는 셈이에요. 평범한 import와 `() => Village`로 쓰면 서버가 시작하다가 `ReferenceError: Cannot access 'Village' before initialization`으로 죽어요. 두 파일이 서로 상대가 로드되기를 기다리기 때문이에요. 해결책은 상대 엔티티를 **이름**(`'Village'`)으로 가리키고, `import type`으로 가져오는 거예요. `import type`은 컴파일할 때만 존재하고, 만들어진 JavaScript에서는 사라져요. 실제 import가 없으니 순환도 없어져요. 반면 `Utilisateur`("사용자")는 `Participation`을 몰라요. 관계를 한쪽에서만 선언했으니 평범한 import로 충분해요.
+
+**`onDelete: 'CASCADE'`.** 아래에서 다시 다뤄요.
+
+## 연결된 데이터 불러오기
+
+기본적으로 TypeORM은 요청한 테이블의 컬럼만 불러와요. 연결된 데이터까지 얻으려면 `relations` 옵션으로 알려 줘야 해요.
+
+```ts title="src/villages/villages.service.ts" {13,24,33,34}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Village } from './village.entity.js';
+import { Participation } from './participation.entity.js';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(
+		@InjectRepository(Village) private readonly villages: Repository<Village>,
+		@InjectRepository(Participation) private readonly participations: Repository<Participation>,
+		private readonly utilisateursService: UtilisateursService,
+	) {}
+
+	creer(nom: string) {
+		const village = this.villages.create({ nom });
+		return this.villages.save(village);
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.villages.findOne({
+			where: { id },
+			relations: { participations: { utilisateur: true } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+
+	async rejoindre(villageId: number, utilisateurId: number, role: string) {
+		const village = await this.villages.findOneBy({ id: villageId });
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		const utilisateur = await this.utilisateursService.trouverUn(utilisateurId);
+		const participation = this.participations.create({ village, utilisateur, role });
+		return this.participations.save(participation);
+	}
+}
+```
+
+이 서비스는 `UtilisateursService`를 써요. 다른 모듈에 있는 서비스이니 `UtilisateursModule`은 이를 **내보내고**, `VillagesModule`은 그 모듈을 **가져와야** 해요. 파트 3, 섹션 d와 똑같아요. `VillagesModule`은 자기 엔티티 두 개도 선언해요.
+
+```ts title="src/villages/villages.module.ts"
+@Module({
+	imports: [TypeOrmModule.forFeature([Village, Participation]), UtilisateursModule],
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+컨트롤러는 `POST /api/villages`, `GET /api/villages/:id`, `POST /api/villages/:id/rejoindre`("참가하기", 본문: `utilisateurId`와 `role`)를 제공하고, 파트 4에서처럼 검증되는 DTO를 써요. 마을 하나와 플레이어 두 명이 있으면 `GET /api/villages/1`은 이렇게 응답해요.
+
+```json
+{
+	"id": 1,
+	"nom": "Lune Rousse",
+	"participations": [
+		{ "id": 1, "role": "loup-garou", "vivant": true, "utilisateur": { "id": 2, "pseudo": "LouveGrise" } },
+		{ "id": 2, "role": "voyante", "vivant": true, "utilisateur": { "id": 3, "pseudo": "Chasseur42" } }
+	]
+}
+```
+
+`relations` 옵션이 없으면 `participations` 키가 아예 없어요. `rejoindre`는 `findOneBy`로 마을을 읽기 때문에 참가 목록을 돌려주지 않아요.
+
+## 데이터베이스가 거부하는 것
+
+마을에서 게임 중인 사용자를 삭제해 보세요. 응답은 `500` 오류이고, 서버에는 이렇게 표시돼요.
+
+```text
+update or delete on table "utilisateurs" violates foreign key constraint "FK_…" on table "participations"
+```
+
+코드의 버그가 아니에요. PostgreSQL이 데이터의 **무결성을 보호**하는 거예요. 사용자를 삭제하면 더 이상 없는 행을 가리키는 참가가 남게 되니, 데이터베이스가 이를 막아요. 반대도 마찬가지예요. 존재하지 않는 사용자의 참가를 만들려고 해도 실패해요(`insert or update on table … violates foreign key constraint`).
+
+이렇게 거부하는 것이 기본 동작이에요. 이 동작이 맞지 않을 때는 다른 것을 골라요. `Participation.village`의 `onDelete: 'CASCADE'`가 그 역할을 해요. 마을을 삭제하면 그 마을의 모든 참가도 함께 사라져요. 마을 없는 참가는 아무 의미가 없으니 당연해요. 그렇다고 습관처럼 아무 데나 쓰지는 마세요. 게임을 떠나는 플레이어의 기록을 자동으로 삭제하는 일이라면 신중하게 결정해야 해요.
+
+하지만 거부를 `500`으로 알리는 것은 좋은 응답이 아니에요. 클라이언트가 무언가를 망가뜨린 것이 아니라, 지금 데이터로는 할 수 없는 일을 요청했을 뿐이에요. SQL 코드 `23503`이 이 위반을 나타내고, 이를 잡아서 `409 Conflict`로 응답할 수 있어요.
+
+```ts {1,6-7}
+import { QueryFailedError } from 'typeorm';
+
+try {
+	await this.utilisateurs.delete(id);
+} catch (erreur) {
+	if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23503') {
+		throw new ConflictException('Cet utilisateur participe à un village : suppression impossible');
+	}
+	throw erreur;
+}
+```
+
+마지막의 `throw erreur`("오류")가 중요해요. 다른 오류는 모두 그대로 위로 올라가야 해요.
+
+<Exercices partie={5} de={9} a={13}>
+
+<Exercice numero="5.9" titre="판매자의 상품">
+`Produit`을 `Vendeur`에 연결하세요. 상품 쪽에는 `@ManyToOne`(`onDelete: 'CASCADE'` 포함), 판매자 쪽에는 `@OneToMany`를 써요. 이 판매자에게 속한 상품을 만드는 `POST /api/vendeurs/:id/produits`를 추가하세요(판매자가 없으면 `404`). DTO는 파트 4의 것을 쓰세요. 이미 데이터베이스에 있는 상품에는 판매자가 없는데, 정상이에요. TypeORM이 추가한 `vendeurId` 컬럼을 `\d produits`로 살펴보세요.
+</Exercice>
+
+<Exercice numero="5.10" titre="상품이 함께 나오는 판매자">
+`relations` 옵션을 써서 `GET /api/vendeurs/:id`가 판매자의 상품도 함께 돌려주게 하세요. 이 옵션이 없을 때의 응답과 비교해 보세요. `produits` 키가 사라져요.
+</Exercice>
+
+<Exercice numero="5.11" titre="상품 옵션">
+상품 옵션을 테이블로 만들어요. `Variante`("상품 옵션") 엔티티(`id`, `nom`, `default: 0`인 `stock`)를 만들고 `Produit`에 연결하세요(`onDelete: 'CASCADE'`가 있는 `@ManyToOne`). `POST /api/produits/:id/variantes`를 추가하고(상품이 없으면 `404`), `GET /api/produits/:id`가 상품의 옵션도 돌려주게 하세요. 두 엔티티가 서로를 가져오면 시작할 때 오류가 난다는 점을 떠올리세요.
+</Exercice>
+
+<Exercice numero="5.12" titre="주문과 주문 항목">
+`Commande`("주문") 엔티티(`id`, `@CreateDateColumn()`을 붙인 `dateCommande`)와 `LigneCommande`("주문 항목") 엔티티(`id`, `quantite`("수량"))를 만드세요. 주문 항목은 주문(`onDelete: 'CASCADE'`)과 `Variante`에 연결해요. `Commande`에는 `{ cascade: true }`를 넣어 `lignes`를 선언하세요. 그러면 `save`가 주문과 모든 주문 항목을 한 번에 저장해요. `POST /api/commandes`는 `{ "lignes": [{ "varianteId": 1, "quantite": 2 }] }`를 받아요(`@ValidateNested`로 중첩 배열을 완전히 검증하는 방법은 이 파트의 범위를 벗어나요. 하지만 `forbidNonWhitelisted`를 켰으니 DTO에 최소한 `@IsArray()`를 붙인 `lignes`를 선언해야 해요. 아니면 요청이 거부돼요). `GET /api/commandes/:id`는 주문과 함께 주문 항목, 각 항목의 상품 옵션, 그 옵션의 상품까지 돌려줘요.
+</Exercice>
+
+<Exercice numero="5.13" titre="일부러 무결성 깨뜨리기">
+존재하지 않는 상품 옵션(`"varianteId": 999`)을 주문하고, 서버의 정확한 오류 메시지를 적어 두세요. 그다음 실제로 가능한 주문을 하고, 주문한 상품의 판매자를 삭제해 보세요. 오류를 적고, 데이터베이스가 왜 거부하는지 설명하세요. 마지막으로 이 위반(코드 `23503`)을 잡아서, 판매자를 삭제하려 하면 명확한 메시지와 함께 `409 Conflict`로 응답하게 하세요. 없는 판매자에 대한 `404`는 그대로 동작해야 해요.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,86 @@
+---
+title: "c · 管道"
+description: "ValidationPipe 背后的通用机制：转换并校验参数。"
+projet: loup-garou
+duree: 35
+prerequis: "b 节（class-validator）。"
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`ValidationPipe` 其实是一个更通用的概念的特例：**管道**（pipe）在参数到达你的方法之前，对它进行转换或校验。你可以只对单个参数使用管道，而不一定要作用于整个请求体。
+
+## NestJS 自带的管道
+
+`ParseIntPipe` 把 URL 参数（它永远是字符串）转换成数字；如果它不是整数，就以 `400` 拒绝请求：
+
+```ts
+import { Controller, Get, Param, ParseIntPipe } from '@nestjs/common';
+
+@Get(':id')
+trouverUn(@Param('id', ParseIntPipe) id: number) {
+	// 到了这里，id 保证已经是 number
+}
+```
+
+没有它，`id` 会是字符串 `"1"`，而不是数字 `1`；`/api/villages/abc` 也会原封不动地到达你的方法，只能由你自己去发现。
+
+## 编写自己的管道
+
+管道是一个实现了 `PipeTransform` 的类，只有一个方法 `transform`：
+
+```ts title="src/villages/pipes/role-valide.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+
+const ROLES = ['loup-garou', 'villageois', 'voyante'] as const;
+
+@Injectable()
+export class RoleValidePipe implements PipeTransform {
+	transform(valeur: string) {
+		if (!ROLES.includes(valeur as (typeof ROLES)[number])) {
+			throw new BadRequestException(`Rôle inconnu : ${valeur}`);
+		}
+		return valeur;
+	}
+}
+```
+
+```ts
+@Get('role/:role')
+trouverParRole(@Param('role', RoleValidePipe) role: string) {
+	// role 的值一定是 'loup-garou'、'villageois' 或 'voyante'
+}
+```
+
+## 默认值
+
+`DefaultValuePipe` 在参数缺失时给出一个值，适合可选的查询参数，可以和其他管道组合使用：
+
+```ts
+import { DefaultValuePipe, Query } from '@nestjs/common';
+
+@Get()
+trouverTous(@Query('limite', new DefaultValuePipe(10), ParseIntPipe) limite: number) {
+	// 没有提供时 limite 为 10，否则是转换成数字后的值
+}
+```
+
+<Exercices partie={4} de={8} a={10}>
+
+<Exercice numero="4.8" titre="ParseIntPipe">
+对 `GET /api/produits/:id` 的参数 `id` 使用 `ParseIntPipe`。检查 `/api/produits/1` 仍然正常，而 `/api/produits/abc` 现在会以 `400` 失败，你连一个 `if` 都不用写。
+</Exercice>
+
+<Exercice numero="4.9" titre="自定义管道">
+仿照上面的 `RoleValidePipe`（“有效角色管道”），写一个 `CategorieValidePipe`（“有效分类管道”），分类列表和 DTO（b 节）中的相同。添加使用它的路由 `GET /api/produits/categorie/:categorie`，返回该分类的产品。
+</Exercice>
+
+<Exercice numero="4.10" titre="默认的数量上限">
+给 `GET /api/produits` 添加 `?limite=...`（“上限”），把 `DefaultValuePipe(10)` 和 `ParseIntPipe` 组合起来，只返回前 `limite` 个产品。检查不带参数时最多返回 10 个产品，而用 `?limite=1` 时只返回一个。
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,53 @@
+---
+title: "a · Los DTO"
+description: "Dar una forma tipada a lo que recibe @Body()."
+projet: loup-garou
+duree: 30
+prerequis: "Parte 3 terminada: controladores, módulos, servicios e inyección de dependencias."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+En la parte 3, `POST /api/villages` aceptaba `@Body() village: Village`, pero nada garantizaba que el cuerpo enviado se pareciera de verdad a un `Village`. Un **DTO** (*Data Transfer Object*, objeto de transferencia de datos) describe la forma de los datos que se esperan a la entrada de una ruta.
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	nombreDeJoueurs: number;
+	rolesEnJeu: string[];
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2,7}
+import { Body, Controller, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		// dto.nombreDeJoueurs y dto.rolesEnJeu están tipados
+	}
+}
+```
+
+Ya es mejor que un `any` implícito: tu editor conoce `dto.nombreDeJoueurs` (número de jugadores), y una errata en su nombre se detecta al compilar. Pero es solo una **promesa de TypeScript**: en cuanto `tsc` termina su trabajo, desaparece. Nada impide todavía que un cliente envíe `{ "nombreDeJoueurs": "beaucoup" }` («muchos»), una cadena en lugar de un número: en tiempo de ejecución, nadie lo comprueba. La sección b cubre ese hueco.
+
+<Exercices partie={4} de={1} a={3}>
+
+<Exercice numero="4.1" titre="Un DTO para crear un producto">
+Crea `CreerProduitDto`, con `nom: string`, `prix: number` (precio) y `categorie: string`. Úsalo en `@Body()` en `POST /api/produits`.
+</Exercice>
+
+<Exercice numero="4.2" titre="Un campo para las variantes">
+Añade un campo `variantes: string[]` a `CreerProduitDto` (las tallas o los colores disponibles para ese producto). Comprueba con `curl` que un producto creado con `"variantes": ["S", "M", "L"]` las devuelve tal cual.
+</Exercice>
+
+<Exercice numero="4.3" titre="La prueba de que aún no se comprueba nada">
+Envía un `POST /api/produits` con un `prix` negativo, y otro sin el campo `nom`. Observa: los dos se aceptan, con un código de estado `201`. Ten a mano estas dos peticiones, las repetirás en la sección b.
+</Exercice>
+
+</Exercices>

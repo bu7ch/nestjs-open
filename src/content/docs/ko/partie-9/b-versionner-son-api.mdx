@@ -1,0 +1,136 @@
+---
+title: "b · API 버전 관리하기"
+description: "기존 클라이언트를 망가뜨리지 않고 응답을 바꿔요. URL에 버전을 넣고, 이전 버전은 곧 폐기된다고 알려요."
+projet: loup-garou
+duree: 45
+prerequis: "섹션 a(문서화), 파트 6(E2E 테스트)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+API에는 클라이언트가 있어요. 프런트엔드, 어쩌면 모바일 앱, 어쩌면 다른 서비스도 있겠죠. 라우트가 반환하는 것을 바꾸는 날, 이들이 한꺼번에 망가질 수 있어요. 다음 섹션에서 바로 그런 일을 할 거예요. `GET /api/villages`는 지금 마을 **배열**을 반환하지만, 페이지로 나눈 목록은 **객체**(마을과 페이지 정보)를 반환해야 해요. `villages.map(...)`을 쓰는 클라이언트는 에러를 낼 거예요.
+
+## 망가뜨리는 변경과 그렇지 않은 변경
+
+| 변경 | 기존 클라이언트를 망가뜨리나요? |
+|---|---|
+| 응답에 필드 추가 | 아니요(클라이언트는 모르는 것을 무시해요) |
+| 라우트 추가 | 아니요 |
+| **선택** 매개변수 추가 | 아니요 |
+| 필드 삭제 또는 이름 변경 | **예** |
+| 필드 타입 변경(`number` → `string`) | **예** |
+| 배열을 객체로 감싸기 | **예** |
+| **필수** 매개변수 추가 | **예** |
+
+표의 위쪽에 있는 변경만 했다면 버전은 필요 없어요. 나머지 변경을 할 때는 이전 버전 옆에 **새 버전**을 공개하고, 클라이언트에게 옮겨 갈 시간을 준 다음, 이전 버전을 제거해요.
+
+## 버전을 나타내는 세 가지 방법
+
+NestJS는 세 가지 방법을 제공해요. **URL**(`/v2/api/villages`), **헤더**(`X-API-Version: 2`), **미디어 타입**(`Accept: application/json;v=2`)이에요. 우리는 URL을 선택해요. 어디서나 보이고(로그, 브라우저, 문서) 링크 하나에 모든 것이 담기니까요. 다른 두 방법에는 함정이 있고, 헤더 방식에서 직접 확인한 것은 아래에서 설명해요.
+
+시작할 때 조심할 점이 있어요. 지금 클라이언트들은 버전 **없이** `/api/villages`를 호출해요. 이들은 아무것도 바꾸지 않아도 되어야 해요. 그래서 `VERSION_NEUTRAL`을 기본 버전으로 해서 버전 관리를 켜요.
+
+```ts title="src/configurer-app.ts" {7}
+import { VersioningType, VERSION_NEUTRAL } from '@nestjs/common';
+
+export function configurerApp(app: INestApplication) {
+	app.use(helmet());
+	app.enableCors({ origin: ['http://localhost:5173'] });
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+	app.enableVersioning({ type: VersioningType.URI, defaultVersion: VERSION_NEUTRAL });
+}
+```
+
+`@Version`이 없는 라우트는 "중립"이에요. 예전과 똑같이 원래 URL에서 응답해요. 대신 `defaultVersion: '1'`을 썼다면 같은 라우트가 `/v1/api/villages`로 옮겨 가고 `/api/villages`는 `404`로 응답했을 거예요. 배포하는 날 기존 클라이언트가 모두 망가졌겠죠.
+
+## 라우트 하나, 버전 두 개
+
+```ts title="src/villages/villages.controller.ts" {4,5,10}
+@Get()
+@ApiOperation({ summary: 'Liste tous les villages (ancienne version, sans pagination)', deprecated: true })
+@ApiOkResponse({ type: [VillageReponseDto] })
+@Header('Deprecation', 'true')
+@Header('Sunset', 'Wed, 31 Dec 2031 23:59:59 GMT')
+listerV1() {
+	return this.service.toutes();
+}
+
+@Version('2')
+@Get()
+@ApiOperation({ summary: 'Liste les villages' })
+lister() {
+	return this.service.toutes(); // 다음 섹션에서 발전시켜요
+}
+```
+
+- 첫 번째 메서드에는 `@Version`이 없어요. 평소 주소인 `/api/villages`에 있는 이전 버전이에요.
+- 4, 5번째 줄: 헤더 두 개로 클라이언트에게 알려요. `Deprecation: true`는 "이 라우트는 더 이상 권장하지 않아요"라는 뜻이고, `Sunset`(RFC 8594 표준)은 라우트가 사라질 수 있는 날짜를 알려 줘요. 클라이언트 프로그램이 스스로 읽을 수 있는 경고는 이것뿐이에요. 여러분이 보내는 공지(이메일, 릴리스 노트)는 사람에게만 닿아요.
+- `deprecated: true`는 Swagger UI에서 라우트에 취소선을 긋고, OpenAPI 파일에도 표시를 추가해요.
+- 10번째 줄: 새 버전이에요. `@Version('2')`는 이것을 **`/v2/api/villages`** 아래에 둬요. `v2`가 `api/` **앞에** 오는 이유는 이 강좌에서 `api/`를 컨트롤러 경로에 썼기 때문이에요. URL은 `version + chemin du contrôleur`(버전 + 컨트롤러 경로)예요.
+
+Swagger 문서에는 두 경로가 모두 있어요. 취소선이 그어진 `/api/villages`와 `/v2/api/villages`예요.
+
+### 바뀌지 않는 라우트
+
+함정이 하나 남았어요. 마을 상세 정보(`GET /api/villages/:id`)도 중립인데, 중립 라우트는 버전이 붙은 주소에서는 응답하지 **않아요**. `/v2/api/villages/3`은 `404`가 돼요. 그러면 v2로 옮겨 가는 클라이언트는 `/v2`가 있는 URL과 없는 URL을 섞어 써야 해요. 그래서 이 라우트가 양쪽에 모두 있다고 명시적으로 알려 줘요.
+
+```ts title="src/villages/villages.controller.ts" {1}
+@Version([VERSION_NEUTRAL, '2'])
+@Get(':id')
+trouver(@Param('id', ParseIntPipe) id: number) {
+	return this.service.trouver(id);
+}
+```
+
+이제 `/api/villages/3`과 `/v2/api/villages/3`에서 모두 응답해요. 반면 `/v1/api/villages/3`은 여전히 `404`예요. 버전 1에는 접두사가 있었던 적이 없고, 새로 붙이지도 않아요.
+
+## 두 버전 테스트하기
+
+```ts title="test/villages.e2e-spec.ts"
+it('v1 (sans version) renvoie un tableau et annonce sa fin de vie', async () => {
+	const r = await http().get('/api/villages').set('Authorization', entete).expect(200);
+	expect(Array.isArray(r.body)).toBe(true);
+	expect(r.headers['deprecation']).toBe('true');
+	expect(r.headers['sunset']).toContain('2031');
+});
+
+it('v2 n\'annonce rien', async () => {
+	const r = await http().get('/v2/api/villages').set('Authorization', entete).expect(200);
+	expect(r.headers['deprecation']).toBeUndefined();
+});
+
+it('le détail répond sans version comme en v2, mais pas en v1 explicite', async () => {
+	await http().get('/api/villages/1').set('Authorization', entete).expect(200);
+	await http().get('/v2/api/villages/1').set('Authorization', entete).expect(200);
+	await http().get('/v1/api/villages/1').set('Authorization', entete).expect(404);
+});
+```
+
+## 왜 헤더를 쓰지 않을까요?
+
+작은 테스트 프로젝트에서 `VersioningType.HEADER`(`X-API-Version` 헤더)로 같은 시험을 해 보니 뜻밖의 점이 두 가지 나왔어요.
+
+- **선언 순서가 결과를 정해요.** 중립 라우트는 요청한 **모든** 버전과 일치해요. `@Version('2')` 라우트보다 먼저 작성하면, `X-API-Version: 2`를 보낸 요청도 중립 라우트의 응답을 받아요. URL을 쓰면 두 라우트의 주소가 달라서 서로 부딪치지 않아요.
+- **`defaultVersion: '1'`만으로는 부족해요.** 헤더 없는 요청은 버전 1을 받을 것 같지만 `404`를 받아요.
+
+헤더 방식이 나쁘다는 뜻은 아니에요(많은 API가 써요). 다만 더 주의 깊게 테스트해야 해요. 첫 API라면 URL이 가장 예측하기 쉬워요.
+
+<Exercices partie={9} de={4} a={6}>
+
+<Exercice numero="9.4" titre="카탈로그의 v2">
+마켓플레이스에서 `VERSION_NEUTRAL`로 URL 버전 관리를 켜세요. `GET /api/produits`(번호 없는 버전)는 그대로 두고, 지금은 같은 것을 반환하는 `GET /v2/api/produits`를 추가하세요. E2E 테스트를 작성하세요. 두 URL은 `200`으로, `/v1/api/produits`는 `404`로 응답해야 해요.
+</Exercice>
+
+<Exercice numero="9.5" titre="이전 버전의 종료 알리기">
+이전 라우트에 `Deprecation`과 `Sunset` 헤더(미래의 고정된 날짜, 예: 2031년 12월 31일)를 추가하고, Swagger에서 `deprecated: true`로 표시하세요. 테스트 두 개를 작성하세요. v1은 헤더를 보내고, v2는 하나도 보내지 않아야 해요. `/docs`에서 v1에 취소선이 그어졌고 두 경로가 모두 나타나는지 확인하세요.
+</Exercice>
+
+<Exercice numero="9.6" titre="바뀌지 않는 라우트">
+파트 3에서 버전 없이 작성한 `GET /api/produits/:id`가 여전히 응답하는지 확인하세요. `/v2/api/produits/1`이 `404`로 응답하는 것을 테스트로 확인한 다음, `@Version([VERSION_NEUTRAL, '2'])`로 고치세요. 이제 두 주소가 모두 `200`으로 응답하고 `/v1/api/produits/1`은 여전히 `404`라는 것을 보여 주세요. 이 마지막 경우가 왜 정상인지 테스트 주석에 적으세요.
+</Exercice>
+
+</Exercices>

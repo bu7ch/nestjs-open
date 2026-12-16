@@ -1,0 +1,196 @@
+---
+title: "f · Para ir más lejos: Prisma"
+description: "Otro ORM, para situar TypeORM entre sus alternativas."
+duree: 60
+prerequis: "Sección e (los datos de prueba). Sección bonus, no necesaria para el resto del curso."
+exercices: 3
+bonus: true
+sidebar:
+  order: 6
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+TypeORM describe tus tablas con **clases decoradas**. **Prisma** parte de otra idea: un archivo de esquema, escrito en su propio lenguaje, a partir del cual **genera** un cliente tipado. Esta sección rehace con Prisma el juego de Hombres Lobo de la sección c, para que reconozcas su estilo cuando te lo encuentres en otro sitio. El curso se escribió con Prisma 7: fijamos la versión mayor al instalarlo.
+
+Haz la prueba en un proyecto NestJS separado, con su propia base de datos: dos ORM no deben disputarse las mismas tablas.
+
+```bash
+npm install @prisma/client@7 @prisma/adapter-pg@7 pg @nestjs/config
+npm install --save-dev prisma@7
+```
+
+El adaptador `@prisma/adapter-pg` permite que Prisma hable con PostgreSQL a través del driver `pg`, que ya conoces. La URL de la base de datos va en el `.env`:
+
+```bash title=".env"
+DATABASE_URL="postgresql://loupgarou:loupgarou@localhost:5432/loupgarou"
+```
+
+La CLI de Prisma lee su configuración en `prisma.config.ts`, en la raíz:
+
+```ts title="prisma.config.ts"
+import { defineConfig } from 'prisma/config';
+
+process.loadEnvFile();
+
+export default defineConfig({
+	schema: 'prisma/schema.prisma',
+	migrations: { path: 'prisma/migrations' },
+	datasource: { url: process.env.DATABASE_URL },
+});
+```
+
+## El esquema
+
+Las tres tablas de la sección c se escriben en `prisma/schema.prisma`, sin una sola línea de TypeScript:
+
+```prisma title="prisma/schema.prisma"
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Utilisateur {
+  id             Int             @id @default(autoincrement())
+  pseudo         String
+  participations Participation[]
+}
+
+model Village {
+  id             Int             @id @default(autoincrement())
+  nom            String
+  participations Participation[]
+}
+
+model Participation {
+  id            Int         @id @default(autoincrement())
+  role          String
+  vivant        Boolean     @default(true)
+  village       Village     @relation(fields: [villageId], references: [id], onDelete: Cascade)
+  villageId     Int
+  utilisateur   Utilisateur @relation(fields: [utilisateurId], references: [id])
+  utilisateurId Int
+}
+```
+
+Todo lo que escribiste con decoradores tiene su equivalente: `@id @default(autoincrement())` es la clave primaria generada, `@default(true)` el valor por defecto y `onDelete: Cascade` el mismo comportamiento que en la sección c. Una relación se declara en los dos lados: `village` y `villageId` en `Participation` (la clave foránea, con `fields` y `references`), y `participations` en `Village` (el inverso, sin columna).
+
+## Migrar y luego generar
+
+```bash
+npx prisma migrate dev --name init
+npx prisma generate
+```
+
+`migrate dev` compara el esquema con la base de datos, **escribe** la migración en `prisma/migrations/` (un archivo SQL, que conviene revisar como en la sección d) **y la aplica**: donde TypeORM pide dos comandos, Prisma pide solo uno. Después, `generate` fabrica el cliente tipado en `src/generated/prisma`: `migrate dev` no lo hace por ti. Esta carpeta la produce la máquina, no tú: añade `src/generated` al `.gitignore` y vuelve a ejecutar `npx prisma generate` después de cada cambio del esquema (o después de clonar el proyecto).
+
+## El servicio Prisma
+
+El cliente generado no es un provider de NestJS: hay que envolverlo en un servicio, que escribes una sola vez para todo el proyecto.
+
+```ts title="src/prisma/prisma.service.ts" {7,9,12,13,16,17}
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../generated/prisma/client.js';
+
+@Injectable()
+export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+	constructor(config: ConfigService) {
+		super({ adapter: new PrismaPg({ connectionString: config.get<string>('DATABASE_URL') }) });
+	}
+
+	async onModuleInit() {
+		await this.$connect();
+	}
+
+	async onModuleDestroy() {
+		await this.$disconnect();
+	}
+}
+```
+
+`PrismaService` **es** un `PrismaClient` (`extends`), configurado con el adaptador. `onModuleInit` y `onModuleDestroy` son métodos que llama el propio NestJS, uno cuando el módulo está listo y el otro cuando se detiene la aplicación: en ellos se abre y se cierra la conexión. Un módulo `@Global()` lo exporta, para no tener que importarlo en ningún otro lugar:
+
+```ts title="src/prisma/prisma.module.ts"
+import { Global, Module } from '@nestjs/common';
+import { PrismaService } from './prisma.service.js';
+
+@Global()
+@Module({
+	providers: [PrismaService],
+	exports: [PrismaService],
+})
+export class PrismaModule {}
+```
+
+Añade `PrismaModule` a los `imports` de `AppModule` (con `ConfigModule.forRoot({ isGlobal: true })`), y el servicio de las aldeas se escribe así:
+
+```ts title="src/villages/villages.service.ts" {9,13,15}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(private readonly prisma: PrismaService) {}
+
+	creer(nom: string) {
+		return this.prisma.village.create({ data: { nom } });
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.prisma.village.findUnique({
+			where: { id },
+			include: { participations: { include: { utilisateur: true } } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+}
+```
+
+`include` hace el papel de la opción `relations` de TypeORM: sin él, las participaciones no se cargan. La respuesta de `GET /api/villages/1` tiene exactamente la misma forma que la de la sección c.
+
+## Un cliente que conoce tu esquema
+
+La ventaja que Prisma destaca se ve al compilar. Escribe `data: { nam: nom }` en lugar de `data: { nom }` y TypeScript lo rechaza, antes incluso de arrancar el servidor:
+
+```text
+error TS2353: Object literal may only specify known properties, and 'nam' does not exist in type …
+```
+
+El cliente se ha **generado** a partir del esquema: sabe qué tablas y qué columnas existen, y te lo recuerda con cada tecla que pulsas. Con TypeORM, `create({ nam: … })` también se rechaza ya; la diferencia está en **de dónde viene** el tipo: aquí, de un archivo de esquema; allí, de tus clases.
+
+## Entonces, ¿cuál elegir?
+
+| | TypeORM | Prisma |
+|---|---|---|
+| Describir las tablas | clases decoradas (las entidades) | un archivo `schema.prisma` |
+| Los tipos de TypeScript | tus clases | un cliente generado a partir del esquema |
+| Integración con NestJS | paquete oficial (`@nestjs/typeorm`, `@InjectRepository`) | hay que escribirla: un `PrismaService` |
+| Migraciones | `migration:generate` y luego `migration:run` | `prisma migrate dev`, en un solo comando |
+| Cargar los datos relacionados | la opción `relations` | la opción `include` |
+| El paso que no debes olvidar | compilar el proyecto antes de usar la CLI | `prisma generate` después de cada cambio del esquema |
+
+No hay una mala elección: los conceptos de esta parte (claves foráneas, migraciones, datos de prueba) son **los mismos** con los dos. El curso continúa con TypeORM, mejor integrado en NestJS.
+
+<Exercices partie={5} de={19} a={21}>
+
+<Exercice numero="5.19" titre="Un esquema Prisma para la marketplace">
+En un nuevo proyecto NestJS, con una base de datos separada (`docker compose exec db psql -U marketplace -d marketplace -c 'CREATE DATABASE marketplace_prisma;'`), instala Prisma 7 y escribe `prisma.config.ts` y `prisma/schema.prisma` con `Vendeur` y `Produit` (`nom`, `prix` en `Decimal @db.Decimal(10, 2)`, `categorie` y la relación, con `onDelete: Cascade`). Ejecuta `migrate dev` y luego `generate`, y comprueba con `\dt` que las tablas existen. Abre el archivo SQL creado en `prisma/migrations/`: es lo mismo que la migración de la sección d.
+</Exercice>
+
+<Exercice numero="5.20" titre="Leer con Prisma">
+Escribe `PrismaService` y `PrismaModule`. Añade `POST /api/vendeurs` y `GET /api/vendeurs/:id`, que devuelve el vendedor con sus productos (`include`). Devuelve una `NotFoundException` si `findUnique` no encuentra nada.
+</Exercice>
+
+<Exercice numero="5.21" titre="Asociar un producto y romper el tipado">
+Añade `POST /api/vendeurs/:id/produits`, asociando el producto con `vendeur: { connect: { id } }`. Comprueba que `prix` vuelve como cadena, igual que con TypeORM. Asocia un producto a un vendedor inexistente: Prisma lanza un error con el código `P2025` (`Prisma.PrismaClientKnownRequestError`, importado desde el cliente generado). Captúralo para responder `404`. Por último, comete una errata en el nombre de un campo y anota el mensaje de compilación.
+</Exercice>
+
+</Exercices>

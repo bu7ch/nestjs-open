@@ -1,0 +1,153 @@
+---
+title: "d · 迁移"
+description: "以可控、有版本、可撤销的方式修改数据库结构。"
+projet: loup-garou
+duree: 60
+prerequis: "c 节（关联关系）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+从 a 节开始，`synchronize: true` 就一直让你的表和实体保持一致，你什么都不用做。这很舒服，但问题也恰恰在这里：每次启动时，TypeORM 会应用它发现的**所有差异**，根本不问你。如果数据库里有真实的数据，这就是实实在在的风险。从实体里删掉一个属性，下次启动时，这一列**连同其中的数据**就会悄无声息地消失。修改类型也可能造成同样的后果：在我们的试验中，把一列从文本改成数字后，其中的值全变成了 `null`。也就是说，一个简单的手误，就可能在生产环境造成同样的结果。**迁移**取代了这种自动机制：它是一个和代码一起纳入版本管理的文件，描述对表结构的一次明确的修改，并包含撤销它的方法。应用之前，你和你的团队都可以先审阅它，而且它只会执行一次。
+
+## 准备 CLI
+
+TypeORM 的 CLI 需要知道如何在 NestJS 之外连接数据库。创建 `src/data-source.ts`：
+
+```ts title="src/data-source.ts"
+import { DataSource } from 'typeorm';
+
+process.loadEnvFile();
+
+export default new DataSource({
+	type: 'postgres',
+	host: process.env.DB_HOST,
+	port: Number(process.env.DB_PORT),
+	username: process.env.DB_USER,
+	password: process.env.DB_PASSWORD,
+	database: process.env.DB_NAME,
+	entities: ['dist/**/*.entity.js'],
+	migrations: ['dist/migrations/*.js'],
+});
+```
+
+`process.loadEnvFile()` 加载你的 `.env`（Node 从 20.12 版本开始提供这个函数，所以任何较新的 LTS 版本都有）。注意路径是 `dist/…`：CLI 读取的是**编译后**的 JavaScript，而不是 TypeScript，所以每次执行命令前都要先构建项目。不如把它自动化，在 `package.json` 里加四个脚本：
+
+```json title="package.json" {3-6}
+{
+	"scripts": {
+		"migration:generate": "nest build && typeorm migration:generate -d dist/data-source.js",
+		"migration:run": "nest build && typeorm migration:run -d dist/data-source.js",
+		"migration:revert": "nest build && typeorm migration:revert -d dist/data-source.js",
+		"migration:show": "nest build && typeorm migration:show -d dist/data-source.js"
+	}
+}
+```
+
+把它们加到已有的 `scripts` 对象里，不要整个替换。然后在 `AppModule` 中关闭自动同步：
+
+```ts title="src/app.module.ts"
+synchronize: false,
+```
+
+## 第一个迁移
+
+从一个空数据库重新开始，让 TypeORM 把所有东西都创建一遍：`docker compose down -v` 会删除容器**和它的数据卷**（也就是所有数据），然后 `docker compose up -d` 启动一个全新的数据库（使用 Podman 时：先 `podman compose down -v`，再 `podman compose up -d`）。接着让 TypeORM 比较你的实体和数据库，并写出弥补差异的迁移：
+
+```bash
+npm run migration:generate -- src/migrations/CreerTables
+```
+
+`--` 把 `npm` 的参数和脚本的参数分开：这里脚本的参数是迁移的路径和名称。随后会出现一个文件，文件名以时间戳开头，用来保持顺序：
+
+```ts title="src/migrations/1790261259344-CreerTables.ts"
+import { MigrationInterface, QueryRunner } from "typeorm";
+
+export class CreerTables1790261259344 implements MigrationInterface {
+    name = 'CreerTables1790261259344'
+
+    public async up(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`CREATE TABLE "utilisateurs" ("id" SERIAL NOT NULL, "pseudo" character varying NOT NULL, CONSTRAINT "PK_…" PRIMARY KEY ("id"))`);
+        // …… 其他表，然后是外键
+    }
+
+    public async down(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`DROP TABLE "utilisateurs"`);
+        // …… 按相反的顺序
+    }
+}
+```
+
+`up` 应用修改，`down` 撤销修改。里面都是原始的 SQL 语句：读一读它们，这正是迁移的意义所在。应用这个迁移：
+
+```bash
+npm run migration:run
+```
+
+现在这些表都有了，还多了一张 `migrations` 表：TypeORM 在里面记录哪些迁移已经执行过，确保同一个迁移不会执行两次。重新启动服务器：它和以前一样启动，但现在表结构是由迁移创建的。
+
+有一个后果你要知道：如果在空数据库上忘了执行 `migration:run`，服务器启动时**不会有任何抱怨**，但第一个请求会失败，报错 `relation "utilisateurs" does not exist`（关系 "utilisateurs" 不存在）。没有了 `synchronize`，就没有人替你创建表了。
+
+## 修改表结构
+
+村庄有一个阶段：白天或夜晚。把它加到实体里：
+
+```ts title="src/villages/village.entity.ts"
+export type Phase = 'jour' | 'nuit';
+
+	@Column({ type: 'varchar', default: 'jour' })
+	phase: Phase;
+```
+
+类型 `Phase`（只能是 `'jour'` 或 `'nuit'`，即“白天”或“夜晚”）让 TypeScript 拒绝其他任何值：在第 8 部分的守卫中你会再次见到它。`type: 'varchar'` 告诉 TypeORM 该创建什么类型的列，这样就不用依赖它对联合类型的推断。
+
+生成迁移，并取一个能说明其作用的名字：
+
+```bash
+npm run migration:generate -- src/migrations/AjouterPhaseAuVillage
+```
+
+它只包含差异，一个字节也不多：
+
+```ts
+await queryRunner.query(`ALTER TABLE "villages" ADD "phase" character varying NOT NULL DEFAULT 'jour'`);
+```
+
+由于这一列有 `default`，数据库里已有的村庄会得到 `'jour'`：没有丢失任何行，也没有哪一行缺少值。如果没有 `default`，迁移就会失败：数据库拒绝给已经有数据的表添加必填列，报错 `column "phase" of relation "villages" contains null values`。用 `npm run migration:run` 应用它。
+
+在没有任何改动的情况下再次运行 `migration:generate`，TypeORM 会拒绝创建空文件：`No changes in database schema were found - cannot generate a migration.`（没有发现数据库结构的变化，无法生成迁移。）
+
+## 撤销，并查看当前状态
+
+```bash
+npm run migration:revert   # 撤销最近执行的一个迁移（执行它的 `down`）
+npm run migration:show     # 列出所有迁移：[X] 已应用，[ ] 尚未应用
+```
+
+执行一次 `revert` 之后，表中的 `phase` 列消失了，但村庄完好无损，`migration:show` 显示 `[ ] AjouterPhaseAuVillage`（“给村庄添加阶段”）。再执行一次 `migration:run`，它就回来了。
+
+使用迁移有三条规则：
+
+1. **已经应用的迁移绝不修改**。要更正，就写一个新的迁移。否则，你的数据库和同事的数据库就对不上了。
+2. **迁移要和代码一起提交**。正是靠它们，才能在另一台机器或生产环境里从零重建数据库。
+3. **在生产环境中，只执行 `migration:run` 这一条命令**，绝不使用 `synchronize`。第 10 部分会再讲到这一点。
+
+<Exercices partie={5} de={14} a={16}>
+
+<Exercice numero="5.14" titre="改用迁移">
+在你的交易平台上：关闭 `synchronize`，写出 `src/data-source.ts`，添加四个 `migration:*` 脚本。从空数据库重新开始（先 `docker compose down -v`，再 `up -d`），生成第一个迁移 `CreerTables`（“创建表”），由它创建五张表，然后执行它。用 `\dt` 检查这些表和 `migrations` 表都存在，并且服务器能正常重启。
+</Exercice>
+
+<Exercice numero="5.15" titre="添加一列，不丢任何数据">
+创建几个产品。给 `Produit` 添加一列 `actif`（“启用”，布尔值，`default: true`），生成对应的迁移，阅读其中的 SQL，然后执行它。检查已有的产品全都是 `actif`。再在没有任何改动的情况下重新运行 `migration:generate`：记下显示的消息。
+</Exercice>
+
+<Exercice numero="5.16" titre="撤销，再重新执行">
+用 `migration:revert` 撤销你的迁移：`actif` 列应当消失，产品应当保留。查看 `migration:show`，然后重新执行迁移。最后，用一些可以丢弃的数据，亲眼看看本节所说的危险：把 `synchronize` 改回来（`synchronize: true`），从 `Produit` 中删掉 `actif` 属性，重新启动服务器，然后用 `\d produits` 确认这一列已经消失，既没有迁移，也没有警告。把属性加回去，再次重启（这一列会带着默认值回来），然后把 `synchronize` 重新设为 `false`。
+</Exercice>
+
+</Exercices>

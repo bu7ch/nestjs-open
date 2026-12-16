@@ -1,0 +1,100 @@
+---
+title: "f · 중간 점검: 퀴즈"
+description: "보너스 프로젝트를 시작하기 전에 파트 0~4에서 기억하는 내용을 확인하는 13개 질문."
+duree: 15
+prerequis: "파트 0~4."
+sidebar:
+  order: 6
+---
+
+지금까지 웹, JavaScript와 TypeScript, 직접 만든 Node 서버, Express를 거쳐 NestJS와 검증까지 배웠어요. 이어지는 보너스 프로젝트에 앞서, 무엇이 남아 있는지 13개 질문으로 확인해 봐요. 답을 열기 전에 먼저 스스로 답해 보세요.
+
+## 파트 0: 웹의 기초
+
+<details>
+<summary><strong>1.</strong> 브라우저가 <code>GET /api/villages</code>를 보내고 서버가 요청을 문제없이 처리했어요. 브라우저는 어떤 HTTP 상태 코드를 받을까요?</summary>
+
+`200`이에요. 일반적인 성공을 뜻하는 코드예요. 강좌를 진행하면서 다른 코드도 만나게 돼요(생성하면 `201`, 요청이 잘못되면 `400`, 리소스가 없으면 `404`).
+</details>
+
+<details>
+<summary><strong>2.</strong> NestJS 컨트롤러의 메서드가 <code>\{ id, phase: 'nuit', tour: 3 \}</code>를 반환해요. 이 값을 클라이언트에 JSON으로 보내려면 코드에서 무엇을 해야 할까요?</summary>
+
+더 할 일이 없어요. 컨트롤러 메서드가 반환하는 JavaScript 객체는 NestJS가 자동으로 JSON으로 바꿔요.
+</details>
+
+## 파트 1: JavaScript와 TypeScript
+
+<details>
+<summary><strong>3.</strong> <code>let</code>과 <code>const</code>는 어떻게 다를까요?</summary>
+
+`const`는 변수에 값을 다시 할당하지 못하게 하고(`x = autreChose`("다른 것")는 거부돼요), `let`은 허용해요. 둘 다 객체나 배열을 불변으로 만들지는 않아요. <code>const village = \{ nom: 'A' \}; village.nom = 'B'</code>는 아무 문제 없는 코드예요.
+</details>
+
+<details>
+<summary><strong>4.</strong> 서로 독립적인 요청 세 개를 <code>Promise.all</code> 대신 연달아 쓴 <code>await</code> 세 개로 기다려요. 어떤 결과가 생길까요?</summary>
+
+세 요청이 동시에 출발하지 않고 하나씩 차례로 실행돼요. 필요한 시간보다 세 배나 오래 기다리지만, 이를 알려 주는 오류는 없어요.
+</details>
+
+<details>
+<summary><strong>5.</strong> <code>interface Joueur \{ pseudo: string; role: Role \}</code> 같은 TypeScript <code>interface</code>는 무엇에 쓸까요?</summary>
+
+객체가 가져야 할 모양을 설명해요. 단, 컴파일할 때만요. 코드를 만들어 내지도 않고 실행 중에 아무것도 확인하지 않아요. 그래서 파트 4에서 배운 것 같은 진짜 검증을 대신할 수 없어요.
+</details>
+
+<details>
+<summary><strong>6.</strong> <code>@Journal()</code>(파트 1, 섹션 d) 같은 클래스 데코레이터는 클래스가 선언될 때 실행될까요, 아니면 <code>new</code>로 인스턴스를 만들 때마다 실행될까요?</summary>
+
+**선언**될 때예요. 파일이 로드될 때 딱 한 번 실행돼요. `@Controller(...)`나 `@Injectable()`도 똑같은 원리를 따라요. NestJS는 요청이 올 때마다가 아니라 애플리케이션을 조립할 때 이것들을 읽어요.
+</details>
+
+## 파트 2: Node.js와 Express
+
+<details>
+<summary><strong>7.</strong> <code>app.use(middleware)</code>와 <code>app.get(chemin, gestionnaire)</code>는 어떻게 다를까요?</summary>
+
+`app.use`는 추가한 순서대로 **모든** 요청에 적용돼요. `app.get`은 특정 라우트 하나에, `GET` 요청일 때만 응답해요.
+</details>
+
+<details>
+<summary><strong>8.</strong> Express 미들웨어가 <code>next()</code> 호출을 빠뜨렸고 직접 응답하지도 않아요. 어떻게 될까요?</summary>
+
+요청이 끝없이 멈춰 있어요. 클라이언트에 돌아간 것도 없고, 다음 미들웨어나 라우트로 넘어간 것도 없으니까요.
+</details>
+
+## 파트 3: NestJS 첫걸음
+
+<details>
+<summary><strong>9.</strong> <code>@Module(\{ controllers: [...], providers: [VillagesService], exports: [VillagesService] \})</code>에서 <code>exports</code>는 무슨 역할을 할까요?</summary>
+
+이게 없으면 `VillagesService`는 자기 모듈 밖에서 보이지 않아요. 그 모듈을 `imports`에 넣은 모듈조차 주입받을 수 없어요. `exports`가 다른 모듈에서도 쓸 수 있게 해 줘요.
+</details>
+
+<details>
+<summary><strong>10.</strong> <code>VillagesController</code>는 생성자로 <code>VillagesService</code>를 받아요. 실제로 <code>new VillagesService()</code>를 호출하는 것은 누구일까요?</summary>
+
+여러분이 아니라 NestJS예요. 이것이 의존성 주입의 원리예요. 클래스에 필요한 것을 선언하면, 프레임워크가 그것을 만들어서 넣어 줘요.
+</details>
+
+## 파트 4: 데이터 검증하기
+
+<details>
+<summary><strong>11.</strong> DTO에 <code>@IsInt() @Min(3) nombreDeJoueurs: number</code>가 분명히 있는데, <code>nombreDeJoueurs: 1</code>을 보내도 계속 <code>201</code>이 나와요. 무엇을 빠뜨렸을까요?</summary>
+
+`main.ts`에서 `app.useGlobalPipes(new ValidationPipe())`를 켜지 않았을 거예요. 데코레이터는 규칙을 설명할 뿐이에요. `ValidationPipe`가 없으면 실행 중에 규칙을 지키게 하는 것이 아무것도 없어요.
+</details>
+
+<details>
+<summary><strong>12.</strong> <code>whitelist: true</code>만 쓸 때와 비교해 <code>forbidNonWhitelisted: true</code>를 더하면 무엇이 달라질까요?</summary>
+
+`whitelist: true`만 쓰면 DTO에 없는 필드를 조용히 제거해요. `forbidNonWhitelisted: true`를 더하면 남는 필드가 말없이 무시되는 대신 요청이 `400`으로 실패해요.
+</details>
+
+<details>
+<summary><strong>13.</strong> <code>ConfigService.get('NOMBRE_MAX_VILLAGES')</code>가 <code>undefined</code>를 반환하게 두지 않고, 왜 시작할 때 (<code>ConfigModule.forRoot</code>의 <code>validate</code>로) 환경 변수를 검증할까요?</summary>
+
+그러지 않으면 `.env`에 빠진 값이 있을 때 한참 뒤, 그 값을 처음 쓰는 곳에서 문제가 터져요. 실제 사용자의 요청을 처리하던 중일 수도 있어요. 시작할 때 검증하면 문제의 변수 이름이 담긴 메시지와 함께 바로 실패해요.
+</details>
+
+대부분의 답이 익숙했다면, 이어지는 보너스 프로젝트에 도전할 준비가 됐어요. NBA 농구를 주제로 한 작은 API를, 방금 복습한 내용만으로 만들어 봐요.

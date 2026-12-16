@@ -1,0 +1,197 @@
+---
+title: "d · Filtrar, ordenar y clasificar"
+description: "Filtros, búsqueda y orden elegidos por el cliente sin confiar nunca en él, y después una clasificación calculada por la base de datos."
+projet: loup-garou
+duree: 60
+prerequis: "Sección c (paginación); parte 5 (TypeORM, relaciones)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Una lista paginada no basta: el cliente quiere las aldeas **de noche**, aquellas cuyo nombre contiene «lune», ordenadas por nombre. Esas elecciones llegan en la URL, es decir, de fuera: hay que validarlas. Y para la clasificación de los jugadores no hay ninguna tabla que leer, hay que **calcular**.
+
+## Parámetros que amplían la paginación
+
+```ts title="src/villages/dto/lister-villages.dto.ts"
+export const COLONNES_DE_TRI = { id: 'v.id', nom: 'v.nom', creeLe: 'v.creeLe' } as const;
+export type ChampDeTri = keyof typeof COLONNES_DE_TRI;
+
+export class ListerVillagesDto extends PaginationDto {
+	@ApiPropertyOptional({ description: 'Texte cherché dans le nom (sans tenir compte des majuscules)', maxLength: 50 })
+	@IsOptional()
+	@IsString()
+	@MaxLength(50)
+	recherche?: string;
+
+	@ApiPropertyOptional({ enum: ['jour', 'nuit'] })
+	@IsOptional()
+	@IsIn(['jour', 'nuit'])
+	phase?: 'jour' | 'nuit';
+
+	@ApiPropertyOptional({ enum: Object.keys(COLONNES_DE_TRI), default: 'creeLe' })
+	@IsIn(Object.keys(COLONNES_DE_TRI))
+	tri: ChampDeTri = 'creeLe';
+
+	@ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'desc' })
+	@IsIn(['asc', 'desc'])
+	ordre: 'asc' | 'desc' = 'desc';
+}
+```
+
+`extends PaginationDto` retoma `page` y `limite`, validación **y** documentación. Lo más importante es `COLONNES_DE_TRI` («columnas de orden»): una **lista blanca**. El cliente nunca envía un nombre de columna para usarlo tal cual; envía una clave (`nom`), y es tu código el que conoce la columna SQL (`v.nom`).
+
+### ¿Por qué una lista blanca?
+
+Un valor de `WHERE` pasa por un **parámetro** (`:phase`): la base de datos lo trata como un dato, nunca como SQL. Un nombre de columna en un `ORDER BY` no puede ser un parámetro. Si lo pegas en la consulta, el cliente escribe SQL. Lo hemos probado con ``orderBy(`v.${tri}`)``:
+
+| Valor de `tri` enviado | Resultado |
+|---|---|
+| `nom` | orden normal |
+| `inconnu` | error SQL: `column v.inconnu does not exist` (un `500`) |
+| `id DESC, (SELECT 1/0)` | error SQL: `division by zero` |
+
+La tercera línea es la que preocupa: la base de datos **ha ejecutado** `1/0`. En lugar de `1/0`, un atacante pone la consulta que quiera (leer otra tabla, ralentizar la base). El intento `id; DROP TABLE villages`, en cambio, no destruyó nada: la consulta que resulta no es válida (`syntax error`) y la tabla seguía intacta después. No es una garantía, solo un intento fallido: una lectura no autorizada ya basta para causar daños.
+
+Con `find({ order: { [tri]: 'ASC' } })`, TypeORM rechaza un nombre desconocido (`EntityPropertyNotFoundError`), pero el error sigue siendo un `500`: el cliente debería haber recibido un `400`. La lista blanca resuelve los dos casos: `@IsIn` rechaza todo lo que no sea una clave conocida antes incluso de llegar al servicio.
+
+## La consulta
+
+```ts title="src/villages/villages.service.ts" {3,4,6,7}
+async lister(q: ListerVillagesDto) {
+	const requete = this.villages.createQueryBuilder('v');
+	if (q.phase) requete.andWhere('v.phase = :phase', { phase: q.phase });
+	if (q.recherche) requete.andWhere("v.nom ILIKE :motif ESCAPE '\\'", { motif: `%${echapperLike(q.recherche)}%` });
+
+	requete.orderBy(COLONNES_DE_TRI[q.tri], q.ordre === 'asc' ? 'ASC' : 'DESC');
+	if (q.tri !== 'id') requete.addOrderBy('v.id', 'ASC');
+
+	const [donnees, total] = await requete
+		.skip((q.page - 1) * q.limite)
+		.take(q.limite)
+		.getManyAndCount();
+	return creerPage(donnees, total, q.page, q.limite);
+}
+```
+
+- Líneas 3 y 4: cada filtro presente añade una condición `AND`. El `total` devuelto cuenta los resultados **filtrados**: con `?phase=nuit` («noche»), `total` vale 12 en nuestras 25 aldeas, y `totalPages` se ajusta.
+- Línea 4: `ILIKE` ignora mayúsculas y minúsculas (`?recherche=TERCE` encuentra «Tercelieu»).
+- Líneas 6 y 7: el orden pedido y después el identificador como desempate.
+
+### Trampa 1: el desempate que pisa el orden
+
+La línea 7 tiene un `if` que nadie escribe al primer intento. Con un simple `.addOrderBy('v.id', 'ASC')`, la petición `?tri=id&ordre=desc` salía en orden **ascendente**: TypeORM conserva una sola dirección por columna, y el desempate `id ASC`, añadido después, pisó el `id DESC` pedido. Lo detectó el test que comprueba que el orden por id descendente es de verdad descendente; nada más lo habría hecho: ningún error, solo una lista al revés.
+
+### Trampa 2: `%` y `_` en la búsqueda
+
+En `ILIKE`, `%` significa «cualquier cosa» y `_` «un carácter». Un visitante que busque «100%» vería también «100x», y «Lune_» encontraría «LuneXRousse». Escapamos esos caracteres antes de ponerlos en el patrón:
+
+```ts title="src/commun/echapper-like.ts"
+export function echapperLike(texte: string): string {
+	return texte.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+```
+
+`ESCAPE '\\'` en la consulta le dice a la base de datos que `\` es el carácter de escape. Con dos aldeas llamadas «Hameau 100%» y «Hameau 100x», `?recherche=100%25` (el `%` se escribe `%25` en una URL) solo devuelve la primera; con «Lune_Rousse» y «LuneXRousse», `?recherche=Lune_` solo devuelve «Lune_Rousse».
+
+## La clasificación: calcular con la base de datos
+
+La clasificación de los jugadores no está guardada: se deduce de las participaciones. Una consulta de agregación cuenta, para cada jugador, sus partidas y aquellas en las que ha sobrevivido:
+
+```ts title="src/classement/classement.controller.ts"
+@Get()
+@ApiOperation({ summary: 'Classement des joueurs par nombre de parties survécues' })
+@ApiPage(LigneClassementDto)
+async classement(@Query() { page, limite }: PaginationDto) {
+	const lignes = await this.participations
+		.createQueryBuilder('p')
+		.innerJoin('p.utilisateur', 'u')
+		.select('u.pseudo', 'pseudo')
+		.addSelect('COUNT(*)::int', 'parties')
+		.addSelect('COUNT(*) FILTER (WHERE p.vivant)::int', 'survies')
+		.groupBy('u.id')
+		.orderBy('survies', 'DESC')
+		.addOrderBy('parties', 'DESC')
+		.addOrderBy('u.id', 'ASC')
+		.offset((page - 1) * limite)
+		.limit(limite)
+		.getRawMany<{ pseudo: string; parties: number; survies: number }>();
+
+	const total = await this.participations
+		.createQueryBuilder('p')
+		.select('COUNT(DISTINCT p."utilisateurId")::int', 'n')
+		.getRawOne<{ n: number }>();
+
+	const donnees = lignes.map((l, i) => ({ rang: (page - 1) * limite + i + 1, ...l }));
+	return creerPage(donnees, total?.n ?? 0, page, limite);
+}
+```
+
+Varias cosas cambian respecto a la lista de aldeas:
+
+- **`getRawMany` en lugar de `getMany`.** El resultado ya no es una entidad, es una fila calculada (`pseudo`, `parties`, `survies`: apodo, partidas, supervivencias). Usamos `offset` y `limit` (los equivalentes de `skip` y `take` para filas en bruto) y **contamos aparte** el número de jugadores clasificados.
+- **`::int`.** PostgreSQL devuelve `COUNT` en forma de texto (`'3'`), por el tamaño que puede alcanzar; lo convertimos para que el JSON contenga un número.
+- **`COUNT(*) FILTER (WHERE p.vivant)`** cuenta solo las filas vivas del grupo: una sola consulta da partidas **y** supervivencias.
+- **La clasificación tiene tres criterios** (supervivencias, luego partidas, luego identificador): dos jugadores empatados están siempre en el mismo orden, así que las páginas se mantienen estables.
+- **El puesto** se calcula a partir de la posición: el primero de la página 2, con 20 por página, es el 21.º.
+
+Con un conjunto de datos hecho a mano, el test comprueba la regla de clasificación:
+
+```ts title="test/classement.e2e-spec.ts"
+// ana: 3 partidas, 3 supervivencias; bob: 3 partidas, 1 supervivencia; cleo: 2 partidas, 1 supervivencia; dan: 1 partida, 1 supervivencia
+it('classe par survies, puis parties, puis ancienneté', async () => {
+	const r = await http().get('/api/classement').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([
+		{ rang: 1, pseudo: 'ana', parties: 3, survies: 3 },
+		{ rang: 2, pseudo: 'bob', parties: 3, survies: 1 },
+		{ rang: 3, pseudo: 'cleo', parties: 2, survies: 1 },
+		{ rang: 4, pseudo: 'dan', parties: 1, survies: 1 },
+	]);
+});
+
+it('pagine sans perdre les rangs', async () => {
+	const r = await http().get('/api/classement?limite=2&page=2').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((l: { rang: number; pseudo: string }) => [l.rang, l.pseudo])).toEqual([[3, 'cleo'], [4, 'dan']]);
+	expect(r.body.meta).toEqual({ page: 2, limite: 2, total: 4, totalPages: 2 });
+});
+```
+
+En el caso de `bob` y `cleo`, los dos tienen **una** supervivencia: es el número de partidas (3 frente a 2) lo que los desempata. Sin ese segundo criterio, su orden no estaría garantizado.
+
+## Probar los filtros
+
+```ts title="test/villages.e2e-spec.ts"
+it('filtre par phase et compte le total filtré', async () => {
+	const r = await http().get('/v2/api/villages?phase=nuit&limite=100').set('Authorization', entete).expect(200);
+	expect(r.body.meta.total).toBe(12);
+	expect(r.body.donnees.every((v: { phase: string }) => v.phase === 'nuit')).toBe(true);
+});
+
+it('tri par id décroissant est bien décroissant', async () => {
+	const r = await http().get('/v2/api/villages?tri=id&ordre=desc&limite=5').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((v: { id: number }) => v.id)).toEqual([25, 24, 23, 22, 21]);
+});
+
+it.each(['tri=motdepasse', 'ordre=up', 'phase=aube'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+```
+
+<Exercices partie={9} de={10} a={12}>
+
+<Exercice numero="9.10" titre="Filtrar el catálogo">
+Añade a `GET /v2/api/produits` los filtros `categorie`, `prixMin` y `prixMax` (números positivos, en la misma unidad que tu precio), y muestra solo los productos activos. Un `prixMin` superior a `prixMax` debe dar un `400` con un mensaje explícito (`prixMin ne peut pas dépasser prixMax`, «prixMin no puede superar prixMax»). Escribe los tests: un filtro combinado, un total que sigue al filtro, y el `400`.
+</Exercice>
+
+<Exercice numero="9.11" titre="Ordenar con una lista blanca">
+Añade `tri` («orden»: `id`, `nom`, `prix`) y `ordre` («dirección») con una lista blanca, como `COLONNES_DE_TRI`. Escribe un test para `?tri=prix&ordre=desc` y otro para `?tri=motdepasse` (`400`). Después, **en una rama desechable**, pega `tri` directamente en `orderBy` y envía `id DESC, (SELECT 1/0)`: anota el error y explica por qué demuestra que hay un problema. Por último, quita el `if (q.tri !== 'id')` de tu desempate y escribe el test que falla.
+</Exercice>
+
+<Exercice numero="9.12" titre="La clasificación de los vendedores">
+Escribe `GET /api/classement-vendeurs`: para cada vendedor, el número de pedidos y la facturación total, de mayor a menor, paginado, con el puesto. Usa una agregación (`COUNT`, `SUM`, `groupBy`) y `getRawMany`. Escribe un test con un conjunto de datos hecho a mano, con dos vendedores empatados en facturación para comprobar tu criterio de desempate.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,243 @@
+---
+title: "c · Proteger las rutas"
+description: "Un guard que verifica el token en toda la aplicación, con rutas públicas como excepción."
+projet: loup-garou
+duree: 65
+prerequis: "Sección b (registro e inicio de sesión)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+El cliente ya tiene un token. Falta exigirlo: en cada ruta protegida hay que leer la cabecera `Authorization`, verificar el token y rechazar la petición antes incluso de que se ejecute tu método de controlador. Ese es el trabajo de un **guard**.
+
+Un guard es una clase que implementa `CanActivate`. NestJS lo llama **antes** que al controlador: si devuelve `true`, la petición continúa; si lanza una excepción, se detiene ahí, con el estado de la excepción. Es la misma idea que el middleware de la parte 2 (código que se intercala antes de tu ruta), pero más estructurada: un guard sabe, por ejemplo, qué método de qué controlador se va a llamar.
+
+## Seguro por defecto
+
+Podríamos añadir `@UseGuards(AuthGuard)` a cada controlador protegido. El riesgo: olvidar una ruta y dejarla expuesta a todo el mundo sin que nada lo avise. Así que invertimos la lógica: el guard se aplica a **toda la aplicación**, y son las rutas abiertas las que hay que marcar explícitamente.
+
+Esa marca se pone con un decorador propio, fabricado con `SetMetadata`, que asocia una información a un método o a una clase:
+
+```ts title="src/auth/public.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+
+export const EST_PUBLIC = 'estPublic';
+export const Public = () => SetMetadata(EST_PUBLIC, true);
+```
+
+Dos pequeños tipos describen lo que el guard va a guardar en la petición:
+
+```ts title="src/auth/types.ts"
+import type { Request } from 'express';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+
+export interface PayloadJwt {
+	sub: number;
+	pseudo: string;
+	role: Role;
+}
+
+export interface UtilisateurCourantDonnees {
+	id: number;
+	pseudo: string;
+	role: Role;
+}
+
+export type RequeteAuthentifiee = Request & { utilisateur?: UtilisateurCourantDonnees };
+```
+
+`import type` reaparece: estos tipos solo existen durante la compilación, y TypeScript exige esta forma en cuanto un tipo importado se usa en una firma decorada (parte 5, sección c).
+
+## El guard
+
+```ts title="src/auth/auth.guard.ts" {15,16,19,20,23,24}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { EST_PUBLIC } from './public.decorator.js';
+import type { PayloadJwt, RequeteAuthentifiee } from './types.js';
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly reflector: Reflector,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+		if (estPublic) return true;
+
+		const requete = contexte.switchToHttp().getRequest<RequeteAuthentifiee>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		try {
+			const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+			requete.utilisateur = { id: payload.sub, pseudo: payload.pseudo, role: payload.role };
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+		return true;
+	}
+}
+```
+
+- Líneas 15 y 16: el `Reflector` lee la marca `@Public()`, primero en el método y luego en la clase (`getAllAndOverride`). Una ruta pública pasa sin verificar nada.
+- Líneas 19 y 20: el token esperado tiene la forma `Authorization: Bearer <jeton>` (`jeton` es «token»). Si no, `401`.
+- Línea 23: `verifyAsync` comprueba la firma **y** la expiración, y lanza uno de los errores de la tabla de la sección b. En la respuesta no distinguimos las causas: al cliente le basta con `Jeton invalide ou expiré` («token no válido o expirado»).
+- Línea 24: si todo va bien, el guard **guarda la identidad en la petición**, donde los métodos de controlador podrán leerla.
+
+Para aplicarlo en todas partes, lo registramos como un proveedor especial, `APP_GUARD`, en `AuthModule`:
+
+```ts title="src/auth/auth.module.ts" {1,9}
+import { APP_GUARD } from '@nestjs/core';
+// … otros imports
+
+@Module({
+	imports: [UtilisateursModule, JwtModule.registerAsync({ /* … */ })],
+	controllers: [AuthController],
+	providers: [
+		AuthService,
+		{ provide: APP_GUARD, useClass: AuthGuard },
+	],
+})
+export class AuthModule {}
+```
+
+`APP_GUARD` convierte `AuthGuard` en un guard **global**, sin que pierda la inyección de dependencias (recibe `JwtService` y `Reflector`). Las dos rutas que deben seguir abiertas llevan la marca:
+
+```ts title="src/auth/auth.controller.ts" {1,5}
+@Public()
+@Post('inscription')
+inscrire(@Body() dto: InscriptionDto) { /* … */ }
+
+@Public()
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+## Saber quién llama
+
+Un método de controlador suele necesitar saber quién es el usuario actual. En lugar de manipular el objeto de la petición, escribimos un **decorador de parámetro**:
+
+```ts title="src/auth/utilisateur-courant.decorator.ts"
+import { createParamDecorator, ExecutionContext } from '@nestjs/common';
+import type { RequeteAuthentifiee } from './types.js';
+
+export const UtilisateurCourant = createParamDecorator((_donnees: unknown, contexte: ExecutionContext) => {
+	return contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur;
+});
+```
+
+```ts title="src/auth/auth.controller.ts"
+@Get('moi')
+moi(@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return this.authService.profil(utilisateur.id);
+}
+```
+
+`profil` («perfil») vuelve a leer el usuario en la base de datos con `trouverParId` («buscar por id»), sin ningún `select` particular: `motDePasseHache` no se carga, gracias al `select: false` de la sección a, y por lo tanto nunca aparecerá en la respuesta. Resultado, con `curl`:
+
+```text
+GET /api/auth/moi                                     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer abc)        → 401 {"message":"Jeton invalide ou expiré", …}
+GET /api/auth/moi  (Authorization: Basic <token>)     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer <token real>) → 200 {"id":1,"pseudo":"LouveGrise","role":"joueur"}
+```
+
+## Probar de extremo a extremo
+
+Un guard se prueba con peticiones reales, como en la parte 6, sección c. Los tests de la parte 6 sirven de modelo: `configurerApp`, la base de datos de prueba, un `TRUNCATE` antes de cada test.
+
+```ts title="test/auth.e2e-spec.ts"
+describe('Auth (e2e)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	const http = () => request(app.getHttpServer());
+	const inscrire = (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') =>
+		http().post('/api/auth/inscription').send({ pseudo, motDePasse });
+	const connecter = async (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') => {
+		const reponse = await http().post('/api/auth/connexion').send({ pseudo, motDePasse });
+		return reponse.body.accessToken as string;
+	};
+
+	// beforeAll: aplicación + dataSource, beforeEach: TRUNCATE, afterAll: app.close()
+
+	describe('GET /api/auth/moi', () => {
+		it('refuse une requête sans jeton', async () => {
+			await http().get('/api/auth/moi').expect(401);
+		});
+
+		it('renvoie le profil avec un jeton valide, sans le hachage', async () => {
+			await inscrire();
+			const jeton = await connecter();
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+			expect(reponse.body).toEqual({ id: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+
+		it('refuse un jeton falsifié', async () => {
+			await inscrire();
+			const [entete, , signature] = (await connecter()).split('.');
+			const faux = Buffer.from(JSON.stringify({ sub: 1, pseudo: 'LouveGrise', role: 'admin' })).toString('base64url');
+			await http().get('/api/auth/moi').set('Authorization', `Bearer ${entete}.${faux}.${signature}`).expect(401);
+		});
+
+		it('refuse un jeton expiré', async () => {
+			await inscrire();
+			const expire = await app.get(JwtService).signAsync({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' }, { expiresIn: -10 });
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${expire}`).expect(401);
+			expect(reponse.body.message).toBe('Jeton invalide ou expiré');
+		});
+	});
+});
+```
+
+El token falsificado conserva la cabecera y la firma de un token real, pero su contenido declara `role: 'admin'`: es el ataque que se supone que la firma debe detener, y el test demuestra que lo detiene.
+
+Hay tres trampas que conviene conocer; las tres nos aparecieron al escribir estos tests.
+
+**Un `await` en medio de una petición.** Escribe esto:
+
+```ts
+await http().get('/api/auth/moi').set('Authorization', await connecter()).expect(200);
+```
+
+y el test falla con `Error: ECONNREFUSED: Connection refused`. Supertest abre su puerto en cuanto la petición se **construye**, `http().get(…)`, y lo cierra en cuanto no queda ninguna petición **enviándose**: la que se ha construido pero aún no se ha enviado no cuenta. Mientras esperamos a `connecter()` («iniciar sesión»), la petición de inicio de sesión termina y cierra el puerto: la primera se queda sin servidor. La regla: obtén el token **antes**, en una variable, y después construye la petición, como en los tests de arriba.
+
+**El guard declarado en `main.ts`.** Regístralo con `app.useGlobalGuards(...)` en `main.ts` en lugar de con `APP_GUARD`, y todos los tests que comprueban la autenticación fallan:
+
+```text
+Error: expected 401 "Unauthorized", got 500 "Internal Server Error"
+Error: expected 200 "OK", got 500 "Internal Server Error"
+```
+
+Un test crea su propia aplicación, sin pasar por `main.ts` (parte 6, sección c): ahí el guard no existe, la petición llega al controlador sin identidad, y este falla al leer `utilisateur.id`. `APP_GUARD`, en cambio, se declara en un **módulo**, así que está presente en todas partes, tests incluidos. Es una razón para preferirlo.
+
+**Un `TRUNCATE` que se niega.** En cuanto otra tabla hace referencia a `utilisateurs` mediante una clave foránea (las participaciones, en la parte 5), `TRUNCATE TABLE utilisateurs` falla con `cannot truncate a table referenced in a foreign key constraint`. Cita todas las tablas afectadas en el mismo comando: `TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY`.
+
+<Exercices partie={7} de={8} a={11}>
+
+<Exercice numero="7.8" titre="Un guard global">
+Escribe `AuthGuard`, el decorador `@Public()` y registra el guard con `APP_GUARD`. Marca el registro y el inicio de sesión como públicos. Comprueba con `curl` que `GET /api/produits` (y todas las demás rutas de tu marketplace) responde ahora `401` sin token. Tus tests de la parte 6 fallan a partir de ahora, lo cual es normal: adáptalos para que primero inicien sesión.
+</Exercice>
+
+<Exercice numero="7.9" titre="¿Quién soy?">
+Escribe el decorador `@CompteCourant()` («cuenta actual») y la ruta `GET /api/auth/moi` («yo»), que devuelve `{ id, email, role }` leídos en la base de datos. Comprueba que la respuesta no contiene nunca `motDePasseHache`, aunque añadas un campo a la entidad.
+</Exercice>
+
+<Exercice numero="7.10" titre="Probar el guard de extremo a extremo">
+Escribe el test e2e de la ruta `moi`: sin token, con un token falsificado (contenido modificado, firma conservada), con un token expirado (`expiresIn: -10`) y con un token válido. Después reproduce a propósito la trampa de Supertest: pon un `await connecter()` dentro de `.set('Authorization', …)`, anota el error exacto y corrígelo sacando el token a una variable.
+</Exercice>
+
+<Exercice numero="7.11" titre="El guard en main.ts, a propósito">
+Sustituye `APP_GUARD` por `app.useGlobalGuards(app.get(AuthGuard))` en `main.ts` (el guard pasa a ser entonces un simple proveedor de `AuthModule`). Ejecuta `npm run test:e2e`: anota los códigos de estado obtenidos en lugar de los `401`, y explica por qué. Vuelve a poner `APP_GUARD`.
+</Exercice>
+
+</Exercices>

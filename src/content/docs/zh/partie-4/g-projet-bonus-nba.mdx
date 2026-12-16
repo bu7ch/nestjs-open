@@ -1,0 +1,84 @@
+---
+title: "g · 选学项目：迷你 NBA 数据面板"
+description: "一个使用第三个主题的独立项目，一次性检验你从第 0 部分以来学到的一切。"
+duree: 90
+prerequis: "f 节（阶段小结）。选学小节，后续课程不依赖它。"
+exercices: 6
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+到目前为止，你在课程正文里跟着做狼人杀，在练习里做交易平台。这个选学项目换了一个主题：一个关于 **NBA 篮球**的 API。从第一个模块到经过校验的配置，全部由你独自完成。没有新东西要学，只是把第 0 部分以来学过的内容组合到一个项目里。
+
+由于课程还没有讲到数据库，所有数据都保存在内存中，放在服务里的数组中，和目前的 `VillagesService`、`ProduitsService` 完全一样。第 5 部分会换成真正的数据库，不过做这个项目不需要等到那时。
+
+## 起点
+
+创建一个新的 NestJS 项目（第 3 部分 a 节），里面有一个模块 `equipes`（“球队”）。`npx nest g resource equipes` 会一次性生成模块、控制器和服务：选择“REST API”，并拒绝生成现成的 CRUD 端点（即创建、读取、更新、删除这四类路由），你会自己来写。
+
+一支球队有编号、名称、城市和所属联盟（东部或西部）：
+
+```ts title="src/equipes/equipes.service.ts"
+import { Injectable } from '@nestjs/common';
+
+export interface Equipe {
+	id: number;
+	nom: string;
+	ville: string;
+	conference: 'Est' | 'Ouest';
+}
+
+@Injectable()
+export class EquipesService {
+	private readonly equipes: Equipe[] = [
+		{ id: 1, nom: 'Celtics', ville: 'Boston', conference: 'Est' },
+		{ id: 2, nom: 'Lakers', ville: 'Los Angeles', conference: 'Ouest' },
+		{ id: 3, nom: 'Bucks', ville: 'Milwaukee', conference: 'Est' },
+		{ id: 4, nom: 'Nuggets', ville: 'Denver', conference: 'Ouest' },
+	];
+
+	trouverTous(): Equipe[] {
+		return this.equipes;
+	}
+
+	trouverUne(id: number): Equipe | undefined {
+		return this.equipes.find((equipe) => equipe.id === id);
+	}
+}
+```
+
+从这里开始，剩下的都交给你了：控制器、其他路由、球员模块。下面的练习会一步步引导你。
+
+<Exercices partie={4} de={17} a={22} projet={false}>
+
+<Exercice numero="4.17" titre="球队">
+完成 `EquipesController`：`GET /api/equipes` 返回列表，`GET /api/equipes/:id` 返回某支球队。对 `:id` 使用 `ParseIntPipe`，如果编号不对应任何球队，就返回 `NotFoundException`。
+</Exercice>
+
+<Exercice numero="4.18" titre="球员，以及他们与球队的关联">
+用同样的方式创建一个模块 `joueurs`（“球员”）：内存中的球员数组（`id`、`prenom`、`nom`、`poste`、`equipeId`，即“编号”“名”“姓”“位置”“球队编号”）。把 `EquipesService` 注入 `JoueursService`（从 `EquipesModule` 导出它，并在 `JoueursModule` 中导入 `EquipesModule`），让 `GET /api/joueurs/:id` 返回球员时嵌套完整的球队信息（例如放在 `equipe` 键下），而不仅仅是 `equipeId`。如果球员不存在，返回 `404`。再添加 `GET /api/joueurs`，返回球员列表（练习 4.21 会限制它的数量）。
+</Exercice>
+
+<Exercice numero="4.19" titre="按位置筛选">
+仿照 `RoleValidePipe`（第 4 部分 c 节）写一个 `PosteValidePipe`（“有效位置管道”），包含篮球的五个位置（`meneur`、`arriere`、`ailier`、`ailier-fort`、`pivot`，即控球后卫、得分后卫、小前锋、大前锋、中锋）。添加使用它的路由 `GET /api/joueurs/poste/:poste`，返回所有球队中打这个位置的球员。
+</Exercice>
+
+<Exercice numero="4.20" titre="添加球员，并进行校验">
+写出 `CreerJoueurDto`（“创建球员 DTO”）：`prenom` 和 `nom`（`@IsString() @IsNotEmpty()`）、`poste`（`@IsIn([...])`，使用上一个练习的五个位置）、`equipeId`（`@IsInt()`）。全局启用 `ValidationPipe`，并加上 `whitelist: true` 和 `forbidNonWhitelisted: true`。只有当 DTO 有效，并且 `equipeId` 对应一支已有的球队时，`POST /api/joueurs` 才会创建球员（球队不存在时，抛出 `BadRequestException`）。
+</Exercice>
+
+<Exercice numero="4.21" titre="默认的数量上限">
+给 `GET /api/joueurs` 添加 `?limite=...`，把 `DefaultValuePipe(5)` 和 `ParseIntPipe` 组合起来，只返回前 `limite` 名球员。检查不带参数时返回 5 名球员，而用 `?limite=2` 时只返回两名。
+</Exercice>
+
+<Exercice numero="4.22" titre="可配置且经过校验的球员数量上限">
+安装 `@nestjs/config`。创建一个 `.env`，包含 `PORT` 和 `NOMBRE_MAX_JOUEURS`（“球员数量上限”）。把 `ConfigService` 注入 `JoueursService`，如果现有球员的数量已经达到 `NOMBRE_MAX_JOUEURS`，就拒绝创建球员（`BadRequestException`）。把 `validerEnvironnement`（第 4 部分 d 节）加到 `ConfigModule.forRoot`，用 `NOMBRE_MAX_JOUEURS` 代替 `NOMBRE_MAX_VILLAGES`。从 `.env` 中删掉这个变量，确认服务器拒绝启动，然后再加回去。
+</Exercice>
+
+</Exercices>
+
+如果六个练习都通过了，说明你独自在一个全新的主题上，重建了第 0 到第 4 部分的核心内容：一个 HTTP 服务器、可以相互注入的模块，以及在到达业务代码之前就经过校验的数据。

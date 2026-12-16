@@ -1,0 +1,274 @@
+---
+title: "c · Los guards de juego"
+description: "Autorizar una acción según la fase del juego, el estado del jugador y su rol, con guards que leen la base de datos."
+projet: loup-garou
+duree: 65
+prerequis: "Sección b (los middlewares), parte 7 (los guards y los roles)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+En la parte 7, los guards respondían a «¿quién eres?» (`AuthGuard`) y «¿qué tipo de cuenta tienes?» (`RolesGuard`). Las reglas de Hombres Lobo son más finas, y dependen del **estado de la partida**:
+
+- solo se vota **de día**;
+- los lobos solo atacan **de noche**;
+- un jugador **muerto** ya no juega;
+- y, sobre todo, hay que **participar** en la aldea de la que se trata.
+
+Ninguna de estas reglas se puede decidir solo con el token: hay que mirar la base de datos. Un guard puede hacerlo, ya que recibe sus dependencias por el constructor como cualquier servicio.
+
+## Dos decoradores para decir lo que exige la ruta
+
+Igual que `@Public()` y `@Roles()`, asocian una información a la ruta, y un guard la lee:
+
+```ts title="src/villages/guards/phase.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+import type { Phase } from '../village.entity.js';
+
+export const PHASE_CLE = 'phaseRequise';
+export const PhaseRequise = (phase: Phase) => SetMetadata(PHASE_CLE, phase);
+```
+
+```ts title="src/villages/guards/role-de-jeu.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+import type { RoleDeJeu as RoleDeJeuType } from '../participation.entity.js';
+
+export const ROLE_DE_JEU_CLE = 'roleDeJeu';
+export const RoleDeJeu = (role: RoleDeJeuType) => SetMetadata(ROLE_DE_JEU_CLE, role);
+```
+
+`Phase` es el tipo `'jour' | 'nuit'` («día» o «noche») del campo `phase` de `Village`, añadido en la parte 5 (sección d); `RoleDeJeu` («rol de juego») es `'loup-garou' | 'villageois' | 'voyante'` («hombre lobo», «aldeano» o «vidente»). No confundas `RoleDeJeu` con el `Role` de la parte 7 (`joueur` o `admin`): el primero es un rol **en una partida**, el segundo es un tipo de **cuenta**.
+
+## El guard de fase
+
+```ts title="src/villages/guards/phase.guard.ts" {12,20,21,23,25}
+import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Phase } from '../village.entity.js';
+import { VillagesService } from '../villages.service.js';
+import { PHASE_CLE } from './phase.decorator.js';
+
+@Injectable()
+export class PhaseGuard implements CanActivate {
+	constructor(
+		private readonly reflector: Reflector,
+		private readonly villages: VillagesService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requise = this.reflector.getAllAndOverride<Phase | undefined>(PHASE_CLE, [contexte.getHandler(), contexte.getClass()]);
+		if (!requise) return true;
+
+		const requete = contexte.switchToHttp().getRequest<RequeteAuthentifiee>();
+		const id = Number(requete.params.id);
+		if (!Number.isInteger(id)) throw new BadRequestException('Identifiant de village invalide');
+
+		const village = await this.villages.trouverSansParticipants(id);
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		if (village.phase !== requise) {
+			throw new ForbiddenException(`Ce n'est pas le moment : c'est ${village.phase === 'nuit' ? 'la nuit' : 'le jour'}`);
+		}
+		return true;
+	}
+}
+```
+
+- Línea 12: el guard recibe `VillagesService` por su constructor, como un controlador. El módulo que usa el guard simplemente debe poder proporcionar aquello de lo que depende.
+- Líneas 20 y 21: la trampa de la sección a. El guard se ejecuta **antes** que el `ParseIntPipe` del método, así que `requete.params.id` es una cadena sin validar. La convertimos y la comprobamos nosotros mismos. Sin esa comprobación, `/api/villages/abc/votes` hace que se ejecute `Number('abc')`, es decir, `NaN`, que el guard pasa a la base de datos, y PostgreSQL responde `invalid input syntax for type integer: "NaN"`: el cliente recibe un `500` en lugar de un `400`.
+- Línea 23: la aldea se lee **sin sus participantes** (`trouverSansParticipants`, «buscar sin los participantes»), porque este guard solo necesita la fase: no hace falta cargar toda la partida para eso.
+- Línea 25: el rechazo dice por qué (`Ce n'est pas le moment : c'est la nuit`, «no es el momento: es de noche»). En la autenticación éramos vagos para no darle pistas a un atacante; aquí la regla del juego es pública, y a un jugador que intenta votar en mal momento le conviene entenderlo.
+
+## El guard del jugador
+
+```ts title="src/villages/guards/joueur-vivant.guard.ts" {22,23,24,27,29}
+import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Participation, RoleDeJeu } from '../participation.entity.js';
+import { VillagesService } from '../villages.service.js';
+import { ROLE_DE_JEU_CLE } from './role-de-jeu.decorator.js';
+
+export type RequeteDeJeu = RequeteAuthentifiee & { participation?: Participation };
+
+@Injectable()
+export class JoueurVivantGuard implements CanActivate {
+	constructor(
+		private readonly reflector: Reflector,
+		private readonly villages: VillagesService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requete = contexte.switchToHttp().getRequest<RequeteDeJeu>();
+		const id = Number(requete.params.id);
+		if (!Number.isInteger(id) || !requete.utilisateur) throw new BadRequestException('Requête invalide');
+
+		const participation = await this.villages.participationDe(id, requete.utilisateur.id);
+		if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+		if (!participation.vivant) throw new ForbiddenException('Les morts ne jouent plus');
+
+		const roleRequis = this.reflector.getAllAndOverride<RoleDeJeu | undefined>(ROLE_DE_JEU_CLE, [contexte.getHandler(), contexte.getClass()]);
+		if (roleRequis && participation.role !== roleRequis) throw new ForbiddenException(`Action réservée au rôle : ${roleRequis}`);
+
+		requete.participation = participation;
+		return true;
+	}
+}
+```
+
+Busca la participación del usuario **del token** en la aldea de la ruta (línea 22). Hay tres rechazos posibles: no participa (23), está muerto (24) o no tiene el rol que exige la ruta (27, solo si lleva un `@RoleDeJeu`). Y si pasa, el guard guarda su participación en la petición (29), para que lo que viene después no tenga que volver a leerla.
+
+## Combinarlos en las rutas
+
+```ts title="src/villages/villages.controller.ts" {2,3,9,10,11}
+@Post(':id/votes')
+@PhaseRequise('jour')
+@UseGuards(PhaseGuard, JoueurVivantGuard)
+voter(@Param('id', ParseIntPipe) _id: number, @Body() dto: CibleDto, @UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return { votant: utilisateur.pseudo, cible: dto.cible };
+}
+
+@Post(':id/attaques')
+@PhaseRequise('nuit')
+@RoleDeJeu('loup-garou')
+@UseGuards(PhaseGuard, JoueurVivantGuard)
+attaquer(@Param('id', ParseIntPipe) _id: number, @Body() dto: CibleDto, @UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return { attaquant: utilisateur.pseudo, cible: dto.cible };
+}
+```
+
+Para votar hace falta la fase de día y un jugador vivo. Para atacar, la fase de noche, un jugador vivo **y** el rol de hombre lobo: «es de noche y eres lobo», dos guards y dos decoradores que se combinan. El `UseGuards(PhaseGuard, JoueurVivantGuard)` los ejecuta **de izquierda a derecha**, después de los guards globales como `AuthGuard`: un visitante sin token recibe `401` antes incluso de que miremos la fase.
+
+El orden entre los dos guards de la ruta tiene una consecuencia visible. Un jugador muerto que intenta votar **de noche** recibe `Ce n'est pas le moment : c'est la nuit`, no `Les morts ne jouent plus` («los muertos ya no juegan»): la fase se comprueba primero.
+
+## Probar un guard sin servidor
+
+Un guard es una clase con un método: podemos llamarlo directamente, con un falso `ExecutionContext` que solo proporciona lo que lee el guard.
+
+```ts title="src/villages/guards/phase.guard.spec.ts"
+class RouteDeNuit {
+	@PhaseRequise('nuit')
+	action() {}
+
+	libre() {}
+}
+
+const contexteDe = (params: Record<string, string>, methode: () => void): ExecutionContext =>
+	({
+		switchToHttp: () => ({ getRequest: () => ({ params }) }),
+		getHandler: () => methode,
+		getClass: () => RouteDeNuit,
+	}) as unknown as ExecutionContext;
+
+describe('PhaseGuard', () => {
+	let guard: PhaseGuard;
+	const villages = { trouverSansParticipants: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [PhaseGuard, { provide: VillagesService, useValue: villages }],
+		}).compile();
+		guard = module.get(PhaseGuard);
+	});
+
+	it('laisse passer quand la phase du village est celle que la route exige', async () => {
+		villages.trouverSansParticipants.mockResolvedValue({ id: 1, phase: 'nuit' });
+		await expect(guard.canActivate(contexteDe({ id: '1' }, RouteDeNuit.prototype.action))).resolves.toBe(true);
+	});
+
+	it('refuse avec la phase en cours dans le message', async () => {
+		villages.trouverSansParticipants.mockResolvedValue({ id: 1, phase: 'jour' });
+		await expect(guard.canActivate(contexteDe({ id: '1' }, RouteDeNuit.prototype.action))).rejects.toThrow(
+			new ForbiddenException('Ce n\'est pas le moment : c\'est le jour'),
+		);
+	});
+
+	it('ne fait rien sur une route sans @PhaseRequise', async () => {
+		await expect(guard.canActivate(contexteDe({ id: '1' }, RouteDeNuit.prototype.libre))).resolves.toBe(true);
+		expect(villages.trouverSansParticipants).not.toHaveBeenCalled();
+	});
+
+	it('refuse un identifiant qui n\'est pas un entier, avant toute requête en base', async () => {
+		await expect(guard.canActivate(contexteDe({ id: 'abc' }, RouteDeNuit.prototype.action))).rejects.toThrow(BadRequestException);
+		expect(villages.trouverSansParticipants).not.toHaveBeenCalled();
+	});
+
+	it('répond 404 quand le village n\'existe pas', async () => {
+		villages.trouverSansParticipants.mockResolvedValue(null);
+		await expect(guard.canActivate(contexteDe({ id: '9' }, RouteDeNuit.prototype.action))).rejects.toThrow(NotFoundException);
+	});
+});
+```
+
+La clase `RouteDeNuit` («ruta de noche») sirve para fabricar un método decorado de verdad, cuyo metadato lee el `Reflector` real (proporcionado por el módulo de test): así probamos la propia lectura de `@PhaseRequise`, no una imitación. El test del identificador absurdo comprueba además que **no** se consulta la base de datos.
+
+Y los tests de extremo a extremo cubren el conjunto, con los guards reales, la base de datos real y tokens reales firmados directamente con `JwtService` (más rápido que pasar por el inicio de sesión):
+
+```ts title="test/jeu.e2e-spec.ts"
+const creerJoueur = async (pseudo: string) => {
+	const [{ id }] = await dataSource.query('INSERT INTO utilisateurs (pseudo) VALUES ($1) RETURNING id', [pseudo]);
+	const jeton = await app.get(JwtService).signAsync({ sub: id, pseudo, role: 'joueur' });
+	return { id: id as number, entete: `Bearer ${jeton}` };
+};
+const creerVillage = async (phase: 'jour' | 'nuit') => {
+	const [{ id }] = await dataSource.query('INSERT INTO villages (nom, phase) VALUES ($1, $2) RETURNING id', ['Lune Rousse', phase]);
+	return id as number;
+};
+const faireParticiper = (villageId: number, utilisateurId: number, role: string, vivant = true) =>
+	dataSource.query('INSERT INTO participations (role, vivant, "villageId", "utilisateurId") VALUES ($1, $2, $3, $4)', [role, vivant, villageId, utilisateurId]);
+
+it('refuse un vote de nuit, avec la raison', async () => {
+	const alice = await creerJoueur('Alice');
+	const village = await creerVillage('nuit');
+	await faireParticiper(village, alice.id, 'villageois');
+	const reponse = await http().post(`/api/villages/${village}/votes`).set('Authorization', alice.entete).send({ cible: 'Bob' }).expect(403);
+	expect(reponse.body.message).toBe('Ce n\'est pas le moment : c\'est la nuit');
+});
+
+it('refuse un villageois, et un loup de jour', async () => {
+	const alice = await creerJoueur('Alice');
+	const loup = await creerJoueur('Loup');
+	const nuit = await creerVillage('nuit');
+	await faireParticiper(nuit, alice.id, 'villageois');
+	const villageois = await http().post(`/api/villages/${nuit}/attaques`).set('Authorization', alice.entete).send({ cible: 'Loup' }).expect(403);
+	expect(villageois.body.message).toBe('Action réservée au rôle : loup-garou');
+
+	await dataSource.query("UPDATE villages SET phase = 'jour'");
+	await faireParticiper(nuit, loup.id, 'loup-garou');
+	const jour = await http().post(`/api/villages/${nuit}/attaques`).set('Authorization', loup.entete).send({ cible: 'Alice' }).expect(403);
+	expect(jour.body.message).toBe('Ce n\'est pas le moment : c\'est le jour');
+});
+
+it('répond 404 pour un village inconnu, et 400 pour un identifiant absurde', async () => {
+	const alice = await creerJoueur('Alice');
+	await http().post('/api/villages/99/votes').set('Authorization', alice.entete).send({ cible: 'Bob' }).expect(404);
+	await http().post('/api/villages/abc/votes').set('Authorization', alice.entete).send({ cible: 'Bob' }).expect(400);
+});
+```
+
+Los estados del juego (aldea, participaciones) se crean directamente con SQL: es más corto que volver a jugar una partida, y el test sigue siendo legible. Si quitas la comprobación del entero en `PhaseGuard`, el último test falla con `expected 400 "Bad Request", got 500 "Internal Server Error"`: la trampa de la sección a, pillada in fraganti.
+
+<Exercices partie={8} de={7} a={10}>
+
+<Exercice numero="8.7" titre="Un guard de estado">
+Añade a `Commande` («pedido») una columna `statut` («estado»; `en_attente`, «en espera», por defecto, con la migración de la parte 5). Escribe `@StatutRequis('payee')` («estado requerido: pagado») y un guard que cargue el pedido de la ruta y lo rechace (`403`, con el estado actual en el mensaje) si su estado no corresponde. Protege con él `POST /api/commandes/:id/expedier` («enviar»; la ruta puede limitarse a responder `200`: lo que cuenta es el guard), y comprueba que un pedido `en_attente` recibe `403`, mientras que un pedido `payee` pasa.
+</Exercice>
+
+<Exercice numero="8.8" titre="Aislar a los vendedores">
+Escribe un guard que proteja `GET /api/vendeurs/:vendeurId/commandes`: la cuenta con sesión iniciada debe ser la propietaria de ese vendedor (relación de `Vendeur` con `Compte`, ejercicio 7.14), o un `admin`. La ruta devuelve la lista (un array) de los pedidos del vendedor; su contenido exacto es libre. Un vendedor que pide los pedidos de otro recibe `403`, un vendedor desconocido `404`. Pruébalo con dos cuentas de vendedor y un admin.
+</Exercice>
+
+<Exercice numero="8.9" titre="Fiarse de :id, a propósito">
+Quita de tus guards la comprobación de que `:vendeurId` es un entero. Llama a la ruta con un identificador absurdo (`abc`) y anota el estado obtenido y el mensaje que muestra el servidor. Explica en una frase por qué `ParseIntPipe` no ha podido protegerte. Vuelve a poner la comprobación.
+</Exercice>
+
+<Exercice numero="8.10" titre="Probar un guard sin servidor">
+Escribe el test unitario de tu guard de estado siguiendo el modelo de `PhaseGuard`: un falso `ExecutionContext`, un método decorado de verdad, una base de datos falsa. Cubre el caso que pasa, el caso rechazado (con el mensaje), la ruta sin decorador, el identificador absurdo (sin consulta a la base de datos) y el pedido que no se encuentra.
+</Exercice>
+
+</Exercices>

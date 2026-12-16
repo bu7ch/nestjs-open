@@ -1,0 +1,88 @@
+---
+title: "b · class-validator"
+description: "Die Form eines DTOs wirklich prüfen, zur Laufzeit, mit Decorators."
+projet: loup-garou
+duree: 40
+prerequis: "Abschnitt a (DTOs)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**class-validator** ergänzt ein DTO um Regeln, und zwar in Form von Decorators – wieder dasselbe Prinzip wie in Teil 1. **class-transformer** gehört dazu: Es macht aus dem empfangenen rohen JSON eine echte Instanz deiner Klasse, damit die Decorators etwas zu prüfen haben.
+
+```bash
+npm install class-validator class-transformer
+```
+
+```ts title="src/villages/dto/creer-village.dto.ts" {1,4,5,8,9}
+import { IsArray, IsInt, IsString, Min } from 'class-validator';
+
+export class CreerVillageDto {
+	@IsInt()
+	@Min(3)
+	nombreDeJoueurs: number;
+
+	@IsArray()
+	@IsString({ each: true })
+	rolesEnJeu: string[];
+}
+```
+
+Diese Decorators allein reichen nicht: Du musst NestJS sagen, dass es sie auch durchsetzen soll. Das ist die Aufgabe der `ValidationPipe`, die du einmal für die ganze Anwendung aktivierst:
+
+```ts title="src/main.ts" {2,6}
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	app.useGlobalPipes(new ValidationPipe());
+	await app.listen(process.env.PORT ?? 3000);
+}
+await bootstrap();
+```
+
+Ab jetzt bekommt, wer ein Dorf mit `nombreDeJoueurs: 1` erstellen will, ein `400` mit allen verletzten Regeln im Detail:
+
+```json
+{
+	"message": ["nombreDeJoueurs must not be less than 3"],
+	"error": "Bad Request",
+	"statusCode": 400
+}
+```
+
+## Optionale und überflüssige Felder
+
+`@IsOptional()` befreit ein Feld von den anderen Decorators, wenn es fehlt – ist es vorhanden, gelten sie weiterhin. `whitelist: true` in den Optionen der `ValidationPipe` entfernt stillschweigend alle Felder, die im DTO keinen Decorator haben; `forbidNonWhitelisted: true` lehnt sie rundheraus ab, statt sie zu ignorieren:
+
+```ts
+app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+```
+
+Sonst könnte ein Client ein Feld einschmuggeln, das dein DTO nicht erwartet – ohne dass es jemand merkt.
+
+<Exercices partie={4} de={4} a={7}>
+
+<Exercice numero="4.4" titre="Die Produkte validieren">
+Installiere `class-validator` und `class-transformer`. Setze `@IsString() @IsNotEmpty()` auf `nom`, `@IsNumber() @Min(0)` auf `prix` und `@IsIn([...])` auf `categorie`, mit einer festen Liste erlaubter Kategorien. Aktiviere `ValidationPipe` global in `main.ts`. Schicke die beiden Anfragen aus Übung 4.3 noch einmal: Sie müssen jetzt mit einem `400` und der Liste der verletzten Regeln scheitern.
+</Exercice>
+
+<Exercice numero="4.5" titre="Ein optionales Feld">
+Mach `variantes` mit `@IsOptional()` optional (behalte `@IsArray()` und `@IsString({ each: true })` daneben). Prüfe, dass ein Produkt ohne dieses Feld angenommen wird und ein Produkt mit dem Feld die Validierung weiterhin besteht.
+</Exercice>
+
+<Exercice numero="4.6" titre="Überzählige Felder ablehnen">
+Aktiviere `whitelist: true` und `forbidNonWhitelisted: true`. Schicke ein gültiges `POST /api/produits` mit einem zusätzlichen Feld, das es in deinem DTO nicht gibt (zum Beispiel `"remise": 50`, ein Rabatt). Prüfe, dass es jetzt mit einer Meldung abgelehnt wird, die das Feld nennt.
+</Exercice>
+
+<Exercice numero="4.7" titre="Jedes Element eines Arrays validieren">
+Schicke `"variantes": ["S", 42, "L"]` (eine Zahl mitten unter den Strings). Prüfe, dass `@IsString({ each: true })` das erkennt und die Anfrage ablehnt – die Option `each: true` gilt für jedes Element des Arrays, nicht für das Array selbst.
+</Exercice>
+
+</Exercices>

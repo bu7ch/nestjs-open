@@ -1,0 +1,196 @@
+---
+title: "f · 进阶：Prisma"
+description: "另一个 ORM，看看 TypeORM 在同类工具中处于什么位置。"
+duree: 60
+prerequis: "e 节（测试数据）。选学小节，后续课程不依赖它。"
+exercices: 3
+bonus: true
+sidebar:
+  order: 6
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+TypeORM 用**带装饰器的类**来描述数据表。**Prisma** 的思路不同：先用它自己的语言写一个 schema 文件（描述数据库结构），再由它**生成**一个带类型的客户端。这一节用 Prisma 重做 c 节的狼人杀，让你以后在别处遇到时能认出它的风格。本课程基于 Prisma 7 编写：安装时我们会固定主版本号。
+
+请在一个单独的 NestJS 项目里尝试，并使用单独的数据库：两个 ORM 不应该争抢同样的表。
+
+```bash
+npm install @prisma/client@7 @prisma/adapter-pg@7 pg @nestjs/config
+npm install --save-dev prisma@7
+```
+
+适配器 `@prisma/adapter-pg` 让 Prisma 通过你已经认识的 `pg` 驱动与 PostgreSQL 通信。数据库的 URL 放在 `.env` 里：
+
+```bash title=".env"
+DATABASE_URL="postgresql://loupgarou:loupgarou@localhost:5432/loupgarou"
+```
+
+Prisma 的 CLI 从根目录的 `prisma.config.ts` 读取配置：
+
+```ts title="prisma.config.ts"
+import { defineConfig } from 'prisma/config';
+
+process.loadEnvFile();
+
+export default defineConfig({
+	schema: 'prisma/schema.prisma',
+	migrations: { path: 'prisma/migrations' },
+	datasource: { url: process.env.DATABASE_URL },
+});
+```
+
+## Schema
+
+c 节的三张表写在 `prisma/schema.prisma` 里，一行 TypeScript 都不用：
+
+```prisma title="prisma/schema.prisma"
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Utilisateur {
+  id             Int             @id @default(autoincrement())
+  pseudo         String
+  participations Participation[]
+}
+
+model Village {
+  id             Int             @id @default(autoincrement())
+  nom            String
+  participations Participation[]
+}
+
+model Participation {
+  id            Int         @id @default(autoincrement())
+  role          String
+  vivant        Boolean     @default(true)
+  village       Village     @relation(fields: [villageId], references: [id], onDelete: Cascade)
+  villageId     Int
+  utilisateur   Utilisateur @relation(fields: [utilisateurId], references: [id])
+  utilisateurId Int
+}
+```
+
+你用装饰器写过的一切，在这里都有对应的写法：`@id @default(autoincrement())` 是自动生成的主键，`@default(true)` 是默认值，`onDelete: Cascade` 的行为和 c 节一样。关系要在两边都声明：`Participation` 上的 `village` 和 `villageId`（外键，用 `fields` 和 `references`），以及 `Village` 上的 `participations`（反方向，不产生列）。
+
+## 先迁移，再生成
+
+```bash
+npx prisma migrate dev --name init
+npx prisma generate
+```
+
+`migrate dev` 比较 schema 和数据库，把迁移**写入** `prisma/migrations/`（一个 SQL 文件，要像 d 节那样先读一读），**并且应用它**：TypeORM 需要两条命令，Prisma 只要一条。接着，`generate` 在 `src/generated/prisma` 中生成带类型的客户端：`migrate dev` 不会替你做这一步。这个文件夹是机器生成的，不是你写的：把 `src/generated` 加到 `.gitignore`，并在每次修改 schema 之后（或者克隆项目之后）重新运行 `npx prisma generate`。
+
+## Prisma 服务
+
+生成的客户端不是 NestJS 的 provider：需要用一个服务把它包起来，整个项目只写一次。
+
+```ts title="src/prisma/prisma.service.ts" {7,9,12,13,16,17}
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../generated/prisma/client.js';
+
+@Injectable()
+export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+	constructor(config: ConfigService) {
+		super({ adapter: new PrismaPg({ connectionString: config.get<string>('DATABASE_URL') }) });
+	}
+
+	async onModuleInit() {
+		await this.$connect();
+	}
+
+	async onModuleDestroy() {
+		await this.$disconnect();
+	}
+}
+```
+
+`PrismaService` **本身就是**一个 `PrismaClient`（`extends`），并配置了适配器。`onModuleInit` 和 `onModuleDestroy` 是由 NestJS 自己调用的方法，一个在模块准备好时调用，另一个在应用停止时调用：我们在这里打开和关闭连接。再用一个 `@Global()` 模块导出它，这样别的地方就都不用再导入了：
+
+```ts title="src/prisma/prisma.module.ts"
+import { Global, Module } from '@nestjs/common';
+import { PrismaService } from './prisma.service.js';
+
+@Global()
+@Module({
+	providers: [PrismaService],
+	exports: [PrismaService],
+})
+export class PrismaModule {}
+```
+
+把 `PrismaModule` 加到 `AppModule` 的 `imports` 里（连同 `ConfigModule.forRoot({ isGlobal: true })`），村庄的服务就可以这样写：
+
+```ts title="src/villages/villages.service.ts" {9,13,15}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(private readonly prisma: PrismaService) {}
+
+	creer(nom: string) {
+		return this.prisma.village.create({ data: { nom } });
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.prisma.village.findUnique({
+			where: { id },
+			include: { participations: { include: { utilisateur: true } } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+}
+```
+
+`include` 的作用相当于 TypeORM 的 `relations` 选项：没有它，参与记录就不会加载。`GET /api/villages/1` 的响应和 c 节的形状完全一样。
+
+## 了解你的 schema 的客户端
+
+Prisma 主打的优势在编译时就能看到。把 `data: { nom }` 写成 `data: { nam: nom }`，服务器还没启动，TypeScript 就会拒绝：
+
+```text
+error TS2353: Object literal may only specify known properties, and 'nam' does not exist in type …
+```
+
+客户端是根据 schema **生成**的：它知道有哪些表、哪些列，并在你每次敲键盘时提醒你。其实 TypeORM 也会拒绝 `create({ nam: … })`；区别在于类型**来自哪里**：这边来自一个 schema 文件，那边来自你的类。
+
+## 那么，该选哪个？
+
+| | TypeORM | Prisma |
+|---|---|---|
+| 描述数据表 | 带装饰器的类（实体） | 一个 `schema.prisma` 文件 |
+| TypeScript 类型 | 你的类 | 从 schema 生成的客户端 |
+| NestJS 集成 | 官方包（`@nestjs/typeorm`、`@InjectRepository`） | 需要自己写一个 `PrismaService` |
+| 迁移 | `migration:generate`，然后 `migration:run` | `prisma migrate dev`，一条命令 |
+| 加载关联的数据 | `relations` 选项 | `include` 选项 |
+| 不能忘记的步骤 | 使用 CLI 前先构建项目 | 每次修改 schema 后运行 `prisma generate` |
+
+没有错误的选择：这一部分的概念（外键、迁移、测试数据）在两者中都**一样**。课程会继续使用 TypeORM，因为它与 NestJS 的集成更好。
+
+<Exercices partie={5} de={19} a={21}>
+
+<Exercice numero="5.19" titre="交易平台的 Prisma schema">
+在一个新的 NestJS 项目里，使用单独的数据库（`docker compose exec db psql -U marketplace -d marketplace -c 'CREATE DATABASE marketplace_prisma;'`），安装 Prisma 7，写出 `prisma.config.ts` 和 `prisma/schema.prisma`，包含 `Vendeur` 和 `Produit`（`nom`、类型为 `Decimal @db.Decimal(10, 2)` 的 `prix`、`categorie`，以及带 `onDelete: Cascade` 的关系）。先运行 `migrate dev`，再运行 `generate`，用 `\dt` 检查表已经存在。打开 `prisma/migrations/` 中生成的 SQL 文件：它和 d 节的迁移是一回事。
+</Exercice>
+
+<Exercice numero="5.20" titre="用 Prisma 读取数据">
+写出 `PrismaService` 和 `PrismaModule`。添加 `POST /api/vendeurs` 和 `GET /api/vendeurs/:id`，后者返回卖家及其产品（`include`）。如果 `findUnique` 什么都没找到，返回 `NotFoundException`。
+</Exercice>
+
+<Exercice numero="5.21" titre="关联产品，再故意写错类型">
+添加 `POST /api/vendeurs/:id/produits`，用 `vendeur: { connect: { id } }` 把产品关联到卖家。检查 `prix` 返回的是字符串，和 TypeORM 一样。把产品关联到一个不存在的卖家：Prisma 会抛出错误码为 `P2025` 的错误（`Prisma.PrismaClientKnownRequestError`，从生成的客户端导入）。捕获它并返回 `404`。最后，故意把某个字段名拼错，记下编译时的消息。
+</Exercice>
+
+</Exercices>

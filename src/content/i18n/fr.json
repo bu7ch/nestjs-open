@@ -37,7 +37,7 @@
  "entete.nav": "Navigation principale",
  "entete.parcours": "Le parcours",
  "entete.commentCaMarche": "Comment ça marche",
- "langue.vers": "Changer de langue : lire en anglais",
+ "langue.choisir": "Changer de langue (actuelle : {{nom}})",
  "search.label": "Rechercher un guard, un pipe, un exercice…",
  "exercices.bonusNote": "Bonus : ne compte pas pour terminer la partie.",
  "exercices.faitCompte_one": "{{n}} sur {{total}} fait",

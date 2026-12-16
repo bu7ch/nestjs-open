@@ -1,0 +1,113 @@
+---
+title: "a · NestJS 설치하기"
+description: "NestJS CLI, 생성된 프로젝트, 각 파일의 역할."
+duree: 35
+prerequis: "파트 2 완료: http 모듈, npm, Express, 미들웨어."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**NestJS**는 TypeScript로 작성된 백엔드 프레임워크이고, 기본적으로 Express 위에 만들어져 있어요. 파트 2에서 배운 모든 것이 그 아래에서 여전히 돌아가요. NestJS의 CLI는 정해진 구조를 갖춘 완전한 프로젝트를 만들어 줘요. 바로 이 구조 덕분에 Express만 쓸 때보다 코드를 키워 나가기가 쉬워요.
+
+## 프로젝트 만들기
+
+```bash
+npx @nestjs/cli new nom-du-projet
+```
+
+CLI가 어떤 패키지 관리자를 쓸지 물어보면 `npm`을 고르세요. 설치가 끝나면 이렇게 하세요.
+
+```bash
+cd nom-du-projet
+npm run start:dev
+```
+
+`http://localhost:3000`에 접속하면 `Hello World!`가 보일 거예요. `start:dev`는 파트 2의 `node --watch`처럼 파일을 수정할 때마다 서버를 다시 시작해요. 여기서는 NestJS CLI가 직접 맡아서 해요.
+
+## 생성된 프로젝트
+
+```
+src/
+  main.ts            진입점: 서버를 시작해요
+  app.module.ts       루트 모듈
+  app.controller.ts   "Hello World!" 라우트
+  app.service.ts       이 라우트 뒤에 있는 로직
+```
+
+```ts title="src/main.ts"
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	await app.listen(process.env.PORT ?? 3000);
+}
+await bootstrap();
+```
+
+`NestFactory.create(AppModule)`은 **루트 모듈**인 `AppModule`을 바탕으로 애플리케이션을 만들어요. NestJS가 불러와야 할 모든 것의 출발점이에요.
+
+```ts title="src/app.module.ts"
+import { Module } from '@nestjs/common';
+import { AppController } from './app.controller.js';
+import { AppService } from './app.service.js';
+
+@Module({
+	imports: [],
+	controllers: [AppController],
+	providers: [AppService],
+})
+export class AppModule {}
+```
+
+파일은 `.ts`인데 import에는 `.js`라고 쓴 것이 보일 거예요. NestJS가 기본으로 쓰는 모듈 해석 방식(`nodenext`)의 규칙이에요. 지금은 자세히 이해할 필요 없이 그대로 따라 쓰면 돼요.
+
+```ts title="src/app.controller.ts"
+import { Controller, Get } from '@nestjs/common';
+import { AppService } from './app.service.js';
+
+@Controller()
+export class AppController {
+	constructor(private readonly appService: AppService) {}
+
+	@Get()
+	getHello(): string {
+		return this.appService.getHello();
+	}
+}
+```
+
+```ts title="src/app.service.ts"
+import { Injectable } from '@nestjs/common';
+
+@Injectable()
+export class AppService {
+	getHello(): string {
+		return 'Hello World!';
+	}
+}
+```
+
+파트 1에서 본 생성자 단축 문법(`private readonly appService: AppService`)이 보이죠? 파트 1, 섹션 d에서 만났던 데코레이터 `@Injectable()`도 있어요. 이번에는 실제로 쓰였어요. 이 파트의 섹션 b, c, d에서 이 세 파일을 하나씩 자세히 다뤄요.
+
+마지막으로, 이미 설정되어 있는 부분을 하나 볼게요. `tsconfig.json`을 열면 `"experimentalDecorators": true`와 `"emitDecoratorMetadata": true`가 있어요. 파트 1, 섹션 d에서 말한 바로 그 옵션이에요.
+
+<Exercices partie={3} de={1} a={3}>
+
+<Exercice numero="3.1" titre="설치하고 실행하기">
+NestJS 프로젝트를 만들고(또는 프로젝트가 이미 들어 있는 연습 문제 저장소를 포크하고. "강좌 소개"를 참고하세요), `npm run start:dev`로 실행한 다음, `curl http://localhost:3000`으로 `Hello World!`가 나오는지 확인하세요.
+</Exercice>
+
+<Exercice numero="3.2" titre="기존 라우트 수정하기">
+`start:dev`가 도는 동안 `AppService.getHello()`가 반환하는 메시지를 바꾸세요. 저장한 다음 서버를 직접 재시작하지 말고 `curl` 요청을 다시 보내세요. 새 메시지가 나타나야 해요.
+</Exercice>
+
+<Exercice numero="3.3" titre="포트 바꾸기">
+`app.listen(process.env.PORT ?? 3000)`은 환경 변수 `PORT`가 있으면 그 값을, 없으면 `3000`을 써요. `PORT=4000 npm run start:dev`로 서버를 다시 실행하고, `http://localhost:4000`에서 응답하는지, 그리고 `3000`에서는 더 이상 응답하지 않는지 확인하세요.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,306 @@
+---
+title: "c · 完整的 Docker Compose"
+description: "一条命令，按正确的顺序启动 API、PostgreSQL、Redis 和迁移。"
+projet: loup-garou
+duree: 60
+prerequis: "b 节；第 7 部分 f 节（限流）。"
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+第 5 部分的 `docker-compose.yml` 只启动一个服务：数据库。API 在旁边用 `npm run start:dev` 运行。到了生产环境，一切都要一起启动，而且顺序要对：先是数据库，然后是迁移，最后是 API，并且要等它所依赖的东西**准备就绪**才行。我们给这个文件再加三个服务：Redis、迁移和 API 本身。
+
+## 为什么用 Redis
+
+**Redis** 是一个把所有数据都放在内存里的数据库：速度非常快，适合存放短期数据。第 7 部分留下了一个没解决的限制：限流的计数器保存在**应用的内存里**。这有两个后果，而 Docker 刚刚让它们变得很真实：
+
+- 容器每次重启（一次部署、一次崩溃），计数器都会归零，已经试到第五次的攻击者又有了五次机会；
+- 如果有两个 API 实例，它们各算各的。
+
+放进 Redis 之后，计数器就是**共享**的，重启后也**不会丢失**。第 11 部分还会用到它：用于各阶段的定时器，以及多个实例之间的实时通信。
+
+```bash
+npm install ioredis
+```
+
+用一个模块让 Redis 客户端在任何地方都能注入，并在应用停止时干净地关闭它：
+
+```ts title="src/redis/redis.module.ts" {13,16,26}
+import { Global, Inject, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Redis } from 'ioredis';
+
+export const REDIS = 'REDIS';
+
+@Global()
+@Module({
+	providers: [
+		{
+			provide: REDIS,
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => {
+				const redis = new Redis({ host: config.get('REDIS_HOST'), port: config.get('REDIS_PORT'), maxRetriesPerRequest: 1 });
+				const logger = new Logger('Redis');
+				redis.on('error', (erreur: NodeJS.ErrnoException) => logger.warn(`Redis injoignable (${erreur.code ?? erreur.message})`));
+				return redis;
+			},
+		},
+	],
+	exports: [REDIS],
+})
+export class RedisModule implements OnApplicationShutdown {
+	constructor(@Inject(REDIS) private readonly redis: Redis) {}
+
+	async onApplicationShutdown() {
+		await this.redis.quit();
+	}
+}
+```
+
+- 第 13 行：一个**由函数创建的 provider**（`useFactory`），和第 5 部分的 TypeORM 连接一样。注入时使用令牌 `REDIS`：`@Inject(REDIS)`。`@Global()` 省去了到处重复导入这个模块的麻烦。`maxRetriesPerRequest: 1` 让命令在 Redis 连不上时只重试一次就失败，而不是长时间等待。
+- 第 16 行：如果没有 `'error'` 监听器，`ioredis` 会把 `[ioredis] Unhandled error event` 直接写到控制台，绕过 NestJS 的日志。它会自己重新连接，所以我们只做记录，不做别的。
+- 第 26 行：停止时关闭连接。d 节会再讲到它。
+
+把 `REDIS_HOST`（必填，`@IsString()` 和 `@IsNotEmpty()`）和 `REDIS_PORT`（`@IsNumber()`，默认 `6379`）加入 a 节的校验。
+
+### 把计数器放进 Redis
+
+想把 `@nestjs/throttler` 接到 Redis 上，最先搜到的包是 `@nest-lab/throttler-storage-redis`，但它在 NestJS 12 下装不上：
+
+```text
+npm error Could not resolve dependency:
+npm error peer @nestjs/common@"^7.0.0 || ^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0" from @nest-lab/throttler-storage-redis@1.2.0
+```
+
+它声明只支持 NestJS 7 到 11。强制安装（`--force`）能让 npm 闭嘴，但什么都保证不了。`@nestjs/throttler` 需要的存储其实只有一个方法，我们自己写：
+
+```ts title="src/redis/redis-throttler.storage.ts" {7,9}
+import type { ThrottlerStorage } from '@nestjs/throttler';
+import { Redis } from 'ioredis';
+
+export class RedisThrottlerStorage implements ThrottlerStorage {
+	constructor(private readonly redis: Redis) {}
+
+	async increment(cle: string, ttl: number, limite: number, _blocage: number, nom: string) {
+		const k = `limite:${nom}:${cle}`;
+		const resultats = await this.redis.multi().incr(k).pexpire(k, ttl, 'NX').pttl(k).exec();
+		const total = Number(resultats?.[0]?.[1]);
+		const resteMs = Number(resultats?.[2]?.[1]);
+		const resteS = Math.ceil(resteMs / 1000);
+		const bloque = total > limite;
+		return { totalHits: total, timeToExpire: resteS, isBlocked: bloque, timeToBlockExpire: bloque ? resteS : 0 };
+	}
+}
+```
+
+- 第 7 行：`cle`（“键”）标识客户端和路由（throttler 根据 IP 地址算出它），`nom`（“名称”）是这条限制的名称（`default`）。
+- 第 9 行：三条命令**一起**发送（`multi`）：`INCR` 给计数器加 1（不存在就创建，值为 1）；`PEXPIRE … NX` 给它设置 `ttl` 毫秒的有效期，但**仅当它还没有有效期时**才设置（也就是窗口内的第一次调用）；`PTTL` 读取剩余时间。到期后，Redis 会自动删除计数器：下一个窗口从零开始。
+
+把它接到第 7 部分的 throttler 配置里：
+
+```ts title="src/app.module.ts" {3,4,7}
+RedisModule,
+ThrottlerModule.forRootAsync({
+	inject: [REDIS],
+	useFactory: (redis: Redis) => ({
+		throttlers: [{ ttl: 60_000, limit: 100 }],
+		skipIf: () => process.env.THROTTLE_ACTIF === 'false',
+		storage: new RedisThrottlerStorage(redis),
+	}),
+}),
+```
+
+现在端到端测试需要一个 Redis（在 `.env.test` 里写 `REDIS_HOST=localhost`），还要注意一点：两次运行测试之间，计数器**同样**不会丢失。把一个重新启用限流的测试（第 7 部分关于滥用的那个）在一分钟内连续运行两次：第二次会失败，报错 `expected 401 "Unauthorized", got 429 "Too Many Requests"`，因为上一次的尝试还算在内。每个重新启用限流的测试之前，都要清空 Redis：
+
+```ts
+beforeEach(async () => {
+	await app.get<Redis>(REDIS).flushdb();
+});
+```
+
+## 完整的文件
+
+```yaml title="docker-compose.yml" {1-6,20,37,41,53-59,61}
+x-connexion-base: &connexion-base
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_USER: ${DB_USER:?DB_USER manquant dans .env}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD manquant dans .env}
+  DB_NAME: ${DB_NAME:?DB_NAME manquant dans .env}
+
+services:
+  db:
+    image: docker.io/library/postgres:16
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "5432:5432"
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrations:
+    build: .
+    command: ["node_modules/.bin/typeorm", "migration:run", "-d", "dist/data-source.js"]
+    environment: *connexion-base
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *connexion-base
+      NODE_ENV: production
+      NOMBRE_MAX_VILLAGES: ${NOMBRE_MAX_VILLAGES:?NOMBRE_MAX_VILLAGES manquant dans .env}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET manquant dans .env}
+      REDIS_HOST: redis
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/sante/pret').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  donnees-postgres:
+```
+
+新东西很多，我们按顺序来看。
+
+### 变量：由 Compose 读取的 .env
+
+`${DB_USER}` 不是一个值，而是一个**替换**：启动时，`docker compose` 会把它换成同名变量的值，先在你的 shell 里找，再到 `docker-compose.yml` 旁边的 `.env` 文件里找。这就是你项目的 `.env`，第 4 部分的那个：里面已经有 `DB_USER`、`DB_PASSWORD`、`DB_NAME`、`NOMBRE_MAX_VILLAGES` 和 `JWT_SECRET`。在服务器上，这个文件里放的是生产环境的值，并且永远不会离开那台服务器。
+
+`${DB_USER:?message}` 让变量变成**必填**。缺少它，Compose 什么都不肯做：
+
+```text
+error while interpolating x-connexion-base.DB_USER: required variable DB_USER is missing a value: DB_USER manquant dans .env
+```
+
+立刻停下来，总好过 API 带着空密码启动。想用 `.env` 以外的文件，比如在你的电脑上使用生产环境的值：`docker compose --env-file production.env up -d`。
+
+第 1 至 6 行定义了一个**可复用的块**（YAML 锚点 `&connexion-base`，“数据库连接”），避免把连接参数写两遍：`*connexion-base` 在迁移里原样引用它，`<<: *connexion-base` 则把它和 API 自己的变量合并。名字以 `x-` 开头的内容会被 Compose 忽略：这正是为这类块预留的位置。
+
+注意 `DB_HOST: db`：在容器里，`localhost` 指的是**容器自己**，不是你的电脑。要连接数据库，API 使用的是**服务名**。
+
+### 网络
+
+Compose 为项目创建一个私有**网络**，并把所有服务接上去，每个服务都能通过名字访问：`db`、`redis`、`api`。所以 `DB_HOST: db` 和 `REDIS_HOST: redis` 能用，完全不需要知道任何 IP 地址。试验中我们停掉数据库后，API 报告了 `getaddrinfo ENOTFOUND db`：网络上已经没有 `db` 这个名字了。
+
+`ports` 把一个端口发布到**你的电脑上**：`"3000:3000"` 让 API 可以通过 `http://localhost:3000` 访问。这里发布数据库和 Redis 的端口，只是为了方便开发（`npm run start:dev` 和测试要从你的电脑上使用它们）。容器里的 API 则走私有网络：在服务器上，我们不会发布这些端口（e 节）。
+
+### 按正确的顺序启动
+
+单独的 `depends_on` 只等数据库容器**启动**，并不等 PostgreSQL 开始接受连接，而后者还要多花几秒。所以需要 **healthcheck**（健康检查）：Docker 在容器里定期执行的一条命令，用来了解它是否正常。
+
+- `pg_isready`（PostgreSQL 镜像自带）会告诉你数据库是否接受连接。`$$` 是转义后的 `$`：没有它，Compose 会去你的 `.env` 里找 `POSTGRES_USER` 变量，而不是让容器自己读取。
+- `redis-cli ping` 会回答 `PONG`。
+- 对 API，我们用 Node 自带的 `fetch` 调用它的健康检查路由：Alpine 镜像里没有 `curl`。`/sante/pret`（“健康/就绪”）路由会在 d 节出现。
+
+`condition` 则说明具体等什么：
+
+| 条件 | 等到…… |
+|---|---|
+| `service_started`（默认） | 容器已启动 |
+| `service_healthy` | 它的 healthcheck 成功 |
+| `service_completed_successfully` | 容器已**结束**，退出码为 `0` |
+
+最后一个就是为迁移准备的：一个容器执行完迁移就停止。如果某个迁移失败，退出码就不是 `0`，API 也就不会在不完整的数据库结构上启动。
+
+`restart: unless-stopped` 会在 API 自己停止（崩溃）时把它重新启动，除非是你主动停的。
+
+### 两个需要构建的服务
+
+`migrations` 和 `api` 都写了 `build: .`：Compose 会构建 b 节 Dockerfile 的镜像。第二次构建会从缓存里复用第一次的所有层。你可能会想只构建一个有名字的镜像（`image: loupgarou-api`），然后在 `migrations` 里复用它：但第一次启动时，Compose 会先尝试**下载**这个镜像，显示 `pull access denied for loupgarou-api, repository does not exist`，然后才去构建。写两个 `build: .` 就没有这种干扰信息了。
+
+## 启动
+
+```bash
+docker compose up -d --build
+docker compose ps -a --format 'table {{.Name}}\t{{.Status}}'
+```
+
+```text
+NAME                     STATUS
+loupgarou-api-1          Up 14 seconds (healthy)
+loupgarou-db-1           Up 20 seconds (healthy)
+loupgarou-migrations-1   Exited (0) 14 seconds ago
+loupgarou-redis-1        Up 20 seconds (healthy)
+```
+
+`--build` 会在代码有改动时重新构建镜像。前缀 `loupgarou-` 是项目目录的名字（这里是 `loupgarou`）。迁移执行完毕并以退出码 `0` 停止，API 的状态是 `healthy`。再次启动时，迁移只会说 `No migrations are pending`。
+
+`docker compose logs api` 显示 API 的日志，`docker compose down` 停止并删除容器（数据仍保留在卷里），而 `docker compose down -v` 会连卷一起删除，也就是删除数据库。
+
+开发的时候，你不需要容器里的 API：`docker compose up -d db redis` 只启动这两个服务，`npm run start:dev` 和以前一样能用。
+
+### 验证 Redis 的作用
+
+五次错误登录，重启一次 API，然后第六次登录：
+
+```bash
+docker compose restart api
+```
+
+```text
+{"statusCode":429,"message":"ThrottlerException: Too Many Requests",…}
+```
+
+API 刚刚重启过，第六次尝试仍然被拒绝：计数器在 Redis 里。`docker compose exec redis redis-cli keys '*'` 会显示 `limite:default:…` 这些键。
+
+有一个决定你要知道：如果 Redis 挂了，throttler 就没法计数，它保护的**所有**路由都会返回 `500`。我们停掉 Redis 验证过。这是一种取舍：宁可拒绝，也不无限制地放行。但健康检查路由不应该依赖它，d 节会解决这个问题。
+
+:::note[使用 Podman]
+文件是一样的。把 `docker compose` 换成 `podman compose`（第 5 部分 a 节）。这个项目只用 Docker 验证过：healthcheck 和 `depends_on` 条件的语法属于 Compose 规范，但真正执行它们的是随 Podman 安装的 compose 工具；用 `podman compose ps` 确认你的服务确实变成了 `healthy`。
+:::
+
+:::caution[相差两小时]
+同样的代码，在不同地方显示的时间可能不同。村庄的 `creeLe`（“创建于”）列（`@CreateDateColumn()`）类型是 `timestamp without time zone`：它不说明自己用的是哪个时区。PostgreSQL 往里写的是 UTC 时间；容器里的 Node（UTC 时区）读出来是对的，但如果 API 跑在一台设为巴黎时间的电脑上，夏天读出来就会差两小时（`11:07Z` 而不是 `13:07Z`）。`timestamptz` 类型（`@CreateDateColumn({ type: 'timestamptz' })`，并配上相应的迁移）能正确处理时区，在哪里得到的时间都一样。
+:::
+
+<Exercices partie={10} de={7} a={9}>
+
+<Exercice numero="10.7" titre="一条命令启动整个交易平台">
+给练习仓库的 `compose.yaml` 加上本节的 `redis`、`migrations` 和 `api` 服务，并针对交易平台调整（`NOMBRE_MAX_PRODUITS`、`JWT_REFRESH_SECRET`），使用练习 10.4 的镜像和练习 10.3 里修正过的 `data-source.ts`，同时保留用来创建 `marketplace_test` 的 `docker/initdb` 卷。运行 `docker compose up -d --build`：`docker compose ps -a` 应该显示 `api` 为 `healthy`（目前用练习 8.6 的 `/sante` 路由就够了：在 healthcheck 里把 `/sante/pret` 换成 `/sante`，到练习 10.10 再改回来），`migrations` 为 `Exited (0)`。用 `docker compose exec db psql -U marketplace -d marketplace -c '\dt'` 确认表已经存在，并确认第二次 `up -d` 之后，`docker compose logs migrations` 里出现 `No migrations are pending`。
+</Exercice>
+
+<Exercice numero="10.8" titre="共享的计数器">
+添加 `RedisModule` 和 `RedisThrottlerStorage`，并把 `REDIS_HOST` / `REDIS_PORT` 加入你的环境变量校验（以及 `.env.test`）。在滥用测试文件（练习 7.18）的每个测试之前加上 `await app.get<Redis>(REDIS).flushdb()`：先不加这一行，连续运行两次，记下第一次尝试收到的状态码。`flushdb` 会清空整个 Redis 数据库：只在测试用的 Redis 上运行它，绝不要在开发用的 Redis 上运行。然后用 Compose：五次错误登录（`401`），`docker compose restart api`，第六次应该返回 `429`。
+</Exercice>
+
+<Exercice numero="10.9" titre="故意搞坏它">
+三种故障，记录三个观察结果。从 `.env` 里去掉 `JWT_SECRET`，然后运行 `docker compose up -d`：显示什么消息，哪个服务启动了？把它放回去，再运行 `docker compose kill db`：过多久 `docker compose ps` 才把 API 显示为 `unhealthy`，它有没有被重启？运行 `docker compose start db`：它会自己恢复成 `healthy` 吗？最后，通过容器里的 API 创建一个订单，再从你电脑上的 `npm run start:dev` 读取它的 `dateCommande`（“下单日期”，练习 5.12，`@CreateDateColumn()`）：时间有差别吗，差别从哪里来？
+</Exercice>
+
+</Exercices>

@@ -39,7 +39,7 @@ volumes:
   donnees-postgres:
 ```
 
-The full image name (`docker.io/library/…`) keeps Podman from asking you which registry to look in; Docker accepts it too. The `volumes` entry keeps the data even if you delete the container: without it, everything would be lost every time you stopped it. Start the database in the background:
+The full image name (`docker.io/library/…`) keeps Podman from asking you which registry to look in; Docker accepts it too. The `volumes` entry keeps the data even if you delete the container: without it, everything would be lost along with the container. Start the database in the background:
 
 ```bash
 docker compose up -d

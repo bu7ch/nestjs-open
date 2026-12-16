@@ -286,7 +286,7 @@ The file is the same. Replace `docker compose` with `podman compose` (part 5, se
 :::
 
 :::caution[A two-hour gap]
-The same code does not show the same time everywhere. A village's `creeLe` column (the creation date, `@CreateDateColumn()`) is of type `timestamp without time zone`: it does not say which time zone it is written in. PostgreSQL writes UTC time into it; read by Node in the container (UTC time zone), it is correct, but read by your API launched on a machine set to Paris time, it is off by two hours in summer (`11:07Z` instead of `13:07Z`). The `timestamptz` type (`@CreateDateColumn({ type: 'timestamptz' })`, with its migration) records the time zone, and gives the same time everywhere.
+The same code does not show the same time everywhere. A village's `creeLe` column (the creation date, `@CreateDateColumn()`) is of type `timestamp without time zone`: it does not say which time zone it is written in. PostgreSQL writes UTC time into it; read by Node in the container (UTC time zone), it is correct, but read by your API launched on a machine set to Paris time, it is off by two hours in summer (`11:07Z` instead of `13:07Z`). The `timestamptz` type (`@CreateDateColumn({ type: 'timestamptz' })`, with its migration) records a precise instant (PostgreSQL converts it to UTC), and gives the same time everywhere.
 :::
 
 <Exercices partie={10} de={7} a={9}>

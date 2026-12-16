@@ -1,0 +1,225 @@
+---
+title: "c · Paginar las listas"
+description: "Dividir una lista en páginas, devolver el total y saber cuándo es mejor una paginación por cursor."
+projet: loup-garou
+duree: 60
+prerequis: "Secciones a y b (documentación, versiones); parte 4 (validación); parte 5 (TypeORM)."
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`GET /api/villages` devuelve **todas** las aldeas. Con 25, nadie se queja. Con 100 000, la respuesta es enorme y lenta de fabricar, y el front-end solo muestra veinte. La **paginación** divide la lista: el cliente pide una página, con un tamaño, y recibe ese trozo más lo necesario para saber cuántos quedan.
+
+Gracias a la sección b, podemos cambiar la forma de la respuesta sin romper a nadie: todo lo que sigue vive en **`/v2/api/villages`**.
+
+## Los parámetros: `page` y `limite`
+
+```ts title="src/commun/pagination.dto.ts"
+export class PaginationDto {
+	@ApiPropertyOptional({ description: 'Numéro de la page, à partir de 1', minimum: 1, default: 1 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	page: number = 1;
+
+	@ApiPropertyOptional({ description: 'Nombre d\'éléments par page', minimum: 1, maximum: 100, default: 20 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	@Max(100)
+	limite: number = 20;
+}
+```
+
+Tres detalles importan:
+
+- **`@Type(() => Number)`.** En una URL, `?page=2` llega como el **texto** `"2"`. Sin esta línea, `@IsInt()` rechaza el valor, con un mensaje que desconcierta: la petición `page=2` falla con `page must not be less than 1` **y** `page must be an integer number`.
+- **Los valores por defecto** (`= 1`, `= 20`): un cliente que no envía nada recibe la primera página de veinte elementos.
+- **Un tope, `@Max(100)`.** Sin él, `?limite=1000000` recrea el problema que queríamos resolver. Por encima del tope, respondemos `400` en lugar de corregir en silencio: el cliente sabe enseguida que su petición se ha rechazado.
+
+## La forma de la respuesta
+
+Envolvemos los elementos y añadimos metadatos:
+
+```json
+{
+  "donnees": [ { "id": 11, "nom": "Brume" } ],
+  "meta": { "page": 2, "limite": 10, "total": 25, "totalPages": 3 }
+}
+```
+
+```ts title="src/commun/page.ts"
+export class MetaPage {
+	@ApiProperty({ example: 2 }) page: number;
+	@ApiProperty({ example: 20 }) limite: number;
+	@ApiProperty({ example: 57 }) total: number;
+	@ApiProperty({ example: 3 }) totalPages: number;
+}
+
+export interface Page<T> {
+	donnees: T[];
+	meta: MetaPage;
+}
+
+export function creerPage<T>(donnees: T[], total: number, page: number, limite: number): Page<T> {
+	return { donnees, meta: { page, limite, total, totalPages: Math.ceil(total / limite) } };
+}
+```
+
+El `total` permite mostrar «página 2 de 3» o desactivar el botón «siguiente». `Math.ceil` redondea hacia arriba: 57 elementos de 20 en 20 son 3 páginas (2,85 redondeado), y 60 elementos son exactamente 3.
+
+## La consulta
+
+TypeORM hace la división con `skip` (cuántos elementos saltar) y `take` (cuántos conservar), y `findAndCount` devuelve además el número total, en un solo método:
+
+```ts title="src/villages/villages.service.ts" {3,4,5}
+async lister({ page, limite }: PaginationDto) {
+	const [donnees, total] = await this.villages.findAndCount({
+		order: { creeLe: 'DESC', id: 'ASC' },
+		skip: (page - 1) * limite,
+		take: limite,
+	});
+	return creerPage(donnees, total, page, limite);
+}
+```
+
+- Línea 3: **el orden es indispensable.** Sin `ORDER BY`, SQL no garantiza ningún orden, y dos páginas consecutivas pueden solaparse o dejar huecos. El orden por `id` en segundo lugar sirve de **desempate**: dos aldeas creadas en el mismo segundo tendrán siempre el mismo orden entre sí.
+- Líneas 4 y 5: la página 1 salta 0 elementos, la página 3 salta `2 × limite`.
+
+```ts title="src/villages/villages.controller.ts"
+@Version('2')
+@Get()
+@ApiOperation({ summary: 'Liste les villages, paginés' })
+@ApiPage(VillageReponseDto)
+lister(@Query() pagination: PaginationDto) {
+	return this.service.lister(pagination);
+}
+```
+
+`@Query()` con una clase: el `ValidationPipe` (parte 4) transforma y valida los parámetros igual que hace con el cuerpo de una petición. Tu `@Query()` recibe entonces un objeto con `page` y `limite` **como números**, valores por defecto incluidos, aunque tu `ValidationPipe` no tenga la opción `transform: true` (lo hemos comprobado con la configuración de la parte 6: `whitelist` y `forbidNonWhitelisted`). Gracias a `whitelist` y `forbidNonWhitelisted`, un parámetro desconocido (`?colonne=x`) se rechaza con `property colonne should not exist`.
+
+### Documentar una respuesta genérica
+
+`@ApiOkResponse({ type: Page<VillageReponseDto> })` es imposible: TypeScript borra los tipos genéricos en tiempo de ejecución, y Swagger no puede leer `<VillageReponseDto>`. Así que construimos el esquema a mano, en un decorador reutilizable:
+
+```ts title="src/commun/page.ts" {3,8,9}
+export const ApiPage = <M extends Type<unknown>>(modele: M) =>
+	applyDecorators(
+		ApiExtraModels(MetaPage, modele),
+		ApiOkResponse({
+			schema: {
+				required: ['donnees', 'meta'],
+				properties: {
+					donnees: { type: 'array', items: { $ref: getSchemaPath(modele) } },
+					meta: { $ref: getSchemaPath(MetaPage) },
+				},
+			},
+		}),
+	);
+```
+
+`ApiExtraModels` (línea 3) no es opcional. Sin él, `getSchemaPath` sí escribe una referencia `#/components/schemas/Item`, pero el esquema `Item` **nunca se añade** al documento: la referencia apunta al vacío (medido: `components.schemas` se queda vacío). En ese caso, las herramientas que generan código cliente a partir del archivo fallan, mientras que Swagger UI se muestra sin ningún error visible.
+
+## Lo que hace una página fuera de rango
+
+¿Qué devuelve `?page=99` con 25 elementos? Se puede elegir. Aquí: **`200` y una lista vacía**, con el `meta` correcto (`total: 25`). Una página vacía no es un error, es una respuesta exacta: no hay nada en ese lugar. Así evitamos también que un cliente que elimina elementos entre dos llamadas reciba de pronto un `404`. Para los valores imposibles (`page=0`, `limite=101`, `limite=2.5`, `page=abc`), es `400`.
+
+## Cuando la paginación por páginas ya no basta
+
+La paginación por número de página tiene dos defectos, que hemos medido:
+
+**1. Los datos se mueven entre dos páginas.** El cliente lee la página 1 (las diez aldeas más recientes), luego alguien crea una aldea, y luego el cliente lee la página 2. Todo se ha desplazado un puesto: el último elemento de la página 1 aparece ahora **el primero** de la página 2, y el cliente lo ve dos veces. Con los identificadores del 25 al 16 en la página 1, añadir la aldea 26 hace que la página 2 empiece por la 16.
+
+**2. Saltar elementos tiene un coste.** `OFFSET` obliga a la base de datos a recorrer y luego descartar todos los elementos saltados. Con 300 000 aldeas, leer la página que empieza en el elemento 290 000 tardó unos 12 ms, frente a 1 ms para la primera página. Aquí es poco; crece con la profundidad y con el tamaño de la tabla.
+
+La **paginación por cursor** (o «keyset») resuelve los dos: en lugar de decir «salta 290 000 elementos», el cliente dice «dame lo que viene **después** del elemento 290 000».
+
+```ts title="src/commun/curseur.dto.ts"
+export class CurseurDto {
+	@ApiPropertyOptional({ description: 'Identifiant du dernier élément déjà reçu (0 pour commencer)', minimum: 0, default: 0 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(0)
+	apres: number = 0;
+
+	@ApiPropertyOptional({ minimum: 1, maximum: 100, default: 20 })
+	@Type(() => Number)
+	@IsInt()
+	@Min(1)
+	@Max(100)
+	limite: number = 20;
+}
+```
+
+```ts title="src/villages/villages.service.ts" {2,5}
+async apresCurseur(apres: number, limite: number) {
+	const lignes = await this.villages.find({ where: { id: MoreThan(apres) }, order: { id: 'ASC' }, take: limite + 1 });
+	const suite = lignes.length > limite;
+	const donnees = suite ? lignes.slice(0, limite) : lignes;
+	return { donnees, curseurSuivant: suite ? donnees[donnees.length - 1]!.id : null };
+}
+```
+
+- Línea 2: pedimos **un elemento de más** (`limite + 1`). Si está, quedan elementos después de esta página; si no, es la última. No hace falta una consulta para contar.
+- Línea 5: `curseurSuivant` («cursor siguiente») es el identificador del último elemento devuelto, que el cliente reenviará en `?apres=` («después»). `null` significa «fin».
+
+Tenemos una clase `CurseurDto` separada en lugar de reutilizar `PaginationDto`: escribir `@Query() { limite }: PaginationDto` junto a un `@Query('apres')` hace fallar la petición con `property apres should not exist`, porque `PaginationDto` recibe **todos** los parámetros de la URL, y `apres` no está declarado en él.
+
+La contrapartida: no hay `total`, no se puede ir directamente a la «página 7», y el orden debe apoyarse en una columna de valores únicos (aquí, el identificador). Es la herramienta adecuada para una lista con desplazamiento continuo; las páginas numeradas siguen siendo la herramienta adecuada para una tabla que se va consultando. Las dos se prueban:
+
+```ts title="test/villages.e2e-spec.ts"
+it('page 3 de 10 : les 5 derniers, avec le bon meta', async () => {
+	const r = await http().get('/v2/api/villages?limite=10&page=3').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toHaveLength(5);
+	expect(r.body.meta).toEqual({ page: 3, limite: 10, total: 25, totalPages: 3 });
+});
+
+it('page au-delà de la fin : 200 et liste vide', async () => {
+	const r = await http().get('/v2/api/villages?page=99').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([]);
+	expect(r.body.meta.total).toBe(25);
+});
+
+it.each(['page=0', 'page=abc', 'limite=0', 'limite=101', 'limite=2.5', 'inconnu=1'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+
+it('un ajout entre deux pages fait répéter un élément, mais pas avec le curseur', async () => {
+	// … orden descendente, un solo duplicado con las páginas; ninguno con el cursor
+});
+
+it('curseur : parcourt tout sans doublon ni oubli', async () => {
+	const vus: number[] = [];
+	let apres = 0;
+	for (let tour = 0; tour < 10; tour++) {
+		const r = await http().get(`/v2/api/villages/curseur?apres=${apres}&limite=10`).set('Authorization', entete).expect(200);
+		vus.push(...r.body.donnees.map((v: { id: number }) => v.id));
+		if (r.body.curseurSuivant === null) break;
+		apres = r.body.curseurSuivant;
+	}
+	expect(vus).toHaveLength(25);
+	expect(new Set(vus).size).toBe(25);
+});
+```
+
+Y un test unitario para la pequeña función `creerPage` («crear página»), sin ninguna base de datos: 57 elementos de 20 en 20 dan 3 páginas, 60 de 20 en 20 también, y un total de 0 da 0 páginas.
+
+<Exercices partie={9} de={7} a={9}>
+
+<Exercice numero="9.7" titre="Paginar el catálogo">
+Añade `PaginationDto`, `creerPage` y `ApiPage` a tu marketplace, y convierte `GET /v2/api/produits` en una lista paginada (`page`, `limite`, tope de 100). Escribe los tests de extremo a extremo: la página 3 de una lista de 25 productos de 10 en 10, una página fuera de rango (`200` y lista vacía) y los valores rechazados (`page=0`, `limite=101`, `page=abc`). Si un interceptor de la parte 8 transforma tus respuestas, comprueba que sabe tratar la página: el del 8.11 debe ocultar `prixAchat` dentro de `donnees` («datos»; antes recibía un array, ahora recibe una página); si no, el campo se filtra en la v2. Con el envoltorio `{ "data": … }` del 8.13, la página llega dentro de `data` (`reponse.body.data.donnees`): documéntala también en `ApiPage`, rodeando el esquema con un `properties: { data: … }`.
+</Exercice>
+
+<Exercice numero="9.8" titre="La trampa de @Type">
+Quita `@Type(() => Number)` de tu `PaginationDto` y anota el mensaje de error exacto que recibe `?page=2`. Vuelve a ponerlo. Después quita `ApiExtraModels` de `ApiPage` y mira `/docs-json`: ¿qué pasa con `components.schemas`? Escribe un test que lo habría detectado.
+</Exercice>
+
+<Exercice numero="9.9" titre="El cursor">
+Añade `GET /v2/api/produits/curseur` (parámetros `apres` y `limite`, respuesta `{ donnees, curseurSuivant }`). Declara la ruta **antes** de `GET /api/produits/:id`; si no, `curseur` se toma por un identificador. Escribe un test que recorra 25 productos de 10 en 10 sin duplicados ni omisiones, y un test que demuestre que un producto añadido entre dos páginas numeradas, ordenadas por identificador descendente, provoca un duplicado, mientras que el cursor no produce ninguno.
+</Exercice>
+
+</Exercices>

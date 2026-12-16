@@ -22,11 +22,11 @@ Ce qu'un tutoriel NestJS gratuit voisin (documentation officielle, blog, autre c
 
 - **Tout est vérifié avant d'être écrit.** Chaque exemple du cours a réellement tourné (sandbox, tests, parfois Docker/PostgreSQL/Redis) avant publication. Les exercices ont leurs propres tests, vérifiés par CI dans un dépôt séparé (`nestjs-open-exercices`).
 - **Deux histoires jamais mélangées.** Le fil rouge Loup-Garou (dans le texte du cours) et la marketplace B2B (dans les exercices) utilisent les mêmes notions sur des domaines différents : impossible de copier-coller la solution, il faut comprendre pour transposer.
-- **Gratuit et en français, sans compromis de contenu.** Contenu complet, de la partie 0 à la partie 12 (mise en production incluse), en français d'abord (avec repli anglais), sans paywall ni partie tronquée réservée à une version payante.
+- **Gratuit et en français, sans compromis de contenu.** Contenu complet, de la partie 0 à la partie 12 (mise en production incluse), en français d'abord (traduit en anglais, espagnol, allemand, coréen et chinois simplifié), sans paywall ni partie tronquée réservée à une version payante.
 
 ## Operating Context
 
-- Site statique Astro/Starlight, français à la racine (`/`), anglais sous `/en/` (une page absente en anglais retombe sur le français, avec un bandeau).
+- Site statique Astro/Starlight, français à la racine (`/`), les cinq traductions sous `/en/`, `/es/`, `/de/`, `/ko/` et `/zh/` (liste dans `src/langues.mjs`).
 - Chaque partie est un dossier `partie-N/`, divisé en sections (a, b, c…) qui se terminent le plus souvent par des exercices numérotés (ex. 8.5, 8.6).
 - Deux projets fil rouge avancent en parallèle de la partie 3 à la partie 11 : le Loup-Garou (texte) et la marketplace B2B (exercices). La partie 12 contient leurs versions complètes (microservices, Kafka, Kubernetes…).
 - Un second dépôt public, `nestjs-open-exercices`, fournit un projet NestJS vide et des tests par partie (`npm run test:partie-N`) que l'apprenant fork et vérifie lui-même, avec des solutions de référence validées par CI.
@@ -38,7 +38,7 @@ Ce qu'un tutoriel NestJS gratuit voisin (documentation officielle, blog, autre c
 - Progression stockée en `localStorage`, une clé par numéro d'exercice ; lecture/écriture protégées (`try/catch`), le site reste fonctionnel sans stockage disponible.
 - Structure de données existante à réutiliser pour tout nouveau modèle de progression : `data-totaux` (total d'exercices requis par partie, bonus exclus) et `faitsParPartie()` (exercices cochés par partie) dans `src/scripts/progression.ts` / `src/components/Sidebar.astro`.
 - Sections marquées `bonus: true` en frontmatter : leurs exercices comptent dans le total validé mais pas dans la complétion d'une partie.
-- Toute chaîne d'interface existe en français et en anglais (fichiers `src/content/i18n/{fr,en}.json`).
+- Toute chaîne d'interface existe dans les six langues (fichiers `src/content/i18n/*.json`).
 - Accessibilité déjà engagée : cibles tactiles ≥ 44px, contraste texte ≥ 4.5:1, vrais éléments sémantiques (`<button>`, `<a>`, `<label>`).
 - Jamais le nom « Thiercelieux » ni les illustrations du jeu commercial d'Asmodee : le Loup-Garou du cours reste le jeu traditionnel, générique.
 

@@ -1,0 +1,116 @@
+---
+title: "d · TypeScript：类与装饰器"
+description: "类、接口的实现，以及初识装饰器。"
+duree: 40
+prerequis: "c 节（TypeScript 基础）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+在进入 NestJS 之前，还有最后两个概念：类，以及在整个框架里与类形影不离的装饰器。我们会一步一步完善同一个例子，每一步给它加上一项能力。
+
+## 类
+
+类把数据和操作这些数据的函数放在一起。TypeScript 提供了一个很方便的简写：直接在构造函数的参数里声明属性并赋值。
+
+```ts
+class Village {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+}
+
+const luneRousse = new Village('Lune Rousse');
+luneRousse.ajouterJoueur('Clémence');
+luneRousse.joueurs; // ['Clémence']
+```
+
+`public nom: string` 一行做了三件事：声明属性、指定类型，并把构造函数收到的参数赋给它。没有这个简写，你就得在构造函数体里手动写 `this.nom = nom;`。
+
+## 实现接口
+
+类可以**实现**一个接口：这时 TypeScript 会检查它是否具备接口要求的所有字段和方法。我们给 `Village` 加上这项能力：
+
+```ts
+interface Presentable {
+	presenter(): string;
+}
+
+class Village implements Presentable {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+
+	presenter(): string {
+		return `${this.nom} (${this.joueurs.length} joueurs)`;
+	}
+}
+```
+
+如果你从类里删掉 `presenter()`，TypeScript 就会拒绝编译：它声称实现了这个接口，却不再符合接口的要求。
+
+## 装饰器
+
+**装饰器**是一个前面带 `@` 的函数，用在类、方法或属性上。它可以观察或修改被装饰的对象，而不用改动对象本身的代码。我们给 `Village` 加一个：
+
+```ts
+function Journal() {
+	return function (classe: any) {
+		console.log(`Classe chargée : ${classe.name}`);
+	};
+}
+
+@Journal()
+class Village implements Presentable {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+
+	presenter(): string {
+		return `${this.nom} (${this.joueurs.length} joueurs)`;
+	}
+}
+// 到这里就已经显示：Classe chargée : Village（“类已加载：Village”）
+
+new Village('Lune Rousse');
+```
+
+`Journal()`（“日志”）是一个**装饰器工厂**：它是一个函数，返回真正被应用的那个装饰器。所以你要写成带括号的 `@Journal()`，而不是 `@Journal`。
+
+注意注释所在的位置：消息在类被**声明**时就显示了，也就是文件加载的时候，而不是每次 `new Village(...)` 的时候。类装饰器观察的是类的声明，而不是之后创建的实例。
+
+装饰器是语言的一部分：上面的例子不需要在 `tsconfig.json` 里开启任何选项。不过 NestJS 在自己的配置里开启了两个选项：`experimentalDecorators` 和 `emitDecoratorMetadata`，好让它的装饰器能自动识别依赖的类型。用 NestJS CLI 创建的项目已经开启了它们，到时你什么都不用做。
+
+在真实的代码里，你不会见到这么简单的装饰器，但原理和你从第 3 部分起在 NestJS 中看到的完全一样：`@Controller('api/villages')` 和 `@Injectable()` 都是装饰器，只是更复杂一些。框架读取它们，就知道该如何组装你的应用。
+
+<Exercices partie={1} de={12} a={14}>
+
+<Exercice numero="1.12" titre="玩家类">
+写一个接口 `JoueurDonnees`（“玩家数据”），包含 `pseudo: string` 和 `role: string | null`。然后写一个实现它的类 `Joueur`（“玩家”），用构造函数属性（`public` 简写）声明 `pseudo` 和 `role`，并加上一个方法 `estVivant(): boolean`（“是否存活”），返回 `true`（目前所有玩家都活着）。
+</Exercice>
+
+<Exercice numero="1.13" titre="使用装饰器">
+把课文里的装饰器 `Journal()` 用在上一个练习的 `Joueur` 类上。在控制台里确认：文件一运行，消息就会显示，甚至在创建实例之前。
+</Exercice>
+
+<Exercice numero="1.14" titre="写一个自己的装饰器">
+轮到你仿照 `Journal()` 写一个装饰器了。写出 `Horodate()`（“加时间戳”），它在类被声明时显示 `Déclarée à`（“声明于”），后面跟上时间（`new Date().toLocaleTimeString()`）。把它和 `@Journal()` 一起用在 `Joueur` 类上：同一个类完全可以叠加多个装饰器。
+</Exercice>
+
+</Exercices>

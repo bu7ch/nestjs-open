@@ -150,7 +150,7 @@ export class PhasesProcessor extends WorkerHost {
 
 La première version de ce code utilisait le même identifiant pour toutes les fins de phase d'un village. Le test « la fin de la nuit est programmée » a échoué : le seul job trouvé sous cet identifiant était celui du jour, en train de se terminer, et aucune fin de nuit n'avait été ajoutée. La raison : ligne 26, le job qui termine le jour est **encore en cours** quand il programme la fin de la nuit. Son identifiant est donc déjà dans la file, et `add` n'ajoute rien (dernière ligne du tableau). D'où un identifiant par phase : `fin-jour-12`, puis `fin-nuit-12`.
 
-Et `removeOnComplete: true` (ligne 18 du service) n'est pas un détail de rangement. Sans lui, un job terminé **reste** dans Redis avec son identifiant. On l'a mesuré avec des phases de 150 ms : le village bascule deux fois (nuit, puis jour), puis **plus jamais**, car le troisième `fin-jour-12` rencontre le premier, terminé mais toujours là. Avec `removeOnComplete: true`, le même essai enchaîne les phases sans fin.
+Et `removeOnComplete: true` (ligne 18 du service) n'est pas un détail de rangement. Sans lui, un job terminé **reste** dans Redis avec son identifiant. On l'a mesuré avec des phases de 150 ms : le village bascule deux fois (nuit, puis jour), puis **plus jamais**, car le deuxième `fin-jour-12` rencontre le premier, terminé mais toujours là. Avec `removeOnComplete: true`, le même essai enchaîne les phases sans fin.
 
 ## Annuler, reprogrammer
 

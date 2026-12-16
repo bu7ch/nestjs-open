@@ -1,0 +1,100 @@
+---
+title: "f · Zwischenstand: Quiz"
+description: "Dreizehn Fragen, um vor dem Bonusprojekt zu prüfen, was du aus den Teilen 0 bis 4 behalten hast."
+duree: 15
+prerequis: "Die Teile 0 bis 4."
+sidebar:
+  order: 6
+---
+
+Du hast das Web, JavaScript und TypeScript, einen selbst gebauten Node-Server, Express und dann deine ersten Schritte mit NestJS und der Validierung hinter dir. Bevor es mit dem Bonusprojekt weitergeht, kommen dreizehn Fragen, um zu prüfen, was hängen geblieben ist. Versuche zu antworten, bevor du die jeweilige Lösung aufklappst.
+
+## Teil 0 – Grundlagen des Webs
+
+<details>
+<summary><strong>1.</strong> Dein Browser schickt <code>GET /api/villages</code>, und der Server bearbeitet die Anfrage ohne Probleme. Welchen HTTP-Statuscode bekommt der Browser?</summary>
+
+`200`. Das ist der allgemeine Code für Erfolg – im Kurs begegnen dir später noch andere (`201` beim Erstellen, `400` bei einer ungültigen Anfrage, `404`, wenn die Ressource nicht existiert).
+</details>
+
+<details>
+<summary><strong>2.</strong> Eine Methode eines NestJS-Controllers gibt <code>\{ id, phase: 'nuit', tour: 3 \}</code> zurück. Was muss dein Code tun, damit das als JSON an den Client geht?</summary>
+
+Nichts weiter: NestJS wandelt jedes JavaScript-Objekt, das eine Controller-Methode zurückgibt, automatisch in JSON um.
+</details>
+
+## Teil 1 – JavaScript und TypeScript
+
+<details>
+<summary><strong>3.</strong> Was ist der Unterschied zwischen <code>let</code> und <code>const</code>?</summary>
+
+`const` verhindert, dass du der Variable etwas Neues zuweist (`x = autreChose` wird abgelehnt), `let` erlaubt es. Keines von beiden macht ein Objekt oder Array unveränderlich: <code>const village = \{ nom: 'A' \}; village.nom = 'B'</code> ist völlig gültig.
+</details>
+
+<details>
+<summary><strong>4.</strong> Du wartest auf drei unabhängige Anfragen mit drei <code>await</code> hintereinander statt mit <code>Promise.all</code>. Was ist die Folge?</summary>
+
+Die drei Anfragen laufen nacheinander, statt gleichzeitig loszugehen – dein Code wartet bis zu dreimal so lange wie nötig, ohne dass dich irgendein Fehler darauf hinweist.
+</details>
+
+<details>
+<summary><strong>5.</strong> Wozu dient ein TypeScript-<code>interface</code> wie <code>interface Joueur \{ pseudo: string; role: Role \}</code>?</summary>
+
+Es beschreibt, welche Form ein Objekt haben muss – aber nur beim Kompilieren. Es erzeugt keinen Code, prüft zur Laufzeit nichts und kann deshalb nie eine echte Validierung wie in Teil 4 ersetzen.
+</details>
+
+<details>
+<summary><strong>6.</strong> Wird ein Klassen-Decorator wie <code>@Journal()</code> (Teil 1, Abschnitt d) ausgeführt, wenn die Klasse deklariert wird, oder jedes Mal, wenn du mit <code>new</code> eine Instanz erzeugst?</summary>
+
+Bei der **Deklaration** – ein einziges Mal, beim Laden der Datei. `@Controller(...)` und `@Injectable()` folgen genau demselben Prinzip: NestJS liest sie, um deine Anwendung zusammenzusetzen, nicht bei jeder Anfrage.
+</details>
+
+## Teil 2 – Node.js und Express
+
+<details>
+<summary><strong>7.</strong> Was ist der Unterschied zwischen <code>app.use(middleware)</code> und <code>app.get(chemin, gestionnaire)</code>?</summary>
+
+`app.use` gilt für **alle** Anfragen, in der Reihenfolge, in der du es hinzufügst. `app.get` antwortet nur auf eine bestimmte Route, und zwar bei `GET`.
+</details>
+
+<details>
+<summary><strong>8.</strong> Eine Express-Middleware vergisst, <code>next()</code> aufzurufen, und antwortet auch selbst nicht. Was passiert?</summary>
+
+Die Anfrage bleibt für immer hängen: Der Client hat nichts zurückbekommen, und niemand hat an die nächste Middleware oder Route übergeben.
+</details>
+
+## Teil 3 – Erste Schritte mit NestJS
+
+<details>
+<summary><strong>9.</strong> Wozu dient <code>exports</code> in <code>@Module(\{ controllers: [...], providers: [VillagesService], exports: [VillagesService] \})</code>?</summary>
+
+Ohne diese Angabe bleibt `VillagesService` außerhalb seines eigenen Moduls unsichtbar – selbst ein Modul, das es unter `imports` einträgt, könnte den Service nicht injizieren. `exports` macht ihn für die anderen Module verfügbar.
+</details>
+
+<details>
+<summary><strong>10.</strong> <code>VillagesController</code> bekommt <code>VillagesService</code> über seinen Konstruktor. Wer ruft eigentlich <code>new VillagesService()</code> auf?</summary>
+
+NestJS selbst – niemals du. Das ist das Prinzip der Dependency Injection: Du deklarierst, was deine Klasse braucht, und das Framework kümmert sich darum, es zu erzeugen und bereitzustellen.
+</details>
+
+## Teil 4 – Daten validieren
+
+<details>
+<summary><strong>11.</strong> Dein DTO hat <code>@IsInt() @Min(3) nombreDeJoueurs: number</code>, aber du bekommst sogar mit <code>nombreDeJoueurs: 1</code> immer noch ein <code>201</code>. Was hast du wahrscheinlich vergessen?</summary>
+
+`app.useGlobalPipes(new ValidationPipe())` in `main.ts` zu aktivieren. Die Decorators beschreiben die Regeln; ohne `ValidationPipe` setzt sie zur Laufzeit niemand durch.
+</details>
+
+<details>
+<summary><strong>12.</strong> Was ändert <code>forbidNonWhitelisted: true</code> gegenüber <code>whitelist: true</code> allein?</summary>
+
+`whitelist: true` allein entfernt stillschweigend alle Felder, die nicht im DTO stehen. Mit `forbidNonWhitelisted: true` lassen diese überzähligen Felder die Anfrage mit einem `400` scheitern, statt kommentarlos ignoriert zu werden.
+</details>
+
+<details>
+<summary><strong>13.</strong> Warum solltest du die Umgebungsvariablen beim Start validieren (mit <code>validate</code> in <code>ConfigModule.forRoot</code>), statt <code>ConfigService.get('NOMBRE_MAX_VILLAGES')</code> einfach <code>undefined</code> zurückgeben zu lassen?</summary>
+
+Eine unvollständige `.env` führt sonst erst viel später zum Absturz, nämlich dort, wo der fehlende Wert zum ersten Mal gebraucht wird – womöglich mitten in der Anfrage eines echten Nutzers. Validierst du beim Start, scheitert die Anwendung sofort, mit einer Meldung, die die betroffene Variable nennt.
+</details>
+
+Wenn dir die meisten Antworten vertraut vorkamen, ist das folgende Bonusprojekt genau das Richtige für dich: eine kleine API rund um Basketball in der NBA, die du mit genau dem baust, was du gerade wiederholt hast.

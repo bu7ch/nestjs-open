@@ -1,0 +1,123 @@
+---
+title: "a · El módulo http nativo"
+description: "Un servidor HTTP sin ninguna dependencia, con el módulo http de Node."
+duree: 40
+prerequis: "Parte 1 terminada: JavaScript moderno, lo asíncrono y TypeScript básico."
+exercices: 4
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Node.js incluye un módulo `http`, sin nada que instalar, capaz de hacer funcionar un servidor. Es de bajo nivel (ya verás por qué nadie se queda ahí), pero entender esta capa ayuda a entender todo lo que se construye encima, incluidos Express y NestJS.
+
+## Un primer servidor
+
+```js title="serveur.mjs"
+import { createServer } from 'node:http';
+
+const serveur = createServer((req, res) => {
+	res.writeHead(200, { 'Content-Type': 'text/plain' });
+	res.end('Bonjour, NestJS Open !');
+});
+
+serveur.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+`createServer` recibe una función que se llama en **cada petición**, con dos objetos: `req` (la petición) y `res` (la respuesta, que construyes tú). `res.writeHead(statut, en-têtes)` (código de estado, encabezados) fija el código de estado y los encabezados; `res.end(corps)` (cuerpo) envía la respuesta y termina el intercambio. Ejecuta este archivo con `node serveur.mjs` y luego visita `http://localhost:3000` en tu navegador, o en otra terminal:
+
+```bash
+curl http://localhost:3000
+```
+
+## Enrutar a mano
+
+Nada dirige automáticamente una petición hacia el código correcto: te toca a ti leer `req.method` y `req.url`.
+
+```js title="serveur.mjs" {6-10,12-15}
+import { createServer } from 'node:http';
+
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+const serveur = createServer((req, res) => {
+	if (req.method === 'GET' && req.url === '/api/villages') {
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify(villages));
+		return;
+	}
+
+	res.writeHead(404, { 'Content-Type': 'application/json' });
+	res.end(JSON.stringify({ message: 'Route inconnue' }));
+});
+
+serveur.listen(3000);
+```
+
+Imagina este `if` repetido para diez rutas: es ilegible, y fácil de romper al añadir la undécima. Ten presente esta molestia para la sección c.
+
+## Leer la URL
+
+`req.url` es una simple cadena (`/api/villages/1?tri=nom`), sin dividir. La clase nativa `URL` te ayuda a extraer sus partes:
+
+```js
+const url = new URL(req.url, 'http://localhost');
+url.pathname; // '/api/villages/1'
+url.searchParams.get('tri'); // 'nom'
+```
+
+Si hay un identificador en la ruta (`/api/villages/1`), tienes que separarlo tú mismo; Express lo hará por ti en la sección c:
+
+```js
+const segments = url.pathname.split('/'); // ['', 'api', 'villages', '1']
+const id = segments.at(-1); // '1'
+```
+
+## Leer el cuerpo de una petición
+
+A diferencia de `req.url`, el **cuerpo** de una petición POST no llega de golpe: llega por fragmentos (unos `Buffer`), en un flujo. Hay que acumularlos antes de poder leerlos.
+
+```js
+function lireCorps(req) {
+	return new Promise((resolve, reject) => {
+		let donnees = '';
+		req.on('data', (morceau) => (donnees += morceau));
+		req.on('end', () => resolve(donnees));
+		req.on('error', reject);
+	});
+}
+```
+
+`lireCorps` (leer el cuerpo) devuelve una promesa: puedes usarla con `await` y luego pasar la cadena obtenida a `JSON.parse`.
+
+<Exercices partie={2} de={1} a={4}>
+
+<Exercice numero="2.1" titre="Un servidor mínimo">
+Escribe `serveur.mjs`: un servidor que responde `Bonjour !` («¡Hola!») en texto plano, en cualquier URL. Ejecútalo y luego comprueba con `curl http://localhost:3000`.
+</Exercice>
+
+<Exercice numero="2.2" titre="Enrutar dos rutas">
+Añade una ruta `GET /api/villages` que devuelva un array de aldeas en JSON (al menos `id` y `nom`, el nombre). Cualquier otra petición debe devolver un código de estado `404` con `{ "message": "Route inconnue" }` («Ruta desconocida»), también en JSON.
+</Exercice>
+
+<Exercice numero="2.3" titre="Una aldea concreta y un orden">
+Añade `GET /api/villages/:id` (extrae `id` de `req.url`): devuelve la aldea correspondiente, o `404` si ninguna coincide. Añade también soporte para `?tri=nom` en `GET /api/villages`, que ordena el array devuelto alfabéticamente por nombre.
+</Exercice>
+
+<Exercice numero="2.4" titre="Crear una aldea">
+Añade `POST /api/villages`: lee el cuerpo de la petición con `lireCorps` (más arriba), analízalo como JSON, añade la nueva aldea al array en memoria y devuélvela con un código de estado `201`. Comprueba con:
+
+```bash
+curl -X POST http://localhost:3000/api/villages \
+	-H "Content-Type: application/json" \
+	-d '{"id":"3","nom":"Clairval"}'
+```
+</Exercice>
+
+</Exercices>

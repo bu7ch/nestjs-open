@@ -1,0 +1,100 @@
+---
+title: "f · 阶段小结：测验"
+description: "十三道题，在选学项目之前检查你从第 0 到第 4 部分记住了多少。"
+duree: 15
+prerequis: "第 0 到第 4 部分。"
+sidebar:
+  order: 6
+---
+
+你已经学过了 Web、JavaScript 和 TypeScript、手写的 Node 服务器、Express，还有 NestJS 入门和数据校验。在接下来的选学项目之前，用十三道题看看你记住了什么。先自己试着回答，再展开答案。
+
+## 第 0 部分：Web 基础
+
+<details>
+<summary><strong>1.</strong> 你的浏览器发送 <code>GET /api/villages</code>，服务器顺利处理了请求。浏览器会收到哪个 HTTP 状态码？</summary>
+
+`200`。这是表示成功的通用状态码。在课程后面你还会遇到其他的（创建成功是 `201`，请求无效是 `400`，资源不存在是 `404`）。
+</details>
+
+<details>
+<summary><strong>2.</strong> 一个 NestJS 控制器方法返回 <code>\{ id, phase: 'nuit', tour: 3 \}</code>。要把它以 JSON 发给客户端，你的代码还需要做什么？</summary>
+
+什么都不用做：控制器方法返回的任何 JavaScript 对象，NestJS 都会自动序列化成 JSON。
+</details>
+
+## 第 1 部分：JavaScript 与 TypeScript
+
+<details>
+<summary><strong>3.</strong> <code>let</code> 和 <code>const</code> 有什么区别？</summary>
+
+`const` 禁止给变量重新赋值（`x = autreChose` 会被拒绝，`autreChose` 意为“别的东西”），`let` 则允许。两者都不会让对象或数组变得不可变：<code>const village = \{ nom: 'A' \}; village.nom = 'B'</code> 完全合法。
+</details>
+
+<details>
+<summary><strong>4.</strong> 你连着用三个 <code>await</code> 等待三个互不依赖的请求，而没有用 <code>Promise.all</code>。后果是什么？</summary>
+
+三个请求会一个接一个地执行，而不是同时发出。你的代码等待的时间大约是必要时间的三倍，而且没有任何错误来提醒你。
+</details>
+
+<details>
+<summary><strong>5.</strong> 像 <code>interface Joueur \{ pseudo: string; role: Role \}</code> 这样的 TypeScript <code>interface</code> 有什么用？</summary>
+
+它描述一个对象应有的形状，但只在编译时起作用。它不生成任何代码，运行时也不做任何检查，所以永远不能代替第 4 部分那样的真正校验。
+</details>
+
+<details>
+<summary><strong>6.</strong> 像 <code>@Journal()</code>（第 1 部分 d 节）这样的类装饰器，是在声明类时执行，还是每次用 <code>new</code> 创建实例时执行？</summary>
+
+在**声明**类的时候，只执行一次，也就是文件加载时。`@Controller(...)` 和 `@Injectable()` 的原理完全相同：NestJS 读取它们是为了组装你的应用，而不是每次请求都读取。
+</details>
+
+## 第 2 部分：Node.js 与 Express
+
+<details>
+<summary><strong>7.</strong> <code>app.use(middleware)</code> 和 <code>app.get(chemin, gestionnaire)</code> 有什么区别？</summary>
+
+`app.use` 按添加的顺序，对**所有**请求生效。`app.get` 只响应某个特定路由的 `GET` 请求。
+</details>
+
+<details>
+<summary><strong>8.</strong> 一个 Express 中间件忘了调用 <code>next()</code>，自己也没有返回响应。会发生什么？</summary>
+
+请求会一直卡住：没有任何内容返回给客户端，控制权也没有交给下一个中间件或路由。
+</details>
+
+## 第 3 部分：NestJS 入门
+
+<details>
+<summary><strong>9.</strong> 在 <code>@Module(\{ controllers: [...], providers: [VillagesService], exports: [VillagesService] \})</code> 中，<code>exports</code> 有什么用？</summary>
+
+没有它，`VillagesService` 在自己的模块之外就不可见：即使另一个模块在 `imports` 中导入了这个模块，也无法注入它。`exports` 让其他模块也能使用它。
+</details>
+
+<details>
+<summary><strong>10.</strong> <code>VillagesController</code> 通过构造函数接收 <code>VillagesService</code>。真正调用 <code>new VillagesService()</code> 的是谁？</summary>
+
+是 NestJS 自己，绝不是你。这就是依赖注入的原理：你声明这个类需要什么，框架负责创建并提供给它。
+</details>
+
+## 第 4 部分：校验数据
+
+<details>
+<summary><strong>11.</strong> 你的 DTO 里明明有 <code>@IsInt() @Min(3) nombreDeJoueurs: number</code>，但即使发送 <code>nombreDeJoueurs: 1</code>，得到的仍然是 <code>201</code>。你很可能忘了什么？</summary>
+
+忘了在 `main.ts` 中启用 `app.useGlobalPipes(new ValidationPipe())`。装饰器只是描述规则；没有 `ValidationPipe`，运行时就没有人去执行它们。
+</details>
+
+<details>
+<summary><strong>12.</strong> 与单独使用 <code>whitelist: true</code> 相比，加上 <code>forbidNonWhitelisted: true</code> 有什么不同？</summary>
+
+单独使用 `whitelist: true` 会悄悄去掉 DTO 中没有的字段。加上 `forbidNonWhitelisted: true` 后，这些多余的字段会让请求以 `400` 失败，而不是在没有任何提示的情况下被忽略。
+</details>
+
+<details>
+<summary><strong>13.</strong> 为什么要在启动时校验环境变量（用 <code>ConfigModule.forRoot</code> 的 <code>validate</code>），而不是任由 <code>ConfigService.get('NOMBRE_MAX_VILLAGES')</code> 返回 <code>undefined</code>？</summary>
+
+否则，不完整的 `.env` 会拖到很久以后，在第一次用到缺失的值时才出错，而且可能正好是在处理真实用户的请求时。在启动时校验会让它立刻失败，并在错误信息里指出是哪个变量有问题。
+</details>
+
+如果大部分答案你都觉得眼熟，那么接下来的选学项目就很适合你：一个以 NBA 篮球为主题的小型 API，用到的正是你刚刚复习过的内容。

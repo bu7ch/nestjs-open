@@ -1,0 +1,338 @@
+---
+title: "a · 用 WebSocket 实现实时通信"
+description: "一个 socket.io 网关、每个村庄一个房间、带类型的事件，以及能送达客户端的错误。"
+projet: loup-garou
+duree: 75
+prerequis: "第 8 部分（守卫、异常过滤器）；第 6 部分（端到端测试）。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+在 HTTP 里，总是客户端先开口：它发送一个请求，服务器响应，对话就结束了。对聊天来说，这是个问题。当 Alice 写下“昨晚是谁在嚎叫？”时，服务器必须把这句话**送到**其他玩家那里，而他们什么也没有请求。当然可以让他们每秒问一次“有新消息吗？”，但这样又慢又费资源。
+
+**WebSocket** 解决了这个问题：它是一条**一直保持打开**的连接，客户端和服务器都可以随时在里面说话。我们通过 **socket.io** 来使用它，这个库补上了游戏需要的东西：有名字的消息（**事件**）、用来向一群人说话的**房间**、确认回执，以及自动重新连接。客户端和服务器必须都使用 socket.io。
+
+## 安装
+
+```bash
+npm install @nestjs/websockets @nestjs/platform-socket.io
+npm install -D socket.io-client
+```
+
+第一个包提供装饰器，第二个包负责对接 socket.io。`socket.io-client` 只用于测试：它就是你的假玩家。如果漏装了 `@nestjs/platform-socket.io`，应用在启动时就会停止：
+
+```text
+ERROR [PackageLoader] No driver (WebSockets) has been selected. In order to use the default driver, please, install the "@nestjs/platform-socket.io" package ($ npm install @nestjs/platform-socket.io).
+```
+
+## 带类型的事件
+
+在 socket.io 里，一个事件就是一个名字（`'chat:envoyer'`，“聊天:发送”）加一份数据。没有什么能阻止客户端把 `'chat:envoyer'` 写成 `'chat:envoyé'`，也没有谁会提醒它：我们试过，服务器直接忽略这个事件，不写任何日志，而客户端一直在等一个永远不会来的回复。所以我们用两个接口来描述事件，服务器**和**测试都会用到它们：
+
+```ts title="src/jeu/evenements.ts"
+import type { Phase } from '../villages/village.entity.js';
+
+export interface MessageDeChat {
+	auteur: string;
+	texte: string;
+}
+
+export type Reponse<T> = { ok: true; donnees: T } | { ok: false; erreur: string | string[] };
+
+export interface ClientVersServeur {
+	'village:rejoindre': (demande: { villageId: number }, ack: (reponse: Reponse<{ phase: Phase }>) => void) => void;
+	'chat:envoyer': (demande: { villageId: number; texte: string }, ack: (reponse: Reponse<MessageDeChat>) => void) => void;
+}
+
+export interface ServeurVersClient {
+	'chat:message': (message: MessageDeChat) => void;
+	'phase:changee': (evenement: { villageId: number; phase: Phase }) => void;
+}
+```
+
+- `ClientVersServeur`（“客户端到服务器”）列出客户端可以发送的内容。每个事件接收数据，然后是一个**确认回执**（`ack`，来自 *acknowledgement*）：服务器调用这个函数，来回复**这一次**发送。它相当于 HTTP 的响应。
+- `ServeurVersClient`（“服务器到客户端”）列出服务器可以主动推送的内容，不需要谁来请求。
+- `Reponse<T>`（“回复”）规定了所有回执的形状：`{ ok: true, donnees }` 或 `{ ok: false, erreur }`。客户端永远不用猜。
+
+名字里的冒号（`chat:envoyer`）只是一种方便阅读的约定：对 socket.io 来说，它只是一段文本。
+
+## 网关
+
+**网关**（gateway）之于 socket.io，就像控制器之于 HTTP：它是一个类，里面的方法负责响应事件。
+
+```ts title="src/jeu/jeu.gateway.ts" {10,12,15,16,20,24,25,35}
+import { ForbiddenException, NotFoundException, UseFilters } from '@nestjs/common';
+import { ConnectedSocket, MessageBody, SubscribeMessage, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import type { Server, Socket } from 'socket.io';
+import { VillagesService } from '../villages/villages.service.js';
+import { EnvoyerMessageDto } from './dto/envoyer-message.dto.js';
+import { RejoindreDto } from './dto/rejoindre.dto.js';
+import { ErreursWsFilter } from './erreurs-ws.filter.js';
+import type { ClientVersServeur, ServeurVersClient } from './evenements.js';
+
+export const salleDuVillage = (villageId: number) => `village:${villageId}`;
+
+@WebSocketGateway({ cors: { origin: ['http://localhost:5173'] } })
+@UseFilters(ErreursWsFilter)
+export class JeuGateway {
+	@WebSocketServer()
+	serveur: Server<ClientVersServeur, ServeurVersClient>;
+
+	constructor(private readonly villages: VillagesService) {}
+
+	@SubscribeMessage('village:rejoindre')
+	async rejoindre(@ConnectedSocket() client: Socket, @MessageBody() { villageId }: RejoindreDto) {
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		await client.join(salleDuVillage(villageId));
+		return { ok: true, donnees: { phase: village.phase } };
+	}
+
+	@SubscribeMessage('chat:envoyer')
+	async envoyer(@ConnectedSocket() client: Socket, @MessageBody() { villageId, texte }: EnvoyerMessageDto) {
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		if (village.phase !== 'jour') throw new ForbiddenException('Le village dort : c\'est la nuit');
+
+		const message = { auteur: client.id, texte };
+		this.serveur.to(salleDuVillage(villageId)).emit('chat:message', message);
+		return { ok: true, donnees: message };
+	}
+}
+```
+
+- 第 12 行：`@WebSocketGateway()` 把这个类变成网关。没有写端口号时，它就装在你的 HTTP API 的**同一个服务器**上，路径是 `/socket.io`。`cors` 选项和第 13 行稍后解释。
+- 第 15 和 16 行：`@WebSocketServer()` 把 socket.io 服务器放进 `serveur`，它能向所有客户端说话。它的两个类型参数接上了那两个接口：拼写错误的 `serveur.emit('chat:mesage', …)` 将无法通过编译。
+- 第 20 行：`@SubscribeMessage('village:rejoindre')`（“村庄:加入”）让客户端发送这个事件时调用这个方法。`@ConnectedSocket()` 给出这个客户端的 socket，也就是它的连接，`@MessageBody()` 给出收到的数据。
+- 第 24 行：**房间**（*room*）是一组 socket，只用一个名字来标识。`client.join(…)` 让这个客户端进入房间。一个 socket 可以同时在多个房间里，房间也不需要事先创建：只要有一个 socket 进入，它就存在了。
+- 第 25 行：方法**返回**的内容会成为确认回执。客户端收到 `{ ok: true, donnees: { phase: 'jour' } }`。
+- 第 35 行：`serveur.to(salle).emit(…)` 把消息推送给房间里的**所有** socket，包括发送者自己。其他村庄的玩家什么也收不到。
+
+第 10 行把房间名的拼接集中在一个地方：如果在两个文件里手写 `village:12`，又在第三个文件里写成 `villages:12`，就会有玩家什么都收不到，而且没有任何报错。
+
+目前，消息的作者是 `client.id`：一个技术性的连接标识，类似 `XTw-LH7iCHj41ZIWAAAA`。我们还不知道 socket 背后**是谁**。这是 b 节的内容。
+
+网关要像 provider 一样声明，放在一个导入了 `VillagesModule` 的模块里（后者必须导出 `VillagesService`），再把这个模块加到 `AppModule` 的 `imports` 里：
+
+```ts title="src/jeu/jeu.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [JeuGateway],
+})
+export class JeuModule {}
+```
+
+启动时，NestJS 会列出它监听的事件：
+
+```text
+LOG [WebSocketsController] JeuGateway subscribed to the "village:rejoindre" message
+LOG [WebSocketsController] JeuGateway subscribed to the "chat:envoyer" message
+```
+
+## 全局守卫不请自来
+
+用客户端第一次尝试：没有收到任何回执，服务器显示：
+
+```text
+ERROR [WsExceptionsHandler] TypeError: Cannot read properties of undefined (reading 'authorization')
+    at AuthGuard.canActivate (src/auth/auth.guard.ts:19:41)
+```
+
+第 7 部分用 `APP_GUARD` 声明的守卫对**一切**都生效，网关也不例外。它调用 `switchToHttp().getRequest()`，对 socket.io 事件来说，这返回的是 socket，而不是 HTTP 请求。socket 没有 `headers`，所以报错。
+
+因此，我们要教守卫只管 HTTP。socket 会用另一种方式认证：在连接时一次完成（b 节）：
+
+```ts title="src/auth/auth.guard.ts" {2}
+async canActivate(contexte: ExecutionContext): Promise<boolean> {
+	if (contexte.getType() !== 'http') return true;
+
+	const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+	// … 其余部分不变
+}
+```
+
+对请求来说，`getType()` 的值是 `'http'`；对网关事件来说，是 `'ws'`。所以在 b 节之前，任何人都能连上聊天：不要把这一步的代码原样部署上线。也要注意其他上下文：`getType() !== 'http'` 会让第 5 部分选学内容里的 GraphQL 请求不带令牌就通过（它们的上下文值是 `'graphql'`）。如果你做了那部分选学内容，就用 `getType() === 'ws'` 只对 socket 放行。
+
+## 校验数据，并回复错误
+
+事件的数据来自客户端：要像请求体一样，用 DTO 来校验。
+
+```ts title="src/jeu/dto/rejoindre.dto.ts"
+export class RejoindreDto {
+	@IsInt()
+	villageId: number;
+}
+```
+
+```ts title="src/jeu/dto/envoyer-message.dto.ts"
+export class EnvoyerMessageDto {
+	@IsInt()
+	villageId: number;
+
+	@IsString()
+	@Length(1, 500)
+	texte: string;
+}
+```
+
+好消息，我们验证过：`configurerApp`（第 6 部分）里声明的全局 `ValidationPipe` **同样适用**于网关。没有 DTO 时，客户端如果不发送对象，而是发送文本 `"n'importe quoi"`（“随便什么”），会让 TypeORM 崩溃（`Undefined value encountered in property 'Village.id' of a where condition`）；有了 DTO，数据在那之前就被拒绝了。
+
+坏消息：客户端对此一无所知。如果什么都不加，当一个方法抛出异常时，不管它来自管道还是你的代码，客户端收到的是：
+
+| 抛出的异常 | 客户端收到的 `exception` 事件 | 确认回执 |
+|---|---|---|
+| `WsException('Refusé')` | `{ status: 'error', message: 'Refusé', cause: … }` | 从不调用 |
+| `ForbiddenException`、`BadRequestException`…… | `{ status: 'error', message: 'Internal server error', cause: … }` | 从不调用 |
+
+所以，等待回执的客户端是白等，直到它自己超时（`operation has timed out`）。而第 8 部分的全局过滤器 `ToutesExceptionsFilter` 也帮不上忙：我们验证过，它**不会**为网关调用，负责回复的是 NestJS 的默认处理器 `WsExceptionsHandler`。
+
+于是我们为网关写一个过滤器，让它**在回执里**回复：
+
+```ts title="src/jeu/erreurs-ws.filter.ts" {10,11,12,15,16,19,20}
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import { WsException } from '@nestjs/websockets';
+
+@Catch()
+export class ErreursWsFilter implements ExceptionFilter {
+	private readonly logger = new Logger('ErreursWs');
+
+	catch(exception: unknown, hote: ArgumentsHost) {
+		let erreur: string | string[] = 'Erreur interne du serveur';
+		if (exception instanceof HttpException) {
+			const corps = exception.getResponse();
+			erreur = typeof corps === 'string' ? corps : ((corps as { message?: string | string[] }).message ?? exception.message);
+		} else if (exception instanceof WsException) {
+			erreur = String(exception.getError());
+		} else {
+			this.logger.error(exception instanceof Error ? exception.stack : String(exception));
+		}
+
+		const ack = hote.getArgByIndex(2);
+		if (typeof ack === 'function') ack({ ok: false, erreur });
+	}
+}
+```
+
+- 第 10 至 12 行：`HttpException` 会保留它的消息，和 `ToutesExceptionsFilter` 里一样。所以可以抛出和 HTTP 里相同的 `NotFoundException` 和 `ForbiddenException`，校验消息也仍然是一个数组。
+- 第 15 和 16 行：意外的错误会写入日志，而客户端只收到一条通用消息：和第 8 部分的规则一样。
+- 第 19 和 20 行：对网关来说，参数依次是 socket、数据、**确认回执**（如果有的话）和事件名。过滤器用一个表示错误的 `Reponse` 来调用回执。没有要求回执的客户端什么也收不到：它本来就没有在等。
+
+用 `@UseFilters(ErreursWsFilter)` 把它应用到网关上（网关的第 13 行）。结果是：
+
+```text
+village:rejoindre { villageId: 99 }     → { ok: false, erreur: 'Village 99 introuvable' }
+village:rejoindre { villageId: 'abc' }  → { ok: false, erreur: ['villageId must be an integer number'] }
+chat:envoyer (la nuit)                  → { ok: false, erreur: "Le village dort : c'est la nuit" }
+```
+
+## 从浏览器连接：CORS
+
+游戏的前端运行在 `http://localhost:5173`，服务器在别处：这就是第 7 部分（f 节）讲的 “CORS” 情形。`configurerApp` 里的 `app.enableCors(…)` 只管 NestJS 的 HTTP 路由：我们验证过，`/socket.io` 的响应不会得到任何相关的响应头。于是，从另一个源打开的浏览器会在控制台里显示：
+
+```text
+Access to XMLHttpRequest at 'http://localhost:3977/socket.io/?EIO=4&transport=polling&t=…' from origin 'http://localhost:5180' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.
+```
+
+而 socket.io 客户端会收到一个 `connect_error`，消息很难看懂：`xhr poll error`。所以，允许的源要**在网关里**用 `cors` 选项声明（第 12 行）。这样，从 `http://localhost:5173` 提供的页面就能连上了。
+
+补充两点。在 Node 里使用 `socket.io-client` 的测试**永远不会**被拦截：CORS 是浏览器的规则。另外，CORS 并不保护你的服务器：b 节会再讲到。
+
+## 用真实的客户端测试
+
+测试在一个真实的端口上启动应用（`app.listen(0)` 让系统挑一个空闲端口），再用 `socket.io-client` 连接，就像前端那样：
+
+```ts title="test/aide.ts" {8,14,19,26}
+import { Test } from '@nestjs/testing';
+import { io, type Socket } from 'socket.io-client';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module.js';
+import { configurerApp } from '../src/configurer-app.js';
+import type { ClientVersServeur, ServeurVersClient } from '../src/jeu/evenements.js';
+
+export type ClientDeJeu = Socket<ServeurVersClient, ClientVersServeur>;
+
+export async function demarrer() {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	const app = module.createNestApplication();
+	configurerApp(app);
+	await app.listen(0);
+	return { app, url: await app.getUrl(), dataSource: app.get(DataSource) };
+}
+
+export function connecter(url: string): Promise<ClientDeJeu> {
+	const client: ClientDeJeu = io(url, { transports: ['websocket'], reconnection: false });
+	return new Promise((resolve, reject) => {
+		client.once('connect', () => resolve(client));
+		client.once('connect_error', reject);
+	});
+}
+
+export function attendre<E extends keyof ServeurVersClient>(client: ClientDeJeu, evenement: E): Promise<Parameters<ServeurVersClient[E]>[0]> {
+	return new Promise((resolve, reject) => {
+		const minuteur = setTimeout(() => reject(new Error(`${evenement} jamais reçu`)), 3000);
+		client.once(evenement, ((valeur: never) => {
+			clearTimeout(minuteur);
+			resolve(valeur);
+		}) as never);
+	});
+}
+```
+
+- 第 8 行：在客户端这边，两个接口是**反过来**的：服务器发送的，正是客户端监听的。
+- 第 14 行：用 `app.listen(0)` 而不是 `app.init()`。Supertest 不需要端口，socket.io 客户端需要。
+- 第 19 行：`transports: ['websocket']` 省去了绕道普通 HTTP 请求的过程，socket.io 默认会先用它们；`reconnection: false` 防止测试背着我们自己重新连接。
+- 第 26 行：`attendre`（“等待”）把“下一个叫这个名字的事件”变成一个 Promise，并设有 3 秒的期限。没有这个期限，一个永远不来的事件会让测试一直卡到 Vitest 的时间上限，而报错信息完全不会提到缺了哪个事件。
+
+客户端用 `emitWithAck` 发送，它返回一个 Promise，结果就是确认回执：
+
+```ts title="test/chat.e2e-spec.ts"
+it('le jour, un message arrive aux membres du village, et à eux seuls', async () => {
+	const village = await creerVillage('jour');
+	const autre = await creerVillage('jour');
+	const [alice, bob, clara] = [await ouvrir(), await ouvrir(), await ouvrir()];
+	await alice.emitWithAck('village:rejoindre', { villageId: village });
+	await bob.emitWithAck('village:rejoindre', { villageId: village });
+	await clara.emitWithAck('village:rejoindre', { villageId: autre });
+	const recusParClara: unknown[] = [];
+	clara.on('chat:message', (message) => recusParClara.push(message));
+
+	const recu = attendre(bob, 'chat:message');
+	const ack = await alice.emitWithAck('chat:envoyer', { villageId: village, texte: 'Bonjour' });
+	expect(ack).toEqual({ ok: true, donnees: { auteur: alice.id, texte: 'Bonjour' } });
+	expect(await recu).toEqual({ auteur: alice.id, texte: 'Bonjour' });
+
+	await clara.emitWithAck('village:rejoindre', { villageId: autre });
+	expect(recusParClara).toEqual([]);
+});
+
+it('la nuit, le village dort', async () => {
+	const village = await creerVillage('nuit');
+	const alice = await ouvrir();
+	await alice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(await alice.emitWithAck('chat:envoyer', { villageId: village, texte: 'Psst' })).toEqual({ ok: false, erreur: 'Le village dort : c\'est la nuit' });
+});
+```
+
+`ouvrir()`（“打开”）调用 `connecter(url)`，并把客户端存进一个列表，由 `afterEach` 统一关闭；`creerVillage` 用 SQL 插入一个村庄，和第 8 部分的测试一样。
+
+测试一条消息**没有到达**，是实时通信的陷阱。等一秒“看看情况”会让测试变慢，在负载高的机器上还会得出错误的结论。诀窍在断言之前的最后一行：Clara 和服务器做了一次往返。socket.io 保证同一条连接上的消息**按照**服务器发送的**顺序**到达；Alice 的消息是在回复 Clara 之前发出的，所以如果 Clara 本该收到它，那它早就到了。测试不依赖任何等待时间。这一部分所有的实时测试都是这样写的，我们连续运行了十次，没有一次失败。
+
+<Exercices partie={11} de={1} a={3}>
+
+<Exercice numero="11.1" titre="卖家实时看到订单">
+安装这些包，并为你的交易平台创建一个 `CommandesGateway`。客户端发送 `vendeur:suivre`（“卖家:关注”），数据为 `{ "vendeurId": 3 }`：网关让它进入房间 `vendeur:3`，并回复 `{ ok: true, donnees: null }`。当 `POST /api/commandes` 创建订单时，服务器在订单明细涉及的**每个**卖家的房间里发出 `commande:creee`（“订单:已创建”），数据为 `{ commandeId, lignes: [{ produit, quantite }] }`。用带类型的接口描述这些事件。编写端到端测试，用两个 `socket.io-client` 客户端关注两个不同的卖家：一个只包含卖家 1 商品的订单会到达第一个客户端，而不会到达第二个（用一次往返来验证，不要靠等待）。
+</Exercice>
+
+<Exercice numero="11.2" titre="能回到客户端的错误">
+给 `vendeur:suivre` 加一个 DTO。先不加过滤器，用 `emitWithAck` 并设置期限（`client.timeout(1000).emitWithAck(…)`）发送 `{ "vendeurId": "abc" }`：记下测试收到的错误，以及 `exception` 事件的内容。然后编写 `ErreursWsFilter`，应用到网关上，并测试：同样的请求返回 `{ ok: false, erreur: ["vendeurId must be an integer number"] }`，而不存在的卖家返回 `{ ok: false, erreur: "Vendeur 99 introuvable" }`（“找不到卖家 99”）。
+</Exercice>
+
+<Exercice numero="11.3" titre="全局守卫与 CORS">
+从你的 `AuthGuard` 里去掉 `getType() !== 'http'` 那一行，重新运行 11.1 的测试：记下日志里的确切消息，以及客户端收到的事件。把那一行放回去。然后给网关加上 `cors` 选项，填入你的前端的源，并编写一个测试，用 `fetch` 调用 `GET /socket.io/?EIO=4&transport=polling`：带上你的前端的 `Origin` 请求头时，响应包含 `Access-Control-Allow-Origin`；用 `Origin: http://mechant.example` 时则不包含。最后确认，去掉网关的 `cors`、只保留 `app.enableCors(…)`，会让第一种情况的测试失败。
+</Exercice>
+
+</Exercices>

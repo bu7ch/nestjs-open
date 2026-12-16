@@ -1,0 +1,206 @@
+---
+title: "a · 生命周期"
+description: "一个请求穿过中间件、守卫、拦截器、管道、处理函数和过滤器的确切顺序。"
+projet: loup-garou
+duree: 50
+prerequis: "第 4 部分和第 7 部分（管道和守卫），第 6 部分（端到端测试）。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+请求到达时，并不会直接进入你的控制器方法。它要穿过一系列的层，每一层都有明确的职责，而响应在返回途中会再次经过其中的几层。下面按请求经过的顺序列出这六层：
+
+| 层 | 它能看到什么 | 它的用途 |
+|---|---|---|
+| **中间件** | 原始的 HTTP 请求和响应 | 通用的 HTTP 处理：请求标识、日志 |
+| **守卫** | 执行上下文：将要调用哪个控制器的哪个方法 | 允许或拒绝（认证、角色、游戏规则） |
+| **拦截器**，之前 | 同上，外加即将产生的响应流 | 测量、限时、准备 |
+| **管道** | 方法的每个参数，逐个处理 | 转换和校验（`ParseIntPipe`、`ValidationPipe`） |
+| **处理函数**（handler） | 你的参数，已经校验过 | 你的控制器方法 |
+| **拦截器**，之后 | 处理函数返回的值 | 转换响应、记录日志 |
+
+如果抛出了异常，不管在哪里，都会被**异常过滤器**接住，由它生成错误响应。
+
+## 三个应用级别
+
+每种组件（中间件除外）都可以应用在三个级别：**全局**（整个应用）、某个**控制器**，或某个**路由**（一个方法）。因此，同一个请求上可以叠加多个守卫或拦截器。顺序总是从最宽泛到最具体：先全局，再控制器，最后路由。
+
+对拦截器来说，处理函数**之后**的部分按相反的顺序执行：最后进入的最先出来，就像一层套一层的俄罗斯套娃。
+
+## 用测试证明顺序
+
+与其相信一张示意图，不如亲自观察。下面的测试在每一层、每个级别都留下一条痕迹，然后发送一个请求，并验证日志的确切顺序。
+
+```ts title="test/ordre.e2e-spec.ts"
+const journal: string[] = [];
+const noter = (evenement: string) => journal.push(evenement);
+
+@Injectable()
+class MiddlewareTrace implements NestMiddleware {
+	use(_requete: unknown, _reponse: unknown, suivant: () => void) {
+		noter('middleware');
+		suivant();
+	}
+}
+
+function fabriquerGarde(nom: string) {
+	@Injectable()
+	class Garde implements CanActivate {
+		canActivate() {
+			noter(`guard ${nom}`);
+			return true;
+		}
+	}
+	return Garde;
+}
+
+function fabriquerInterceptor(nom: string) {
+	@Injectable()
+	class Trace implements NestInterceptor {
+		intercept(_contexte: ExecutionContext, suivant: CallHandler) {
+			noter(`interceptor ${nom} : avant`);
+			return suivant.handle().pipe(tap(() => noter(`interceptor ${nom} : après`)));
+		}
+	}
+	return Trace;
+}
+
+function fabriquerPipe(nom: string) {
+	@Injectable()
+	class Trace implements PipeTransform {
+		transform(valeur: unknown) {
+			noter(`pipe ${nom}`);
+			return valeur;
+		}
+	}
+	return Trace;
+}
+```
+
+三个以 `fabriquer…`（制造……）开头的函数只有一个作用：用一行代码生成仅名称不同的类。控制器把它们装配到三个级别上：
+
+```ts
+const GardeGlobal = fabriquerGarde('global');
+const GardeControleur = fabriquerGarde('contrôleur');
+const GardeRoute = fabriquerGarde('route');
+// … 拦截器（全局、控制器、路由）和管道（全局、参数）也是如此
+
+@Controller('essai')
+@UseGuards(GardeControleur)
+@UseInterceptors(InterceptorControleur)
+class EssaiController {
+	@Get('ok/:id')
+	@UseGuards(GardeRoute)
+	@UseInterceptors(InterceptorRoute)
+	ok(@Param('id', PipeParametre) id: string) {
+		noter('handler');
+		return { id };
+	}
+
+	@Get('erreur')
+	@UseGuards(GardeRoute)
+	@UseInterceptors(InterceptorRoute)
+	@UseFilters(FiltreTrace)
+	erreur() {
+		noter('handler');
+		throw new HttpException('boum', 418);
+	}
+}
+
+@Module({
+	controllers: [EssaiController],
+	providers: [
+		{ provide: APP_GUARD, useClass: GardeGlobal },
+		{ provide: APP_INTERCEPTOR, useClass: InterceptorGlobal },
+		{ provide: APP_PIPE, useClass: PipeGlobal },
+	],
+})
+class EssaiModule {
+	configure(consommateur: MiddlewareConsumer) {
+		consommateur.apply(MiddlewareTrace).forRoutes('*');
+	}
+}
+```
+
+下面两个测试把观察到的顺序固定下来：
+
+```ts
+it('traverse les couches dans l\'ordre, puis remonte les interceptors à l\'envers', async () => {
+	await request(app.getHttpServer()).get('/essai/ok/7').expect(200);
+	expect(journal).toEqual([
+		'middleware',
+		'guard global',
+		'guard contrôleur',
+		'guard route',
+		'interceptor global : avant',
+		'interceptor contrôleur : avant',
+		'interceptor route : avant',
+		'pipe global',
+		'pipe paramètre',
+		'handler',
+		'interceptor route : après',
+		'interceptor contrôleur : après',
+		'interceptor global : après',
+	]);
+});
+
+it('saute les « après » quand le handler lève une exception, et passe par le filtre', async () => {
+	await request(app.getHttpServer()).get('/essai/erreur').expect(418);
+	expect(journal).toEqual([
+		'middleware',
+		'guard global',
+		'guard contrôleur',
+		'guard route',
+		'interceptor global : avant',
+		'interceptor contrôleur : avant',
+		'interceptor route : avant',
+		'handler',
+		'filtre',
+	]);
+});
+```
+
+这份日志就是最好的文档：如果 NestJS 哪天改变了这个顺序，这个测试会告诉你。
+
+## 日志告诉我们什么
+
+**守卫先于管道执行。** 因此，守卫看到的是**原始的**路由参数，还没有经过任何校验。`/api/villages/abc/votes` 到达守卫时，`id = 'abc'` 是一个字符串，而方法上的 `ParseIntPipe` 要晚些才会执行。如果守卫不检查就使用这个 `id`，可能会崩溃：c 节会讲到这个陷阱。
+
+**而管道每次只能看到一个参数**，从来看不到整个请求。如果要同时根据用户、游戏阶段和标识符来做决定，就需要守卫。
+
+**错误会让返回路径短路。** 在第二个测试中，拦截器里的 `tap(() => noter('… : après'))` 永远不会执行：`tap` 只对成功的响应作出反应，不理会异常。如果拦截器在出错时也要做些什么（例如记录失败），就必须明确说明，d 节会演示怎么做。
+
+**所有异常都会到达同一个地方。** 我们测试了六种失败方式，并用一个全局过滤器记下它收到的内容：
+
+| 错误在哪里抛出 | 过滤器收到了吗？ |
+|---|---|
+| 在中间件中 | 是（`Error`，状态码 `500`） |
+| 在守卫中 | 是（`ForbiddenException`，状态码 `403`） |
+| 在拦截器中 | 是（`Error`，状态码 `500`） |
+| 在管道中 | 是（`BadRequestException`，状态码 `400`） |
+| 在处理函数中 | 是（`Error`，状态码 `500`） |
+| 路由不存在 | 是（`NotFoundException`，状态码 `404`） |
+
+不管错误来自守卫、管道还是你自己的代码，都会经过同一个过滤器：正因如此，e 节才能在一个地方统一所有的错误响应。
+
+**在模块中注册你的全局组件。** 全局的守卫、拦截器或管道，用 `APP_GUARD`、`APP_INTERCEPTOR` 或 `APP_PIPE` 在模块中声明，就像上面的日志测试那样。第 7 部分已经说明了原因：在 `main.ts` 中用 `app.useGlobalGuards(...)` 注册的守卫在测试中并不存在，因为测试不经过 `main.ts`。
+
+<Exercices partie={8} de={1} a={3}>
+
+<Exercice numero="8.1" titre="执行日志">
+在你的项目中，用一个独立的测试模块重现这个顺序测试：一个中间件、一个全局守卫、一个全局拦截器（包括它的“之后”）、一个参数上的管道和一个处理函数，每个都把自己的经过记到数组里。发送一个请求，并用 `toEqual` 验证顺序。
+</Exercice>
+
+<Exercice numero="8.2" titre="三个级别">
+在控制器级别添加一个守卫和一个拦截器，在路由级别再各加一个。**运行测试之前**，先写下你预测的进入顺序和退出顺序。然后与真实的日志比较：如果有差别，你错在哪里？
+</Exercice>
+
+<Exercice numero="8.3" titre="请求停在哪里？">
+添加一个全局异常过滤器，记下收到的异常的类，然后依次让中间件、守卫、拦截器、管道和处理函数失败，再调用一个不存在的路由。用你观察到的结果填写本节的表格：过滤器每次都会被调用吗？状态码是什么？
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,98 @@
+---
+title: "c · Express, un framework de verdad"
+description: "El mismo servidor, con Express: rutas, parámetros, cuerpo JSON."
+duree: 45
+prerequis: "Sección b (npm y package.json)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**Express** es un framework HTTP minimalista: no hace nada que el módulo `http` no pudiera hacer ya, pero te libra de enrutar a mano, de analizar las URL y de leer el cuerpo fragmento a fragmento.
+
+```bash
+npm install express
+```
+
+```js title="serveur.js"
+import express from 'express';
+
+const app = express();
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+app.get('/api/villages', (req, res) => {
+	res.json(villages);
+});
+
+app.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+Compáralo con la sección a: se acabaron los `req.method === 'GET' && req.url === '...'`, los `JSON.stringify` y los encabezados puestos a mano. `app.get(chemin, gestionnaire)` (ruta, función que la atiende) y `res.json(valeur)` (valor) hacen todo eso.
+
+## Parámetros en la URL
+
+Un segmento precedido de `:` en la ruta queda accesible en `req.params`:
+
+```js
+app.get('/api/villages/:id', (req, res) => {
+	const village = villages.find((v) => v.id === req.params.id);
+	if (!village) {
+		res.status(404).json({ message: 'Village introuvable' });
+		return;
+	}
+	res.json(village);
+});
+```
+
+La cadena de consulta (`?tri=nom`), por su parte, llega en `req.query`:
+
+```js
+app.get('/api/villages', (req, res) => {
+	const resultat = req.query.tri === 'nom' ? [...villages].sort((a, b) => a.nom.localeCompare(b.nom)) : villages;
+	res.json(resultat);
+});
+```
+
+## Leer el cuerpo de una petición
+
+Por defecto, Express no lee el cuerpo de las peticiones: hay que pedírselo con el middleware `express.json()` (los middlewares son el tema de la sección d).
+
+```js
+app.use(express.json());
+
+app.post('/api/villages', (req, res) => {
+	const village = req.body; // ya es un objeto JavaScript, ya analizado
+	villages.push(village);
+	res.status(201).json(village);
+});
+```
+
+Sin `express.json()`, `req.body` valdría `undefined`: ya no tienes que acumular los fragmentos de la petición tú mismo como en la sección a, pero sí activar este comportamiento de forma explícita.
+
+<Exercices partie={2} de={8} a={11}>
+
+<Exercice numero="2.8" titre="Un servidor Express mínimo">
+Instala Express en el proyecto de la sección b. Escribe `GET /api/villages`, que devuelve el array en JSON con `res.json()`.
+</Exercice>
+
+<Exercice numero="2.9" titre="Una ruta con parámetro">
+Añade `GET /api/villages/:id`. Si ninguna aldea coincide, responde `404` con `res.status(404).json({ message: 'Village introuvable' })` («Aldea no encontrada»).
+</Exercice>
+
+<Exercice numero="2.10" titre="Crear una aldea">
+Añade `app.use(express.json())` y luego `POST /api/villages`: añade `req.body` al array en memoria y devuélvelo con un código de estado `201`.
+</Exercice>
+
+<Exercice numero="2.11" titre="Filtrar por nombre">
+Añade soporte para `GET /api/villages?nom=Lune` en la ruta existente: si se proporciona `nom` en `req.query`, devuelve solo las aldeas cuyo nombre lo contenga (sin distinguir mayúsculas de minúsculas).
+</Exercice>
+
+</Exercices>

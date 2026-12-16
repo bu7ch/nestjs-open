@@ -1,0 +1,45 @@
+---
+title: "c · Instalar Git y VS Code"
+description: "Seguir los cambios de tu código con Git y editarlo con VS Code."
+duree: 30
+prerequis: "Sección b (la terminal)."
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Dos herramientas que vas a usar en todas las partes del curso.
+
+## Git
+
+**Git** guarda el historial de tu código: cada **commit** es una foto de tu proyecto en un momento dado, que siempre puedes recuperar. Instálalo desde [git-scm.com](https://git-scm.com) y luego comprueba:
+
+```bash
+git --version
+```
+
+Git necesita saber quién eres para firmar tus commits:
+
+```bash
+git config --global user.name "Tu nombre"
+git config --global user.email "tu@email.com"
+```
+
+## VS Code
+
+**VS Code** es un editor de código gratuito, con una terminal integrada y buen soporte de TypeScript, algo importante en este curso. Instálalo desde [code.visualstudio.com](https://code.visualstudio.com/).
+
+<Exercices partie={0} de={5} a={6} test={false}>
+
+<Exercice numero="0.5" titre="Configurar Git">
+Instala Git y luego indica tu nombre y tu correo electrónico con `git config --global`. Compruébalo con `git config --global user.name`.
+</Exercice>
+
+<Exercice numero="0.6" titre="Primer commit">
+En la carpeta `nestjs-open` que creaste en el ejercicio 0.4, ejecuta `git init`. Crea un archivo `notes.md` con una línea de texto y haz tu primer commit con `git add notes.md` y `git commit -m "Premier commit"`.
+</Exercice>
+
+</Exercices>

@@ -151,6 +151,34 @@ h1#_top {
 	color: var(--nj-accent-hover);
 }
 
+/* Coréen et chinois : nos polices n'ont pas ces caractères, on complète avec celles du
+   système (aucun téléchargement). Le resserrement des titres latins nuirait à la lecture. */
+:root:lang(ko) {
+	--nj-cjk: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR';
+}
+:root:lang(zh) {
+	--nj-cjk: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC';
+}
+:root:is(:lang(ko), :lang(zh)) {
+	--sl-font: 'Atkinson Hyperlegible', var(--nj-cjk), system-ui, sans-serif;
+	--sl-font-mono: 'JetBrains Mono', ui-monospace, var(--nj-cjk), monospace;
+	--nj-font-titre: 'Bricolage Grotesque Variable', var(--nj-cjk), system-ui, sans-serif;
+}
+:root:is(:lang(ko), :lang(zh)) :is(h1, h2, h3, h4) {
+	letter-spacing: normal;
+	line-height: 1.25;
+}
+/* Coréen : couper les lignes entre les mots, pas au milieu. */
+:root:lang(ko) body {
+	word-break: keep-all;
+	overflow-wrap: break-word;
+}
+/* Allemand : les mots composés longs peuvent se couper dans les titres. */
+:root:lang(de) :is(h1, h2, h3) {
+	hyphens: auto;
+	overflow-wrap: break-word;
+}
+
 /* ---------- Header ---------- */
 .header .site-title {
 	gap: 0.75rem;
@@ -222,8 +250,20 @@ site-search > button[data-open-modal] {
 	font-size: 0.8125rem;
 	line-height: 1;
 }
-:root[lang='en'] .expressive-code .frame.has-title .copy button::after {
+:root:lang(en) .expressive-code .frame.has-title .copy button::after {
 	content: 'Copy';
+}
+:root:lang(es) .expressive-code .frame.has-title .copy button::after {
+	content: 'Copiar';
+}
+:root:lang(de) .expressive-code .frame.has-title .copy button::after {
+	content: 'Kopieren';
+}
+:root:lang(ko) .expressive-code .frame.has-title .copy button::after {
+	content: '복사';
+}
+:root:lang(zh) .expressive-code .frame.has-title .copy button::after {
+	content: '复制';
 }
 /* Sans titre : icône au survol, comme Expressive Code par défaut, cible de 36 px. */
 .expressive-code .copy button {

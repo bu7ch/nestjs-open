@@ -1,0 +1,190 @@
+---
+title: "c · Las relaciones"
+description: "Conectar tablas entre sí, cargar los datos relacionados y entender lo que la base de datos rechaza."
+projet: loup-garou
+duree: 65
+prerequis: "Sección b (el repositorio)."
+exercices: 5
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Una aldea tiene jugadores, y cada uno tiene un rol. En lugar de meterlo todo en una sola tabla, creamos una para las **aldeas**, otra para los **usuarios** y una tercera, `participations` (participaciones), que dice «este usuario juega en esta aldea, con este rol, y está vivo o muerto». Cada fila de `participations` contiene dos **claves foráneas**: el número de una aldea y el número de un usuario.
+
+Una clave foránea es una columna cuyo valor debe corresponder al `id` de una fila de otra tabla. TypeORM la crea por ti, a partir de dos decoradores que se corresponden:
+
+- `@ManyToOne`: el lado «muchos». **Es el que lleva la columna**: varias participaciones para una aldea.
+- `@OneToMany`: el lado «uno», el inverso. No crea ninguna columna, solo permite leer las participaciones desde una aldea.
+
+```ts title="src/villages/village.entity.ts" {2,12,13}
+import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';
+import type { Participation } from './participation.entity.js';
+
+@Entity('villages')
+export class Village {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	nom: string;
+
+	@OneToMany('Participation', 'village')
+	participations: Participation[];
+}
+```
+
+```ts title="src/villages/participation.entity.ts" {2,16,17,19,20}
+import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
+import type { Village } from './village.entity.js';
+import { Utilisateur } from '../utilisateurs/utilisateur.entity.js';
+
+@Entity('participations')
+export class Participation {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	role: string;
+
+	@Column({ default: true })
+	vivant: boolean;
+
+	@ManyToOne('Village', 'participations', { onDelete: 'CASCADE' })
+	village: Village;
+
+	@ManyToOne(() => Utilisateur)
+	utilisateur: Utilisateur;
+}
+```
+
+Dos detalles necesitan explicación.
+
+**El nombre entre comillas e `import type`.** `Village` conoce a `Participation`, y `Participation` conoce a `Village`: dos archivos que se importan mutuamente. Escrito con imports normales y `() => Village`, el servidor falla al arrancar con `ReferenceError: Cannot access 'Village' before initialization`: cada archivo espera a que el otro esté cargado. La solución: referirse a la otra entidad por su **nombre** (`'Village'`) e importarla con `import type`, que solo existe durante la compilación y desaparece del JavaScript generado. Así ya no hay un import real y, por tanto, tampoco un ciclo. `Utilisateur`, en cambio, no conoce a `Participation`: la relación solo se declara en un lado y basta con un import normal.
+
+**`onDelete: 'CASCADE'`.** Volvemos a ello más abajo.
+
+## Cargar los datos relacionados
+
+Por defecto, TypeORM solo carga las columnas de la tabla solicitada. Para obtener también los datos relacionados hay que indicarlo, con la opción `relations`:
+
+```ts title="src/villages/villages.service.ts" {13,24,33,34}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Village } from './village.entity.js';
+import { Participation } from './participation.entity.js';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(
+		@InjectRepository(Village) private readonly villages: Repository<Village>,
+		@InjectRepository(Participation) private readonly participations: Repository<Participation>,
+		private readonly utilisateursService: UtilisateursService,
+	) {}
+
+	creer(nom: string) {
+		const village = this.villages.create({ nom });
+		return this.villages.save(village);
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.villages.findOne({
+			where: { id },
+			relations: { participations: { utilisateur: true } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+
+	async rejoindre(villageId: number, utilisateurId: number, role: string) {
+		const village = await this.villages.findOneBy({ id: villageId });
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		const utilisateur = await this.utilisateursService.trouverUn(utilisateurId);
+		const participation = this.participations.create({ village, utilisateur, role });
+		return this.participations.save(participation);
+	}
+}
+```
+
+El servicio usa `UtilisateursService`: está en otro módulo, así que `UtilisateursModule` debe **exportarlo** y `VillagesModule` debe **importar** ese módulo, exactamente como en la parte 3, sección d. `VillagesModule` declara también sus dos entidades:
+
+```ts title="src/villages/villages.module.ts"
+@Module({
+	imports: [TypeOrmModule.forFeature([Village, Participation]), UtilisateursModule],
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+El controlador expone `POST /api/villages`, `GET /api/villages/:id` y `POST /api/villages/:id/rejoindre` (unirse; cuerpo: `utilisateurId` y `role`), con DTO validados como en la parte 4. Con una aldea y dos jugadores, `GET /api/villages/1` devuelve:
+
+```json
+{
+	"id": 1,
+	"nom": "Lune Rousse",
+	"participations": [
+		{ "id": 1, "role": "loup-garou", "vivant": true, "utilisateur": { "id": 2, "pseudo": "LouveGrise" } },
+		{ "id": 2, "role": "voyante", "vivant": true, "utilisateur": { "id": 3, "pseudo": "Chasseur42" } }
+	]
+}
+```
+
+Sin la opción `relations`, la clave `participations` simplemente no aparecería: `rejoindre`, que lee la aldea con `findOneBy`, no devuelve ninguna.
+
+## Lo que la base de datos rechaza
+
+Intenta eliminar un usuario que juega en una aldea. La respuesta es un error `500`, y el servidor muestra:
+
+```text
+update or delete on table "utilisateurs" violates foreign key constraint "FK_…" on table "participations"
+```
+
+No es un bug de tu código: es PostgreSQL, que **protege la integridad** de tus datos. Eliminar al usuario dejaría participaciones que apuntan a una fila que ya no existe, y la base de datos se niega a permitirlo. Lo contrario también es cierto: crear una participación para un usuario que no existe falla (`insert or update on table … violates foreign key constraint`).
+
+Este rechazo es el comportamiento por defecto. Cuando no tiene sentido, se elige otra cosa: es el papel de `onDelete: 'CASCADE'` en `Participation.village`. Elimina una aldea y todas sus participaciones desaparecen con ella. Es lógico: una participación no tiene ningún sentido sin su aldea. Pero no lo apliques por costumbre en todas partes: eliminar automáticamente el historial de un jugador que deja el juego sí sería una decisión que hay que sopesar.
+
+Aun así, para un rechazo, un `500` es una mala respuesta: el cliente no ha roto nada, pide algo que los datos prohíben. El código SQL `23503` identifica esta violación, que puedes capturar para responder `409 Conflict`:
+
+```ts {1,6-7}
+import { QueryFailedError } from 'typeorm';
+
+try {
+	await this.utilisateurs.delete(id);
+} catch (erreur) {
+	if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23503') {
+		throw new ConflictException('Cet utilisateur participe à un village : suppression impossible');
+	}
+	throw erreur;
+}
+```
+
+El `throw erreur` final es importante: cualquier otro error debe seguir propagándose tal cual.
+
+<Exercices partie={5} de={9} a={13}>
+
+<Exercice numero="5.9" titre="Los productos de un vendedor">
+Relaciona `Produit` con `Vendeur`: `@ManyToOne` del lado del producto (con `onDelete: 'CASCADE'`), `@OneToMany` del lado del vendedor. Añade `POST /api/vendeurs/:id/produits`, que crea un producto asociado a ese vendedor (un `404` si el vendedor no existe), con el DTO de la parte 4. Los productos que ya están en la base de datos no tienen vendedor: es normal. Mira con `\d produits` la columna `vendeurId` que ha añadido TypeORM.
+</Exercice>
+
+<Exercice numero="5.10" titre="Un vendedor con sus productos">
+Haz que `GET /api/vendeurs/:id` devuelva también los productos del vendedor, con la opción `relations`. Compara con la respuesta sin ella: la clave `produits` desaparece.
+</Exercice>
+
+<Exercice numero="5.11" titre="Las variantes">
+Las variantes se convierten en una tabla: crea la entidad `Variante` (`id`, `nom`, `stock` con `default: 0`), relacionada con `Produit` (`@ManyToOne` con `onDelete: 'CASCADE'`). Añade `POST /api/produits/:id/variantes` (un `404` si el producto no existe) y haz que `GET /api/produits/:id` devuelva las variantes del producto. Recuerda el error al arrancar cuando las dos entidades se importan mutuamente.
+</Exercice>
+
+<Exercice numero="5.12" titre="Un pedido y sus líneas">
+Crea `Commande` (pedido: `id`, `dateCommande` con `@CreateDateColumn()`) y `LigneCommande` (línea de pedido: `id`, `quantite`), relacionada con su pedido (`onDelete: 'CASCADE'`) y con una `Variante`. En `Commande`, declara `lignes` con `{ cascade: true }`: así `save` escribe el pedido y todas sus líneas de una vez. `POST /api/commandes` recibe `{ "lignes": [{ "varianteId": 1, "quantite": 2 }] }` (la validación completa de los arrays anidados, con `@ValidateNested`, va más allá de esta parte; pero con `forbidNonWhitelisted`, tu DTO debe al menos declarar `lignes` con `@IsArray()`, o la petición se rechazará), y `GET /api/commandes/:id` devuelve el pedido con sus líneas, la variante de cada una y el producto de cada variante.
+</Exercice>
+
+<Exercice numero="5.13" titre="Romper la integridad a propósito">
+Pide una variante que no existe (`"varianteId": 999`): anota el mensaje de error exacto del servidor. Luego haz un pedido real e intenta eliminar al vendedor del producto pedido: anota el error y explica por qué la base de datos lo rechaza. Por último, captura esa violación (código `23503`) para que la eliminación del vendedor responda `409 Conflict` con un mensaje claro, sin romper el `404` de un vendedor desconocido.
+</Exercice>
+
+</Exercices>

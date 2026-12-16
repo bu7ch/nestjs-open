@@ -1,0 +1,116 @@
+---
+title: "d · TypeScript, clases y decoradores"
+description: "Clases, interfaces implementadas y un primer encuentro con los decoradores."
+duree: 40
+prerequis: "Sección c (TypeScript, lo básico)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Dos últimos conceptos antes de sumergirnos en NestJS: las clases y los decoradores que las acompañan en todo el framework. Vamos a construir un mismo ejemplo paso a paso, añadiéndole una capacidad en cada etapa.
+
+## Las clases
+
+Una clase agrupa datos y las funciones que los manipulan. TypeScript añade un atajo muy práctico: declarar y asignar una propiedad directamente en los parámetros del constructor.
+
+```ts
+class Village {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+}
+
+const luneRousse = new Village('Lune Rousse');
+luneRousse.ajouterJoueur('Clémence');
+luneRousse.joueurs; // ['Clémence']
+```
+
+`public nom: string` hace tres cosas en una línea: declara la propiedad, le da un tipo y le asigna el argumento que recibe el constructor. Sin este atajo, habría que escribir `this.nom = nom;` a mano en el cuerpo del constructor.
+
+## Implementar una interfaz
+
+Una clase puede **implementar** una interfaz: TypeScript comprueba entonces que tiene todos los campos y métodos esperados. Añadamos esta capacidad a `Village`:
+
+```ts
+interface Presentable {
+	presenter(): string;
+}
+
+class Village implements Presentable {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+
+	presenter(): string {
+		return `${this.nom} (${this.joueurs.length} joueurs)`;
+	}
+}
+```
+
+Si quitas `presenter()` de la clase, TypeScript se niega a compilar: ya no respeta la interfaz que dice implementar.
+
+## Los decoradores
+
+Un **decorador** es una función precedida de `@`, aplicada a una clase, un método o una propiedad. Puede observar o modificar lo que decora, sin tocar su código. Añadámosle uno a `Village`:
+
+```ts
+function Journal() {
+	return function (classe: any) {
+		console.log(`Classe chargée : ${classe.name}`);
+	};
+}
+
+@Journal()
+class Village implements Presentable {
+	joueurs: string[] = [];
+
+	constructor(public nom: string) {}
+
+	ajouterJoueur(pseudo: string): void {
+		this.joueurs.push(pseudo);
+	}
+
+	presenter(): string {
+		return `${this.nom} (${this.joueurs.length} joueurs)`;
+	}
+}
+// aquí ya muestra: Classe chargée : Village
+
+new Village('Lune Rousse');
+```
+
+`Journal()` es una **fábrica de decoradores**: una función que devuelve el decorador que realmente se aplica. Por eso escribes `@Journal()`, con paréntesis, y no solo `@Journal`.
+
+Fíjate en dónde está el comentario: el mensaje (`Classe chargée`, «clase cargada») aparece en cuanto la clase se **declara**, al cargar el archivo, no en cada `new Village(...)`. Un decorador de clase observa la declaración, no las instancias que se crean después.
+
+Los decoradores forman parte del lenguaje: no hay nada que activar en `tsconfig.json` para el ejemplo anterior. Aun así, NestJS activa dos opciones en el suyo, `experimentalDecorators` y `emitDecoratorMetadata`, para que sus decoradores sepan reconocer automáticamente el tipo de tus dependencias. Un proyecto creado con la CLI de NestJS ya las trae activadas: no tendrás que hacer nada cuando llegues ahí.
+
+Nunca verás un decorador tan sencillo en código real, pero el principio es exactamente el que encontrarás en NestJS desde la parte 3: `@Controller('api/villages')` o `@Injectable()` son decoradores, solo que más elaborados. El framework los lee para saber cómo ensamblar tu aplicación.
+
+<Exercices partie={1} de={12} a={14}>
+
+<Exercice numero="1.12" titre="Una clase Joueur">
+Escribe una interfaz `JoueurDonnees` (los datos de un jugador) con `pseudo: string` y `role: string | null`. Después escribe una clase `Joueur` que la implemente, con `pseudo` y `role` como propiedades del constructor (el atajo `public`) y un método `estVivant(): boolean` (está vivo) que devuelva `true` (por ahora, todos los jugadores están vivos).
+</Exercice>
+
+<Exercice numero="1.13" titre="Aplicar un decorador">
+Aplica el decorador `Journal()` de la lección a tu clase `Joueur` del ejercicio anterior. Comprueba en la consola que el mensaje aparece en cuanto se ejecuta el archivo, incluso antes de crear una instancia.
+</Exercice>
+
+<Exercice numero="1.14" titre="Escribir tu propio decorador">
+Ahora te toca a ti escribir un decorador, siguiendo el modelo de `Journal()`. Escribe `Horodate()` (marca de tiempo), que muestre `Déclarée à` («declarada a las») seguido de la hora (`new Date().toLocaleTimeString()`) en el momento en que se declara la clase. Aplícalo a tu clase `Joueur`, además de `@Journal()`: nada impide acumular varios decoradores en una misma clase.
+</Exercice>
+
+</Exercices>

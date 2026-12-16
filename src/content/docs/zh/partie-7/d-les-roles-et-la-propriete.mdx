@@ -1,0 +1,189 @@
+---
+title: "d · 角色与归属"
+description: "根据用户的角色，以及什么属于他，来进行授权。"
+projet: loup-garou
+duree: 60
+prerequis: "c 节（保护路由）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+c 节的守卫知道是**谁**在调用，但还不知道这个人有权做什么：目前，已登录的玩家能做管理员能做的一切。现在我们要从认证走向**授权**，并且要区分两种拒绝：
+
+- **`401 Unauthorized`**：不知道你是谁（没有令牌，或令牌无效）。名字虽然叫“未授权”，其实是身份识别的问题。
+- **`403 Forbidden`**：知道你是谁，但你没有权限。重新登录也无济于事。
+
+## 一个装饰器和一个守卫，用来处理角色
+
+原理和 `@Public()` 相同：装饰器把一条信息挂到路由上，守卫再去读取它。
+
+```ts title="src/auth/roles.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+
+export const ROLES_CLE = 'roles';
+export const Roles = (...roles: Role[]) => SetMetadata(ROLES_CLE, roles);
+```
+
+```ts title="src/auth/roles.guard.ts" {16,18,19,20}
+import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+import { ROLES_CLE } from './roles.decorator.js';
+import type { RequeteAuthentifiee } from './types.js';
+
+@Injectable()
+export class RolesGuard implements CanActivate {
+	constructor(private readonly reflector: Reflector) {}
+
+	canActivate(contexte: ExecutionContext): boolean {
+		const rolesAutorises = this.reflector.getAllAndOverride<Role[] | undefined>(ROLES_CLE, [
+			contexte.getHandler(),
+			contexte.getClass(),
+		]);
+		if (!rolesAutorises) return true;
+
+		const utilisateur = contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur;
+		if (!utilisateur || !rolesAutorises.includes(utilisateur.role)) {
+			throw new ForbiddenException('Rôle insuffisant');
+		}
+		return true;
+	}
+}
+```
+
+- 第 16 行：没有 `@Roles(...)` 的路由不要求任何角色，守卫会放行（但 `AuthGuard` 仍然要求认证）。
+- 第 18 至 20 行：`AuthGuard` 存放到请求上的身份必须存在，**并且**角色在列表之中，否则返回 `403`。
+
+我们用 `APP_GUARD` 把它注册在第一个守卫旁边：
+
+```ts title="src/auth/auth.module.ts" {4}
+providers: [
+	AuthService,
+	{ provide: APP_GUARD, useClass: AuthGuard },
+	{ provide: APP_GUARD, useClass: RolesGuard },
+],
+```
+
+**顺序很重要。** 全局守卫按照声明的顺序执行，而 `RolesGuard` 要读取 `requete.utilisateur`（请求上的用户），只有 `AuthGuard` 会填写它。如果把这两行对调，`RolesGuard` 就会先执行，找不到任何人，于是拒绝所有人，连管理员也不例外：
+
+```text
+Error: expected 401 "Unauthorized", got 403 "Forbidden"
+Error: expected 200 "OK", got 403 "Forbidden"
+```
+
+现在，要把某个路由限定给管理员，只需给它加上装饰器：
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Controller('api/utilisateurs')
+export class UtilisateursController {
+	constructor(private readonly utilisateursService: UtilisateursService) {}
+
+	@Roles('admin')
+	@Get()
+	lister() {
+		return this.utilisateursService.lister();
+	}
+}
+```
+
+我们特意没有提供任何能把自己提升为管理员的路由：那会是一个完美的漏洞。第一个管理员直接在数据库中创建，或者在你的测试数据脚本中创建：
+
+```sql
+UPDATE utilisateurs SET role = 'admin' WHERE pseudo = 'Chef';
+```
+
+## 角色固定在令牌里
+
+有一点比较微妙：`RolesGuard` 读取的角色来自**令牌**，而令牌是在登录时签发的。如果你在数据库里把一个玩家提升为管理员，他当前的令牌在过期之前仍然写着 `joueur`（玩家）：他必须重新登录，才能得到更新后的令牌。反过来，被降级的管理员在令牌过期之前仍然保有权限。这是把有效期设短的又一个理由，也是使用无状态 JWT 必须了解的取舍：每次调用省下一次数据库查询，代价是信息不够新。
+
+## 属于你的东西
+
+角色回答的是“你有权执行这**类**操作吗？”，而不是“你有权对**这个资源**执行它吗？”。玩家可以加入村庄，但只能替自己加入。
+
+看看第 5 部分的 `rejoindre`（加入）路由：它从请求体中接收 `utilisateurId`（用户 id）。有了认证之后，这就成了漏洞：任何已登录的玩家只要改一下这个数字，就能把**任何人**加进一个村庄。规则是：如果服务器已经知道身份，就**绝不**相信客户端提供的身份；而令牌正好告诉了它：
+
+```ts title="src/villages/villages.controller.ts" {1,9,11}
+@Roles('admin')
+@Post()
+creer(@Body() dto: CreerVillageDto) { /* … */ }
+
+@Post(':id/rejoindre')
+rejoindre(
+	@Param('id', ParseIntPipe) id: number,
+	@Body() dto: RejoindreVillageDto,
+	@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees,
+) {
+	return this.villagesService.rejoindre(id, utilisateur.id, dto.role);
+}
+```
+
+```ts title="src/villages/dto/rejoindre-village.dto.ts"
+import { IsIn } from 'class-validator';
+
+export class RejoindreVillageDto {
+	@IsIn(['loup-garou', 'villageois', 'voyante'])
+	role: string;
+}
+```
+
+现在只有管理员才能创建村庄（第 1 行），而加入者的身份来自令牌（第 9 和 11 行）。DTO 不再包含 `utilisateurId`：多亏了 `forbidNonWhitelisted`（第 4 部分），如果客户端仍然尝试发送它，就会收到 `property utilisateurId should not exist`。
+
+## 测试
+
+```ts title="test/roles.e2e-spec.ts"
+it('refuse un joueur sur une route réservée aux admins (403)', async () => {
+	await creerCompte('Joueur1');
+	const jeton = await jetonDe('Joueur1');
+	const reponse = await http().get('/api/utilisateurs').set('Authorization', jeton).expect(403);
+	expect(reponse.body.message).toBe('Rôle insuffisant');
+});
+
+it('répond 401, pas 403, à quelqu\'un qui n\'est pas connecté', async () => {
+	await http().get('/api/utilisateurs').expect(401);
+});
+
+it('garde l\'ancien rôle dans un jeton déjà émis, jusqu\'à la prochaine connexion', async () => {
+	await creerCompte('Promu');
+	const ancien = await jetonDe('Promu');
+	await promouvoirAdmin('Promu');
+
+	await http().get('/api/utilisateurs').set('Authorization', ancien).expect(403);
+	const recent = await jetonDe('Promu');
+	await http().get('/api/utilisateurs').set('Authorization', recent).expect(200);
+});
+
+it('inscrit le joueur connecté, jamais celui qu\'on désigne dans le corps', async () => {
+	// … Alice 和 Bob 已存在，还有一个村庄
+	await http().post('/api/villages/1/rejoindre').set('Authorization', jetonAlice).send({ role: 'voyante' }).expect(201);
+
+	const reponse = await http().post('/api/villages/1/rejoindre').set('Authorization', jetonBob)
+		.send({ role: 'villageois', utilisateurId: 2 }).expect(400);
+	expect(reponse.body.message).toContain('property utilisateurId should not exist');
+
+	const village = await http().get('/api/villages/1').set('Authorization', jetonBob).expect(200);
+	expect(village.body.participations.map((p: { utilisateur: { pseudo: string } }) => p.utilisateur.pseudo)).toEqual(['Alice']);
+});
+```
+
+`creerCompte`（创建账户）、`jetonDe`（某人的令牌）和 `promouvoirAdmin`（提升为管理员）是测试文件里的小函数：第一个注册一名玩家，第二个让他登录并返回 `Bearer <jeton>`，第三个用 `UPDATE` 在数据库中修改他的角色。第三个测试记录了前文“角色固定在令牌里”中的取舍：既然这是我们选择接受的行为，不如把它写下来。
+
+<Exercices partie={7} de={12} a={14}>
+
+<Exercice numero="7.12" titre="三种角色">
+给你的交易平台加上 `@Roles()` 和 `RolesGuard`，用 `APP_GUARD` 注册在 `AuthGuard` **之后**。添加只对 `admin` 开放的 `GET /api/comptes`，列出所有账户（绝不返回哈希）。编写 e2e 测试：买家得到 `403`，没有令牌的访客得到 `401`（而不是 `403`），管理员得到 `200`。用一条 SQL `UPDATE` 把某个账户改为管理员，然后重新登录。
+</Exercice>
+
+<Exercice numero="7.13" titre="守卫的顺序">
+对调两个 `APP_GUARD`，重新运行 e2e 测试。记下本该是 `401` 和 `200` 的地方得到了哪些状态码，并解释为什么管理员也被拒绝。最后恢复顺序。
+</Exercice>
+
+<Exercice numero="7.14" titre="只能修改自己的商品">
+商品属于卖家，卖家属于账户（给 `Vendeur`（卖家）添加这个关系以及相应的迁移；课程没有提供把卖家关联到账户的路由：在测试中，用 `save` 或 `UPDATE` 来完成）。添加 `PATCH /api/produits/:id`，用来给商品改名：商品的所有者和 `admin` 可以操作，其他卖家得到 `403`（`Ce produit ne t'appartient pas`，“这个商品不属于你”），商品不存在则返回 `404`。用两个卖家账户以及第三个升为 `admin` 的账户来测试。不要接受请求体中的任何所有者标识符。
+</Exercice>
+
+</Exercices>

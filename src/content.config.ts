@@ -21,7 +21,7 @@ export const collections = {
 			}),
 		}),
 	}),
-	// Chaînes d'interface FR/EN (src/content/i18n/*.json), y compris nos clés maison.
+	// Chaînes d'interface de chaque langue (src/content/i18n/*.json), y compris nos clés maison.
 	i18n: defineCollection({
 		loader: i18nLoader(),
 		schema: i18nSchema({
@@ -68,7 +68,7 @@ export const collections = {
 				'entete.nav': z.string().optional(),
 				'entete.parcours': z.string().optional(),
 				'entete.commentCaMarche': z.string().optional(),
-				'langue.vers': z.string().optional(),
+				'langue.choisir': z.string().optional(),
 			}),
 		}),
 	}),

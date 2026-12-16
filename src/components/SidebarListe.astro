@@ -27,7 +27,7 @@ const numeroDePartie = (entrees: Entree[]) => {
 	return undefined;
 };
 // Un lien de sidebar pointe vers « …/partie-7/g-aller-plus-loin-passport/ » (FR) ou
-// « …/en/partie-7/g-aller-plus-loin-passport/ » (EN) : on compare la partie commune aux deux.
+// « …/en/partie-7/g-aller-plus-loin-passport/ » (autres langues) : on compare la partie commune.
 const estBonus = (href: string) => {
 	const m = /(partie-\d+\/[a-z0-9-]+)\/?(?:[?#].*)?$/.exec(href);
 	return m ? idsBonus.includes(m[1]) : false;

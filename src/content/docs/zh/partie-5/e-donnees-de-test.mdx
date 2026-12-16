@@ -1,0 +1,80 @@
+---
+title: "e · 测试数据"
+description: "一个用已知数据填充数据库的脚本，想运行多少次都可以。"
+projet: loup-garou
+duree: 40
+prerequis: "d 节（迁移）。"
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+刚执行完迁移的数据库是空的。要开发、测试路由或者展示成果，你需要一批已知的、始终相同的数据，一条命令就能准备好，而不是每次手动敲十个 `POST`。这就是**测试数据**脚本（英文叫 *seed*，即“种子”）的作用。
+
+这个脚本不需要 HTTP 服务器：它只需要你的数据库和实体。NestJS 的 `createApplicationContext` 可以启动应用，但**不**监听任何端口：模块会被创建，依赖注入正常工作，数据库连接也会建立，只是不提供任何路由。
+
+```ts title="src/seed.ts" {8-10,12,13,15}
+import { NestFactory } from '@nestjs/core';
+import { DataSource } from 'typeorm';
+import { AppModule } from './app.module.js';
+import { Utilisateur } from './utilisateurs/utilisateur.entity.js';
+import { Village } from './villages/village.entity.js';
+import { Participation } from './villages/participation.entity.js';
+
+if (process.env.NODE_ENV === 'production') {
+	throw new Error('Ce script efface les tables : interdit en production.');
+}
+
+const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error'] });
+const dataSource = app.get(DataSource);
+
+await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+
+const [louve, chasseur, voyante] = await dataSource.getRepository(Utilisateur).save([
+	{ pseudo: 'LouveGrise' },
+	{ pseudo: 'Chasseur42' },
+	{ pseudo: 'Voyante7' },
+]);
+const village = await dataSource.getRepository(Village).save({ nom: 'Lune Rousse' });
+await dataSource.getRepository(Participation).save([
+	{ village, utilisateur: louve, role: 'loup-garou' },
+	{ village, utilisateur: chasseur, role: 'chasseur' },
+	{ village, utilisateur: voyante, role: 'voyante' },
+]);
+
+console.log('3 utilisateurs, 1 village, 3 participations créés.');
+await app.close();
+```
+
+有几点值得注意：
+
+- `app.get(DataSource)` 取得数据库连接，`dataSource.getRepository(Utilisateur)` 给你的 Repository 和 `@InjectRepository` 给的一样，只是不经过服务。`save` 可以接收一个**数组**：它一次性写入所有行，并带着各自的 `id` 返回给你，再由解构（第 1 部分）放进 `louve`、`chasseur` 和 `voyante`（“母狼”“猎人”“预言家”）。
+- 参与记录接收的是**对象**（`village`、`utilisateur`），和 c 节一样：TypeORM 会从中取出外键。
+- `TRUNCATE … RESTART IDENTITY` 清空这些表，**并**把 `id` 计数器重置为 1。所有相关联的表都在同一条命令里清空，这样就不用操心外键的顺序。
+
+最后这一点让脚本具有**幂等性**：运行十次和运行一次的结果完全相同，数据库里都是 3 个用户、1 个村庄和 3 条参与记录。没有 `TRUNCATE`，每次运行都会新增一个村庄和几名玩家，`id` 也会越来越大。一个不用多想就能反复运行的测试数据脚本，你才会真的去用它。
+
+它同时也是一个**破坏性**的脚本：`TRUNCATE` 会删掉一切，而且无法恢复。所以文件开头有一道保护：如果 `NODE_ENV` 是 `production`，它就拒绝执行。生产数据库绝不能运行这个脚本，哪怕是误操作。
+
+把它接到一个 `npm` 脚本上，并先构建项目（和迁移一样）：
+
+```json title="package.json"
+"seed": "nest build && node dist/seed.js"
+```
+
+工作顺序变成：先用 `npm run migration:run` 创建表，再用 `npm run seed` 填充数据。数据库填充好之后，`GET /api/villages/1` 会返回村庄及其三条参与记录。第 6 部分会再次使用这套数据来测试你的 API。
+
+<Exercices partie={5} de={17} a={18}>
+
+<Exercice numero="5.17" titre="交易平台的产品数据">
+写出 `src/seed.ts`：两个卖家，四个分属于他们的产品，每个产品有两到三种规格，再加上一个包含几条明细的订单。把 `seed` 脚本加到 `package.json`，运行它，并用 `GET /api/vendeurs/1`、`GET /api/produits/1` 和 `GET /api/commandes/1` 检查结果。
+</Exercice>
+
+<Exercice numero="5.18" titre="可以反复运行的脚本">
+对五张表（`lignes_commande`、`commandes`、`variantes`、`produits`、`vendeurs`）执行 `TRUNCATE … RESTART IDENTITY`，让你的脚本具有幂等性。连续运行两次，用 `psql` 比较每张表的行数：应当完全相同，而且 `id` 重新从 1 开始。加上 `NODE_ENV === 'production'` 的保护，再用 `NODE_ENV=production node dist/seed.js` 检查它会拒绝执行，并且不碰数据库。
+</Exercice>
+
+</Exercices>

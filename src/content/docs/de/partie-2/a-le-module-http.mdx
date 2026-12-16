@@ -1,0 +1,123 @@
+---
+title: "a · Das native http-Modul"
+description: "Ein HTTP-Server ganz ohne Abhängigkeiten, mit dem http-Modul von Node."
+duree: 40
+prerequis: "Teil 1 abgeschlossen: modernes JavaScript, asynchroner Code und TypeScript-Grundlagen."
+exercices: 4
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Node.js bringt ein Modul `http` mit, das ohne jede Installation einen Server betreiben kann. Es arbeitet sehr nah an der Technik – du wirst sehen, warum niemand dort stehen bleibt –, aber wer diese Schicht versteht, versteht auch alles besser, was darauf aufbaut, Express und NestJS eingeschlossen.
+
+## Ein erster Server
+
+```js title="serveur.mjs"
+import { createServer } from 'node:http';
+
+const serveur = createServer((req, res) => {
+	res.writeHead(200, { 'Content-Type': 'text/plain' });
+	res.end('Bonjour, NestJS Open !');
+});
+
+serveur.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+`createServer` nimmt eine Funktion entgegen, die bei **jeder Anfrage** aufgerufen wird, und zwar mit zwei Objekten: `req` (die Anfrage) und `res` (die Antwort, die du selbst aufbaust). `res.writeHead(statut, en-têtes)` (Status, Header) legt den Statuscode und die Header fest, `res.end(corps)` (Body) schickt die Antwort ab und beendet den Austausch. Starte diese Datei mit `node serveur.mjs` und rufe dann `http://localhost:3000` in deinem Browser oder in einem zweiten Terminal auf:
+
+```bash
+curl http://localhost:3000
+```
+
+## Routing von Hand
+
+Nichts leitet eine Anfrage automatisch an den richtigen Code weiter: Du musst `req.method` und `req.url` selbst auslesen.
+
+```js title="serveur.mjs" {6-10,12-15}
+import { createServer } from 'node:http';
+
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+const serveur = createServer((req, res) => {
+	if (req.method === 'GET' && req.url === '/api/villages') {
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify(villages));
+		return;
+	}
+
+	res.writeHead(404, { 'Content-Type': 'application/json' });
+	res.end(JSON.stringify({ message: 'Route inconnue' }));
+});
+
+serveur.listen(3000);
+```
+
+Stell dir dieses `if` für zehn Routen vor: unlesbar und leicht kaputt zu machen, sobald eine elfte dazukommt. Merk dir diesen Schmerz für Abschnitt c.
+
+## Die URL auslesen
+
+`req.url` ist ein einfacher String (`/api/villages/1?tri=nom`), der noch nicht zerlegt ist. Die native Klasse `URL` hilft dir, die einzelnen Teile herauszuholen:
+
+```js
+const url = new URL(req.url, 'http://localhost');
+url.pathname; // '/api/villages/1'
+url.searchParams.get('tri'); // 'nom'
+```
+
+Eine ID im Pfad (`/api/villages/1`) musst du selbst herausschneiden – in Abschnitt c nimmt dir Express das ab:
+
+```js
+const segments = url.pathname.split('/'); // ['', 'api', 'villages', '1']
+const id = segments.at(-1); // '1'
+```
+
+## Den Body einer Anfrage lesen
+
+Anders als `req.url` kommt der **Body** (der Inhalt) einer POST-Anfrage nicht auf einmal an: Er trifft stückweise als Datenstrom ein (in Form von `Buffer`-Objekten). Du musst die Stücke sammeln, bevor du ihn lesen kannst.
+
+```js
+function lireCorps(req) {
+	return new Promise((resolve, reject) => {
+		let donnees = '';
+		req.on('data', (morceau) => (donnees += morceau));
+		req.on('end', () => resolve(donnees));
+		req.on('error', reject);
+	});
+}
+```
+
+`lireCorps` („Body lesen“) gibt eine Promise zurück: Du kannst die Funktion mit `await` verwenden und den erhaltenen String dann an `JSON.parse` übergeben.
+
+<Exercices partie={2} de={1} a={4}>
+
+<Exercice numero="2.1" titre="Ein minimaler Server">
+Schreibe `serveur.mjs`: einen Server, der unter jeder URL mit `Bonjour !` als reinem Text antwortet. Starte ihn und prüfe ihn mit `curl http://localhost:3000`.
+</Exercice>
+
+<Exercice numero="2.2" titre="Zwei Routen unterscheiden">
+Füge eine Route `GET /api/villages` hinzu, die ein Array von Dörfern als JSON zurückgibt (mindestens `id` und `nom`). Jede andere Anfrage muss den Status `404` mit `{ "message": "Route inconnue" }` zurückgeben, ebenfalls als JSON.
+</Exercice>
+
+<Exercice numero="2.3" titre="Ein bestimmtes Dorf und eine Sortierung">
+Füge `GET /api/villages/:id` hinzu (hole `id` aus `req.url`): Die Route gibt das passende Dorf zurück oder `404`, wenn es keines gibt. Unterstütze außerdem `?tri=nom` bei `GET /api/villages`: Damit wird das zurückgegebene Array alphabetisch nach Namen sortiert.
+</Exercice>
+
+<Exercice numero="2.4" titre="Ein Dorf erstellen">
+Füge `POST /api/villages` hinzu: Lies den Body der Anfrage mit `lireCorps` (siehe oben), parse ihn als JSON, füge das neue Dorf zum Array im Arbeitsspeicher hinzu und gib es mit dem Status `201` zurück. Prüfe mit:
+
+```bash
+curl -X POST http://localhost:3000/api/villages \
+	-H "Content-Type: application/json" \
+	-d '{"id":"3","nom":"Clairval"}'
+```
+</Exercice>
+
+</Exercices>

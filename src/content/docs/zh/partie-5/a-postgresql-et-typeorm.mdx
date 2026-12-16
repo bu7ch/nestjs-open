@@ -1,0 +1,177 @@
+---
+title: "a · PostgreSQL 与 TypeORM"
+description: "用 Docker 启动数据库，从 NestJS 连接它，并写出第一个实体。"
+projet: loup-garou
+duree: 50
+prerequis: "第 4 部分，尤其是 d 节（配置）。"
+exercices: 4
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**数据库**是一个独立的程序，它把你的数据存到磁盘上，并回答你的查询：NestJS 服务器和它对话，就像客户端和 HTTP 服务器对话一样。**PostgreSQL** 是最常用的数据库之一。为了不用直接安装到你的电脑上，我们用 Docker 或 Podman 在一个**容器**里运行它。
+
+:::note[Docker 还是 Podman]
+两者装一个就行。**Docker Desktop** 最普及（见 `docs.docker.com/get-started/get-docker/`），用 `docker --version` 检查。**Podman**（`podman.io`）是自由免费的替代品，不需要常驻后台的服务，用 `podman --version` 检查。在 macOS 和 Windows 上，Podman 会运行一个小型虚拟机，只需准备一次：先执行 `podman machine init`，再执行 `podman machine start`。在 Linux 上，它可以直接使用。
+
+两个工具读取的是同一个 `docker-compose.yml` 文件。使用 Podman 时，只要把这一部分所有命令里的 `docker` 换成 `podman` 就行（`podman compose up -d`、`podman compose exec db psql …`）。`podman compose` 依赖一个 compose 工具，如果没有就需要安装（`podman-compose` 或 `docker-compose`）：第一次运行时 Podman 会提示你。课程后面统一写作 `docker compose`。
+:::
+
+在项目根目录创建 `docker-compose.yml`：
+
+```yaml title="docker-compose.yml"
+services:
+  db:
+    image: docker.io/library/postgres:16
+    environment:
+      POSTGRES_USER: loupgarou
+      POSTGRES_PASSWORD: loupgarou
+      POSTGRES_DB: loupgarou
+    ports:
+      - "5432:5432"
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+
+volumes:
+  donnees-postgres:
+```
+
+写出镜像的完整名称（`docker.io/library/…`），Podman 就不会问你去哪个镜像仓库找它；Docker 也接受这种写法。`volumes` 让数据在容器被删除后仍然保留：没有它，容器一删，数据就全丢了。在后台启动数据库：
+
+```bash
+docker compose up -d
+```
+
+## 用 ORM 和数据库对话
+
+每个查询都手写 SQL，很快就会让人厌烦。**ORM**（*Object-Relational Mapper*，对象关系映射器）在代码里的类和数据库里的表之间建立联系。我们使用 **TypeORM**，它通过一个专门的包与 NestJS 集成：
+
+```bash
+npm install @nestjs/typeorm typeorm pg
+```
+
+`pg` 是真正和 PostgreSQL 通信的驱动程序。连接参数放在 `.env` 里，和第 4 部分一样：
+
+```bash title=".env"
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=loupgarou
+DB_PASSWORD=loupgarou
+DB_NAME=loupgarou
+```
+
+`AppModule` 在启动时通过 `ConfigService` 读取这些变量，并连接数据库：
+
+```ts title="src/app.module.ts" {2,3,8-20}
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({ isGlobal: true }),
+		TypeOrmModule.forRootAsync({
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => ({
+				type: 'postgres',
+				host: config.get('DB_HOST'),
+				port: config.get('DB_PORT'),
+				username: config.get('DB_USER'),
+				password: config.get('DB_PASSWORD'),
+				database: config.get('DB_NAME'),
+				autoLoadEntities: true,
+				synchronize: true,
+			}),
+		}),
+	],
+})
+export class AppModule {}
+```
+
+带 `inject` 的 `forRootAsync` 应该会让你想起什么：这就是依赖注入，和第 3 部分一样。NestJS 先创建 `ConfigService`，再把它传给 `useFactory`。有两个选项值得解释一下：
+
+- `autoLoadEntities: true`：在模块中声明的所有实体（见下文）都会自动注册。
+- `synchronize: true`：TypeORM 会自动创建和修改表，让它们与你的实体保持一致。起步时很方便，但**在生产环境中很危险**。d 节会解释原因，以及用什么来代替它。
+
+## 第一个实体
+
+**实体**是一个描述数据表的类。每个带装饰器的属性都会变成一列。又是装饰器，原理始终和第 1 部分一样：
+
+```ts title="src/utilisateurs/utilisateur.entity.ts"
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	pseudo: string;
+}
+```
+
+`@Entity('utilisateurs')` 给表命名。`@PrimaryGeneratedColumn()` 是主键：每新增一行，数据库就自动分配一个唯一的编号。TypeORM 根据 TypeScript 类型推断列的类型（`string` 变成 `character varying`，`number` 变成 `integer`）。
+
+要使用这个实体，需要在它所属的模块里用 `TypeOrmModule.forFeature` 声明。这样它就可以被使用，并且会注册到数据库连接上（多亏了 `autoLoadEntities`）：
+
+```ts title="src/utilisateurs/utilisateurs.module.ts" {2,3,8}
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { UtilisateursService } from './utilisateurs.service.js';
+import { UtilisateursController } from './utilisateurs.controller.js';
+
+@Module({
+	imports: [TypeOrmModule.forFeature([Utilisateur])],
+	controllers: [UtilisateursController],
+	providers: [UtilisateursService],
+})
+export class UtilisateursModule {}
+```
+
+服务会拿到一个 **Repository**（仓库）：这是负责读写这张表中各行的对象。我们用 `@InjectRepository` 通过构造函数注入它，和其他 provider 一样：
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {2,3,8,11}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+}
+```
+
+添加一个控制器，提供 `GET /api/utilisateurs` 并调用 `trouverTous()`（“查找全部”），然后重启服务器。响应是一个空数组。这很正常：表已经存在，但还没有添加任何行。直接到数据库里检查表是否已经创建：
+
+```bash
+docker compose exec db psql -U loupgarou -d loupgarou -c '\dt'
+```
+
+<Exercices partie={5} de={1} a={4}>
+
+<Exercice numero="5.1" titre="交易平台的数据库">
+写一个 `compose.yaml`（或 `docker-compose.yml`；练习仓库里已经有一个现成的），包含一个 PostgreSQL 16 服务（用户名、密码和数据库名都是 `marketplace`），然后用 Docker 或 Podman 启动它。安装 `@nestjs/typeorm`、`typeorm` 和 `pg`。把五个 `DB_*` 变量加到 `.env`，并在 `AppModule` 中接入 `TypeOrmModule.forRootAsync`（带上 `autoLoadEntities` 和 `synchronize`）。检查服务器启动时没有错误。
+</Exercice>
+
+<Exercice numero="5.2" titre="故意断开数据库">
+停掉数据库（`docker compose stop`），然后重新启动 NestJS 服务器。记下确切的错误信息，以及它重复出现的频率：将来某一天，生产环境的数据库连不上时，你看到的就是它。重新启动数据库（`docker compose start`），让一切恢复正常。
+</Exercice>
+
+<Exercice numero="5.3" titre="卖家">
+创建实体 `Vendeur`（“卖家”，包含 `id`、`nom`），用 `TypeOrmModule.forFeature` 写好它的模块，再写一个注入其 Repository 的服务。添加 `GET /api/vendeurs`，返回所有卖家。用本节的 `\dt` 命令检查表 `vendeurs` 确实已经创建。
+</Exercice>
+
+<Exercice numero="5.4" titre="真正保存一个卖家">
+添加 `POST /api/vendeurs`，使用经过校验的 DTO（`nom` 不能为空，见第 4 部分 b 节）。在 Repository 上先用 `create` 再用 `save`：`create` 生成对象，`save` 把它写入数据库，并连同 `id` 一起返回给你。创建一个卖家，**重启服务器**，再读取 `GET /api/vendeurs`：卖家还在。这就是它和内存数组的全部区别。
+</Exercice>
+
+</Exercices>

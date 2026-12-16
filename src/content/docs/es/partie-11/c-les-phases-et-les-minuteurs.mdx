@@ -1,0 +1,369 @@
+---
+title: "c · Las fases y los temporizadores"
+description: "Hacer que el día y la noche cambien a su hora, con jobs diferidos en Redis que sobreviven a un reinicio, y avisar a los jugadores, sea cual sea el servidor."
+projet: loup-garou
+duree: 80
+prerequis: "Secciones a y b (el gateway, las salas)."
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Un día en la aldea dura cinco minutos; una noche, dos. Pasado ese tiempo, la fase debe cambiar **sola**, y cada jugador debe enterarse en menos de un segundo. Lo primero que se nos ocurre es un `setTimeout`:
+
+```ts
+setTimeout(() => this.basculer(villageId), 5 * 60_000);
+```
+
+Tiene dos defectos. Este temporizador vive en la **memoria** del proceso: reinicia el servidor (una actualización, una caída) y todas las aldeas en curso se quedan bloqueadas en su fase para siempre. Y si hay dos instancias del servidor en marcha, nada dice cuál es responsable de cada aldea.
+
+Hay que guardar, pues, el temporizador **fuera** del proceso, en un lugar que sobreviva a los reinicios y que compartan todas las instancias. Es la función de una **cola de tareas**: depositamos en ella un **job** («cambia la fase de la aldea 12 dentro de cinco minutos»), y un **worker** lo recoge cuando llega la hora. Usamos **BullMQ**, que guarda sus colas en **Redis**, una base de datos en memoria, muy rápida, que también sabe escribir en disco.
+
+## Redis y BullMQ
+
+Redis ya está en marcha: es el servicio `redis` de tu `docker-compose.yml` (parte 10, sección c), con `REDIS_HOST` y `REDIS_PORT` en tu configuración y en `.env.test`. Añade `DUREE_JOUR_MS` y `DUREE_NUIT_MS`, la duración del día y de la noche en milisegundos, a `.env`, a `.env.test` y a tu validación del entorno.
+
+```bash
+npm install @nestjs/bullmq bullmq
+```
+
+BullMQ habla con Redis mediante `ioredis`, que instalaste en la parte 10. Desde su versión 6, BullMQ ya no lo instala por su cuenta: en un proyecto que no lo tuviera, la aplicación arranca y luego repite en bucle:
+
+```text
+Error: BullMQ could not load the optional 'ioredis' package. Install it with `npm install ioredis`, or provide a different Redis client instance (e.g. node-redis) via the connection option. In a native ESM environment, pass an already-constructed client instance instead of connection options.
+```
+
+Incluso hemos visto a Vitest detenerse con `JavaScript heap out of memory` en esta situación: si un test falla de forma incomprensible justo después de añadir BullMQ, comprueba primero ese paquete. La última frase del mensaje no te afecta: con `ioredis` instalado, las opciones de conexión de más abajo funcionan en nuestro proyecto, aunque use los módulos ES nativos (el `"type": "module"` de su `package.json`).
+
+La conexión se declara una sola vez, para todas las colas, en `AppModule`:
+
+```ts title="src/app.module.ts"
+BullModule.forRootAsync({
+	inject: [ConfigService],
+	useFactory: (config: ConfigService) => ({
+		connection: { host: config.get<string>('REDIS_HOST'), port: Number(config.get('REDIS_PORT')) },
+	}),
+}),
+```
+
+Si Redis no responde, la aplicación **arranca igualmente** (`Nest application successfully started`), y luego sus logs se llenan de errores `connect ECONNREFUSED`, seguidos de la dirección de Redis, varios por segundo. Nada la detiene: te toca a ti vigilar que Redis esté bien, y esa es la función de la ruta de salud de la parte 10.
+
+## Programar el final de una fase
+
+El **productor** deposita los jobs. Es un servicio que recibe la cola por inyección:
+
+```ts title="src/phases/phases.service.ts" {11,15,18}
+import { InjectQueue } from '@nestjs/bullmq';
+import { Injectable } from '@nestjs/common';
+import type { Queue } from 'bullmq';
+import type { Phase } from '../villages/village.entity.js';
+
+export interface FinDePhase {
+	villageId: number;
+	phase: Phase;
+}
+
+export const idFinDePhase = (villageId: number, phase: Phase) => `fin-${phase}-${villageId}`;
+
+@Injectable()
+export class PhasesService {
+	constructor(@InjectQueue('phases') private readonly file: Queue<FinDePhase>) {}
+
+	programmerFin(villageId: number, phase: Phase, delaiEnMs: number) {
+		return this.file.add('fin-de-phase', { villageId, phase }, { jobId: idFinDePhase(villageId, phase), delay: delaiEnMs, removeOnComplete: true, removeOnFail: true });
+	}
+}
+```
+
+- Línea 15: `@InjectQueue('phases')` da la cola llamada `phases`. Su tipo, `Queue<FinDePhase>`, describe los datos de sus jobs.
+- Línea 18: `add` deposita un job. `delay` lo hace **diferido**: espera en Redis y solo se recogerá cuando pase ese tiempo. Los datos (`{ villageId, phase }`) se guardan con él en JSON.
+- Línea 11: cada job recibe un **identificador elegido por nosotros**, `jobId`, en lugar de un número automático. Es lo que permitirá encontrarlo para cancelarlo. Tiene sus reglas, que descubrimos por las malas:
+
+| `jobId` | Lo que responde `add` |
+|---|---|
+| `'fin-de-phase:12'` | `Custom Id cannot contain :` |
+| `'12'` | `Custom Id cannot be integers` |
+| un identificador que ya está en la cola | **nada**: ningún job nuevo, y el tiempo de espera sigue siendo el antiguo |
+
+La última fila es la más traicionera, porque no lanza ningún error. Volveremos a ella enseguida.
+
+La cola se declara en el módulo que la usa:
+
+```ts title="src/phases/phases.module.ts"
+@Module({
+	imports: [BullModule.registerQueue({ name: 'phases' }), JeuModule, VillagesModule],
+	providers: [PhasesService, PhasesProcessor],
+	exports: [PhasesService],
+})
+export class PhasesModule {}
+```
+
+`JeuModule` debe exportar `JeuGateway`, que el worker va a utilizar.
+
+## El worker
+
+El **consumidor**, o worker, recoge los jobs cuando llega su hora. Con NestJS, es una clase marcada con `@Processor`, que hereda de `WorkerHost` e implementa `process`:
+
+```ts title="src/phases/phases.processor.ts" {8,19,22,24,25,26}
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { ConfigService } from '@nestjs/config';
+import type { Job } from 'bullmq';
+import { JeuGateway } from '../jeu/jeu.gateway.js';
+import { VillagesService } from '../villages/villages.service.js';
+import { PhasesService, type FinDePhase } from './phases.service.js';
+
+@Processor('phases')
+export class PhasesProcessor extends WorkerHost {
+	constructor(
+		private readonly villages: VillagesService,
+		private readonly jeu: JeuGateway,
+		private readonly phases: PhasesService,
+		private readonly config: ConfigService,
+	) {
+		super();
+	}
+
+	async process(job: Job<FinDePhase>) {
+		const { villageId, phase } = job.data;
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village || village.phase !== phase) return 'ignoré';
+		const suivante = phase === 'jour' ? 'nuit' : 'jour';
+		await this.villages.changerPhase(villageId, suivante);
+		this.jeu.diffuserPhase(villageId, suivante);
+		await this.phases.programmerFin(villageId, suivante, Number(this.config.get(suivante === 'jour' ? 'DUREE_JOUR_MS' : 'DUREE_NUIT_MS')));
+		return suivante;
+	}
+}
+```
+
+- Línea 8: `@Processor('phases')` conecta la clase a la cola del mismo nombre. Al arrancar la aplicación, NestJS crea un worker que espera los jobs de esa cola.
+- Línea 19: `process` se llama para cada job. Lo que devuelve se convierte en el **resultado** del job (`job.returnvalue`), muy útil en los tests.
+- Línea 22: el job dice «termina el **día** de la aldea 12». Si la aldea ya no está en esa fase (alguien la ha cambiado entretanto), el job está **caducado**: no hace nada. Sin esta comprobación, un job con retraso haría cambiar la fase dos veces.
+- Líneas 24 a 26: el cambio en sí, en la base de datos; luego el anuncio a los jugadores de la sala de la aldea (`diffuserPhase` hace `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)`); y después la programación de la fase siguiente. Así la aldea funciona sola, del día a la noche y de la noche al día.
+
+`changerPhase` es un simple `update` en `VillagesService`. Cuando empieza una partida, el servicio que la lanza es quien llama a `programmerFin` para el primer día.
+
+### Por qué `fin-jour-12` y no `fin-12`
+
+La primera versión de este código usaba el mismo identificador para todos los finales de fase de una aldea. El test «el final de la noche está programado» falló: el único job que se encontraba con ese identificador era el del día, que estaba terminando, y no se había añadido ningún final de noche. El motivo: en la línea 26, el job que termina el día **sigue en curso** cuando programa el final de la noche. Su identificador ya está en la cola, y `add` no añade nada (última fila de la tabla). De ahí un identificador por fase: `fin-jour-12` («fin del día») y luego `fin-nuit-12` («fin de la noche»).
+
+Y `removeOnComplete: true` (línea 18 del servicio) no es un simple detalle de limpieza. Sin él, un job terminado **permanece** en Redis con su identificador. Lo hemos medido con fases de 150 ms: la aldea cambia dos veces (noche, luego día) y después **nunca más**, porque el segundo `fin-jour-12` se topa con el primero, terminado pero todavía presente. Con `removeOnComplete: true`, la misma prueba encadena las fases sin fin.
+
+## Cancelar, reprogramar
+
+Si todos los jugadores han votado antes de que acabe el día, no hace falta esperar. Añadimos dos métodos a `PhasesService`:
+
+```ts title="src/phases/phases.service.ts" {2,4,10,11}
+async annulerFin(villageId: number, phase: Phase) {
+	const job = await this.file.getJob(idFinDePhase(villageId, phase));
+	if (!job) return false;
+	await job.remove();
+	return true;
+}
+
+async reprogrammerFin(villageId: number, phase: Phase, delaiEnMs: number) {
+	const job = await this.file.getJob(idFinDePhase(villageId, phase));
+	if (!job || !(await job.isDelayed())) return false;
+	await job.changeDelay(delaiEnMs);
+	return true;
+}
+```
+
+- Líneas 2 y 4: aquí es donde sirve el `jobId` elegido: encontramos el job por su nombre y lo eliminamos de Redis. Una vez eliminado, ya no puede ejecutarse.
+- Líneas 10 y 11: `changeDelay` cambia el tiempo de espera de un job que **todavía está esperando**. Un job ya en curso ha dejado de estar diferido: lo rechazamos.
+
+¿Por qué `getJob` primero, en lugar de `this.file.remove(id)` directamente? Porque, en la versión de BullMQ que usamos aquí (6.3), `remove` respondió `1` para un job que existía **y también** para un identificador que nunca había existido. Con él solo, es imposible saber si hemos cancelado algo.
+
+## Probar con un Redis de verdad
+
+Los tests usan el Redis real, igual que usan el PostgreSQL real. Surgen dos preguntas: cómo esperar a un job y cómo no mezclar los de dos tests.
+
+Para esperar, nada de esperas arbitrarias: escuchamos al worker. `app.get(PhasesProcessor).worker` es el worker BullMQ que NestJS ha creado, y emite `completed` con cada job terminado.
+
+```ts title="test/phases.e2e-spec.ts"
+/** Promesa del resultado del job, cuando el worker de esta aplicación lo ha terminado. */
+const termine = (jobId: string) =>
+	new Promise((resolve) => {
+		const worker = app.get(PhasesProcessor).worker;
+		const surFin = (job: { id?: string; returnvalue: unknown }) => {
+			if (job.id !== jobId) return;
+			worker.off('completed', surFin);
+			resolve(job.returnvalue);
+		};
+		worker.on('completed', surFin);
+	});
+
+beforeEach(async () => {
+	await file.obliterate({ force: true });
+	await dataSource.query('TRUNCATE TABLE messages, participations, villages, utilisateurs RESTART IDENTITY CASCADE');
+});
+
+it('à la fin du jour, la nuit tombe, les joueurs sont prévenus, et la fin de la nuit est programmée', async () => {
+	const village = await o.creerVillage('jour');
+	const client = await joueurDans(village);
+	const evenement = attendre(client, 'phase:changee');
+	const fini = termine(idFinDePhase(village, 'jour'));
+	await phases.programmerFin(village, 'jour', 200);
+	expect(await file.getDelayedCount()).toBe(1);
+
+	expect(await evenement).toEqual({ villageId: village, phase: 'nuit' });
+	expect(await fini).toBe('nuit');
+	expect(await phaseDe(village)).toBe('nuit');
+	const suivant = await file.getJob(idFinDePhase(village, 'nuit'));
+	expect(suivant?.data).toEqual({ villageId: village, phase: 'nuit' });
+	expect(await suivant?.getState()).toBe('delayed');
+	expect(suivant?.delay).toBe(60000);
+});
+```
+
+`file` («cola») viene de `app.get<Queue>(getQueueToken('phases'))`, `joueurDans` conecta a un jugador a la aldea (sección b), y `phaseDe` vuelve a leer la fase con SQL. `obliterate` vacía la cola entre dos tests; `force: true` lo obliga a hacerlo aunque queden jobs en curso.
+
+Una trampa, encontrada con este mismo test: el cliente recibe `phase:changee` **antes** de que el job haya terminado (línea 25 del worker, antes de la 26). La primera versión se detenía ahí, y los tests siguientes fallaron con `Error: Missing key for job fin-jour-1. moveToFinished`: su `obliterate` había borrado el job que el worker todavía estaba terminando. De ahí el `await fini`: cada test espera a que **sus** jobs hayan terminado.
+
+Las duraciones de fase de los tests son largas (`DUREE_JOUR_MS=60000` en `.env.test`): ninguna fase siguiente se ejecuta durante los tests, solo comprobamos que está programada. Y no usamos los temporizadores falsos de Vitest: probamos `vi.useFakeTimers()` y adelantamos el tiempo 61 segundos, y el job de 60 segundos seguía `delayed`. La espera la gestionan Redis y el worker, no un `setTimeout` que Vitest pudiera acelerar. Así que programamos esperas **de verdad**, muy cortas (200 ms, o 0).
+
+La cancelación y el duplicado se prueban sin esperar nada, consultando Redis:
+
+```ts title="test/phases.e2e-spec.ts"
+it('annule une fin de phase : le job disparaît de Redis', async () => {
+	const village = await o.creerVillage('jour');
+	await phases.programmerFin(village, 'jour', 60000);
+	expect(await phases.annulerFin(village, 'jour')).toBe(true);
+	expect(await file.getJob(idFinDePhase(village, 'jour'))).toBeUndefined();
+	expect(await file.getDelayedCount()).toBe(0);
+	expect(await phases.annulerFin(village, 'jour')).toBe(false);
+});
+
+it('programmer deux fois le même identifiant ne change rien', async () => {
+	const village = await o.creerVillage('jour');
+	await phases.programmerFin(village, 'jour', 60000);
+	await phases.programmerFin(village, 'jour', 100);
+	const job = await file.getJob(idFinDePhase(village, 'jour'));
+	expect(job?.delay).toBe(60000);
+	expect(await file.getDelayedCount()).toBe(1);
+});
+```
+
+Un job caducado se prueba con una espera de 0: `programmerFin(village, 'jour', 0)` en una aldea que ya está en la noche, y `await termine(…)` vale `'ignoré'`.
+
+### El reinicio
+
+Es la razón de ser de todo esto. El test detiene la aplicación mientras un job espera, arranca una nueva y comprueba que la fase cambia de todos modos:
+
+```ts title="test/phases.e2e-spec.ts" {4,6,14}
+it('survit à un redémarrage du serveur', async () => {
+	const village = await o.creerVillage('jour');
+	await phases.programmerFin(village, 'jour', 1500);
+	await app.close(); // el servidor se detiene, el job espera en Redis
+
+	({ app, url, dataSource } = await demarrer());
+	o = outils(app, dataSource);
+	file = app.get<Queue>(getQueueToken('phases'));
+	phases = app.get(PhasesService);
+	expect(await file.getDelayedCount()).toBe(1);
+
+	const client = await joueurDans(village);
+	const fini = termine(idFinDePhase(village, 'jour'));
+	expect(await attendre(client, 'phase:changee')).toEqual({ villageId: village, phase: 'nuit' });
+	await fini;
+});
+```
+
+En la línea 4 ya no hay ningún worker en marcha. En la línea 6 arranca una aplicación completamente nueva, que no sabe nada del pasado. Sin embargo, al cabo de los 1,5 segundos, **su** worker recoge el job, y el jugador, conectado a este nuevo servidor, recibe la noche. El temporizador estaba en Redis, no en el proceso.
+
+## Varios servidores
+
+En producción, a menudo se ejecutan **varias instancias** del mismo servidor, para soportar la carga o para reiniciar una sin interrumpir el juego. Cada instancia tiene su worker, y BullMQ da cada job a **uno solo** de ellos. Este es el problema que plantea, reproducido en un test: dos aplicaciones A y B, un jugador conectado a A, y el worker de A en pausa (`worker.pause()`) para que sea el de B quien recoja el job.
+
+```text
+Error: phase:changee jamais reçu
+```
+
+El worker de B sí cambió la fase, y `diffuserPhase` sí emitió, pero en el servidor socket.io de **B**, que solo conoce a sus propios clientes. Lo mismo pasa con el chat: un lobo conectado a B escribe, y su cómplice conectado a A no oye nada (`chat:message jamais reçu`, es decir, «nunca recibido»). Las salas de socket.io son, por defecto, **locales** a cada instancia.
+
+La solución es un **adaptador**: un componente de socket.io que retransmite cada emisión a las demás instancias, aquí a través de Redis.
+
+```bash
+npm install @socket.io/redis-adapter
+```
+
+```ts title="src/jeu/redis-io.adapter.ts" {17,19,20,22,26}
+import type { INestApplicationContext } from '@nestjs/common';
+import { IoAdapter } from '@nestjs/platform-socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import { Redis } from 'ioredis';
+import type { Server, ServerOptions } from 'socket.io';
+
+export class RedisIoAdapter extends IoAdapter {
+	private readonly clients: Redis[] = [];
+
+	constructor(
+		app: INestApplicationContext,
+		private readonly redis: { host: string; port: number },
+	) {
+		super(app);
+	}
+
+	override createIOServer(port: number, options?: ServerOptions): Server {
+		const serveur: Server = super.createIOServer(port, options);
+		const publication = new Redis(this.redis);
+		const abonnement = publication.duplicate();
+		this.clients.push(publication, abonnement);
+		serveur.adapter(createAdapter(publication, abonnement));
+		return serveur;
+	}
+
+	override async dispose() {
+		await super.dispose();
+		await Promise.all(this.clients.map((client) => client.quit()));
+	}
+}
+```
+
+- Línea 17: `IoAdapter` es el adaptador que NestJS usa por defecto; lo extendemos. `createIOServer` crea el servidor socket.io.
+- Líneas 19 y 20: el adaptador necesita dos conexiones a Redis: una **publica** las emisiones de esta instancia, la otra está **suscrita** a las de las demás. `duplicate()` crea la segunda con los mismos ajustes.
+- Línea 22: el servidor socket.io pasa por el adaptador de Redis.
+- Línea 26: NestJS llama a `dispose` cuando la aplicación se detiene (lo hemos comprobado): ahí cerramos las dos conexiones.
+
+El adaptador se conecta en `configurerApp`, **no** en `main.ts`:
+
+```ts title="src/configurer-app.ts" {7,8}
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { RedisIoAdapter } from './jeu/redis-io.adapter.js';
+
+export function configurerApp(app: INestApplication) {
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+	const config = app.get(ConfigService);
+	app.useWebSocketAdapter(new RedisIoAdapter(app, { host: config.getOrThrow('REDIS_HOST'), port: Number(config.getOrThrow('REDIS_PORT')) }));
+}
+```
+
+Es la lección de la parte 6: lo que solo está en `main.ts` no existe en los tests. Conectado solo en `main.ts`, el adaptador les faltaría a las dos aplicaciones del test, que fallaría exactamente como antes. Con él, los dos tests pasan. Y el segundo demuestra que incluso `socketsLeave` (sección b) atraviesa las instancias: B saca de la sala de los lobos a un lobo muerto conectado a A, y este ya no lee nada más.
+
+## Dos trampas con el Redis de la parte 10
+
+**Reutilizar su cliente.** ¿Por qué `BullModule` recibe opciones de conexión, en lugar del cliente `REDIS` de la parte 10, que ya está listo? Lo hemos probado: una cola acepta ese cliente, pero el worker se niega a arrancar, con `BullMQ: Your redis options maxRetriesPerRequest must be null.` Un worker espera los jobs con comandos de Redis que se bloquean durante mucho tiempo, y ese cliente tiene `maxRetriesPerRequest: 1`, pensado para fallar rápido. Deja que BullMQ abra sus propias conexiones.
+
+**Vaciar Redis.** Los tests de los abusos de la parte 10 llaman a `flushdb()` para poner los contadores a cero. Hemos comprobado qué le hace eso a BullMQ: un job diferido en espera **desaparece** (`getJob` devuelve `undefined`), y el worker sigue tratando los jobs nuevos. En los tests no tiene consecuencias, porque cada archivo prepara sus propios jobs. En el Redis de producción, un `flushdb` borraría el final de fase de todas las aldeas en curso.
+
+Todos los tests de esta parte (chat, fases, dos instancias y los de las secciones d y e) se lanzaron diez veces seguidas: ningún fallo.
+
+<Exercices partie={11} de={7} a={9}>
+
+<Exercice numero="11.7" titre="Cancelar los pedidos sin pagar">
+Instala BullMQ (Redis ya está en marcha desde la parte 10). Al crear un pedido, programa un job diferido `expiration` con el identificador `expiration-<commandeId>` y el tiempo de espera `DELAI_PAIEMENT_MS` de tu configuración. El worker pasa el pedido a `annulee` (cancelado) si todavía está `en_attente` (con `transitionner` del ejercicio 6.5), emite `commande:statut` con `{ commandeId, statut: "annulee" }` en la sala `compte:<id>` del comprador (ejercicio 11.5) y devuelve `"annulee"`; si el pedido ya no está `en_attente`, devuelve `"ignoré"` sin cambiar nada. Prueba con una espera de 200 ms: el comprador recibe el evento, el pedido está `annulee` en la base de datos, y el resultado del job (esperado con el evento `completed` del worker) vale `"annulee"`. Prueba también el identificador `expiration:12` y anota el error.
+</Exercice>
+
+<Exercice numero="11.8" titre="Pagar detiene el temporizador">
+Añade `CommandesService.marquerPayee(id)`, que pasa el pedido a `payee` (pagado) y cancela el job `expiration-<id>` (lo usará la sección e). Pruébalo llamando al método desde el test: después del pago, `getJob('expiration-<id>')` devuelve `undefined`, `getDelayedCount()` vale 0 y el pedido sigue en `payee`. Comprueba también, con un identificador que nunca ha existido, qué responde `file.remove(…)` en tu versión de BullMQ, y explica por qué tu método pasa por `getJob`.
+</Exercice>
+
+<Exercice numero="11.9" titre="Reiniciar, y dos servidores">
+Escribe el test de reinicio: programa una expiración a 1 500 ms, cierra la aplicación, arranca una nueva, comprueba que `getDelayedCount()` vale 1 y luego que el pedido acaba en `annulee`. Después arranca dos aplicaciones en el mismo test, conecta el cliente del comprador a la primera, pon en pausa el worker de la primera (`worker.pause()`) y programa una expiración a 0 ms: sin adaptador de Redis, anota el error de tu test; añade `RedisIoAdapter` en `configurerApp` y comprueba que el comprador recibe `commande:statut`.
+</Exercice>
+
+</Exercices>

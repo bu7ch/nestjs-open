@@ -1,0 +1,227 @@
+---
+title: "d · Los interceptors"
+description: "Envolver la ejecución de una ruta: transformar su respuesta, limitar su tiempo, reaccionar a sus errores."
+projet: loup-garou
+duree: 60
+prerequis: "Sección c (los guards de juego)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Un **interceptor** envuelve al handler: actúa **antes** de que se ejecute, y **después**, sobre lo que ha devuelto. Es la única capa que ve a la vez la petición que entra y la respuesta que sale, lo que la convierte en la herramienta ideal para transformar una respuesta, medir un tiempo o reaccionar a un fallo.
+
+## Un flujo, no un valor
+
+Un interceptor no devuelve la respuesta en sí, sino un **Observable**, un objeto de la biblioteca RxJS, ya instalada con NestJS. Una promesa (parte 1, sección b) produce **un** valor, una vez. Un Observable produce un **flujo** de valores a lo largo del tiempo (cero, uno, varios). Para una ruta HTTP, ese flujo solo contiene un valor: el que devuelve tu handler.
+
+Todo interceptor tiene la misma forma:
+
+```ts
+intercept(contexte: ExecutionContext, suivant: CallHandler): Observable<unknown> {
+	// 1. aquí: el código «antes» del handler
+	return suivant.handle().pipe(/* 2. aquí: los operadores «después» */);
+}
+```
+
+`suivant.handle()` ejecuta el handler (o el interceptor siguiente) y devuelve su flujo. `.pipe(...)` le conecta **operadores** que transforman ese flujo. Cuatro bastan para casi todo:
+
+| Operador | Lo que hace |
+|---|---|
+| `map(f)` | transforma el valor que pasa (la respuesta) |
+| `tap(f)` | observa el valor sin cambiarlo (logs, medición) |
+| `timeout(ms)` | falla si no llega ningún valor dentro del plazo |
+| `catchError(f)` | intercepta un error del flujo, para traducirlo o sustituirlo |
+
+Un Observable es **perezoso**: no se ejecuta nada mientras nadie se suscriba a él. De eso se encarga NestJS, tú nunca tienes que hacerlo, salvo en un test, donde recuperamos el valor con `firstValueFrom`.
+
+## Ocultar el rol de los demás jugadores
+
+En Hombres Lobo, el secreto de los roles es el corazón del juego. `GET /api/villages/:id` devuelve todos los participantes, con su rol, pero cada jugador solo debe ver lo que tiene derecho a saber: **su propio rol** y el de los jugadores **muertos** (cuyo rol se revela al morir), pero no el de los vivos. La regla vive en un interceptor, aplicado a esta ruta:
+
+```ts title="src/villages/interceptors/masquer-roles.interceptor.ts" {9,11,12,16}
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
+import { map, Observable } from 'rxjs';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Village } from '../village.entity.js';
+
+@Injectable()
+export class MasquerRolesInterceptor implements NestInterceptor {
+	intercept(contexte: ExecutionContext, next: CallHandler): Observable<unknown> {
+		const utilisateurId = contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur?.id;
+
+		return next.handle().pipe(
+			map((village: Village) => ({
+				...village,
+				participations: village.participations.map((participation) => ({
+					...participation,
+					role: participation.utilisateur.id === utilisateurId || !participation.vivant ? participation.role : null,
+				})),
+			})),
+		);
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2}
+@Get(':id')
+@UseInterceptors(MasquerRolesInterceptor)
+trouverUn(@Param('id', ParseIntPipe) id: number) {
+	return this.villagesService.trouverUn(id);
+}
+```
+
+- Línea 9: **antes** del handler, el interceptor lee quién es el usuario del token (lo ha guardado `AuthGuard`, que se ejecuta antes, como mostró la sección a).
+- Líneas 11 y 12: `map` recibe el valor que devuelve el handler, aquí la aldea con sus participaciones, y fabrica la respuesta final.
+- Línea 16: el rol solo se conserva para uno mismo y para los muertos. Para todos los demás, pasa a ser `null`.
+
+El servicio, por su parte, devuelve siempre la aldea completa: no conoce al usuario, ni tiene por qué conocerlo. La regla de confidencialidad está **en un solo lugar**, y se puede aplicar a otras rutas con una línea. La contrapartida: lo que sale del handler todavía contiene los roles, y si olvidas el decorador en una ruta nueva, los dejaría pasar. NestJS ofrece también `ClassSerializerInterceptor` y el decorador `@Exclude()` para quitar campos de forma declarativa; el enfoque de arriba sigue siendo útil en cuanto la regla depende de **quién mira**.
+
+## Reaccionar también a los errores
+
+En la sección a vimos que `tap(() => …)` no se ejecuta cuando el handler lanza una excepción. Para observar también los fallos, `tap` acepta un objeto con los dos casos:
+
+```ts
+return suivant.handle().pipe(
+	tap({
+		next: () => journal.push('succès'),
+		error: (erreur: Error) => journal.push(`échec vu : ${erreur.message}`),
+	}),
+);
+```
+
+Aquí el interceptor **observa** el error pero no lo detiene: sigue hacia el filtro, y el cliente recibe su `418`. Si, por el contrario, queremos **sustituir** el error por otro, usamos `catchError`:
+
+```ts
+return suivant.handle().pipe(
+	catchError((erreur: Error) => throwError(() => new HttpException(`traduit : ${erreur.message}`, 502))),
+);
+```
+
+Lo hemos comprobado con dos rutas que fallan: con `tap`, el registro anota `échec vu : boum` («fallo visto: bum») y la respuesta sigue siendo `418`; con `catchError`, la respuesta pasa a ser `502` con el mensaje traducido.
+
+## Un tiempo máximo
+
+Una ruta que se eterniza bloquea a un cliente, y a veces también recursos. Un interceptor puede imponer un plazo:
+
+```ts title="src/commun/delai-maximal.interceptor.ts" {6,10,11}
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor, RequestTimeoutException } from '@nestjs/common';
+import { catchError, Observable, throwError, timeout, TimeoutError } from 'rxjs';
+
+@Injectable()
+export class DelaiMaximalInterceptor implements NestInterceptor {
+	constructor(private readonly delaiEnMs: number) {}
+
+	intercept(_contexte: ExecutionContext, next: CallHandler): Observable<unknown> {
+		return next.handle().pipe(
+			timeout(this.delaiEnMs),
+			catchError((erreur) =>
+				throwError(() => (erreur instanceof TimeoutError ? new RequestTimeoutException('La requête a pris trop de temps') : erreur)),
+			),
+		);
+	}
+}
+```
+
+El plazo es un parámetro del constructor (línea 6), un número que NestJS no sabría inyectar: por eso creamos el interceptor nosotros mismos, con `new`, en el momento de usarlo.
+
+```ts
+@Get('resume')
+@UseInterceptors(new DelaiMaximalInterceptor(2000))
+resume() { /* … */ }
+```
+
+`timeout` (línea 10) hace fallar el flujo con una `TimeoutError` si el handler no ha devuelto nada a tiempo; `catchError` (línea 11) la transforma en `RequestTimeoutException`, es decir, un estado `408`. Los demás errores pasan tal cual.
+
+Una precisión importante, que hemos medido: el `408` se devuelve al cliente, pero **el handler sigue ejecutándose**. Con un handler que tarda 200 ms y un plazo de 50 ms, la respuesta es un `408` inmediato, y 300 ms más tarde el handler ha terminado su trabajo. El interceptor **deja de esperar**, no cancela nada: una escritura en la base de datos iniciada por el handler se hará de todos modos.
+
+## Probar un interceptor
+
+Igual que un guard, un interceptor es una clase con un método: lo llamamos directamente. `of(valeur)` (`valeur` es «valor») fabrica un flujo que emite ese valor, y `firstValueFrom` lo recupera en forma de promesa.
+
+```ts title="src/villages/interceptors/masquer-roles.interceptor.spec.ts"
+const contexteDe = (utilisateurId: number): ExecutionContext =>
+	({ switchToHttp: () => ({ getRequest: () => ({ utilisateur: { id: utilisateurId } }) }) }) as unknown as ExecutionContext;
+
+const village = {
+	id: 1,
+	participations: [
+		{ id: 1, role: 'villageois', vivant: true, utilisateur: { id: 10, pseudo: 'Alice' } },
+		{ id: 2, role: 'loup-garou', vivant: true, utilisateur: { id: 11, pseudo: 'Bob' } },
+		{ id: 3, role: 'voyante', vivant: false, utilisateur: { id: 12, pseudo: 'Clara' } },
+	],
+};
+
+describe('MasquerRolesInterceptor', () => {
+	const interceptor = new MasquerRolesInterceptor();
+	const suivant: CallHandler = { handle: () => of(village) };
+
+	it('garde le rôle du joueur qui regarde et celui des morts, masque les autres', async () => {
+		const resultat = (await firstValueFrom(interceptor.intercept(contexteDe(10), suivant))) as typeof village;
+		expect(resultat.participations.map((p) => p.role)).toEqual(['villageois', null, 'voyante']);
+	});
+
+	it('masque tous les vivants pour quelqu\'un qui ne joue pas', async () => {
+		const resultat = (await firstValueFrom(interceptor.intercept(contexteDe(99), suivant))) as typeof village;
+		expect(resultat.participations.map((p) => p.role)).toEqual([null, null, 'voyante']);
+	});
+
+	it('ne modifie pas la réponse d\'origine', async () => {
+		await firstValueFrom(interceptor.intercept(contexteDe(99), suivant));
+		expect(village.participations[1]?.role).toBe('loup-garou');
+	});
+});
+```
+
+Para el plazo máximo, un handler lento se fabrica con `timer(200).pipe(map(() => 'lent'))`, un flujo que no emite hasta pasados 200 ms:
+
+```ts title="src/commun/delai-maximal.interceptor.spec.ts"
+const interceptor = new DelaiMaximalInterceptor(50);
+
+it('laisse passer une réponse rapide', async () => {
+	const suivant: CallHandler = { handle: () => of('rapide') };
+	await expect(firstValueFrom(interceptor.intercept(contexte, suivant))).resolves.toBe('rapide');
+});
+
+it('lève une RequestTimeoutException quand le handler dépasse le délai', async () => {
+	const suivant: CallHandler = { handle: () => timer(200).pipe(map(() => 'lent')) };
+	await expect(firstValueFrom(interceptor.intercept(contexte, suivant))).rejects.toThrow(new RequestTimeoutException('La requête a pris trop de temps'));
+});
+```
+
+Por último, un test de extremo a extremo confirma la ocultación con los guards reales y la base de datos real:
+
+```ts title="test/jeu.e2e-spec.ts"
+it('montre son propre rôle, et celui des morts, mais masque les autres', async () => {
+	const alice = await creerJoueur('Alice');
+	const bob = await creerJoueur('Bob');
+	const clara = await creerJoueur('Clara');
+	const village = await creerVillage('jour');
+	await faireParticiper(village, alice.id, 'villageois');
+	await faireParticiper(village, bob.id, 'loup-garou');
+	await faireParticiper(village, clara.id, 'voyante', false);
+
+	const reponse = await http().get(`/api/villages/${village}`).set('Authorization', alice.entete).expect(200);
+	const roles = Object.fromEntries(reponse.body.participations.map((p: { utilisateur: { pseudo: string }; role: string | null }) => [p.utilisateur.pseudo, p.role]));
+	expect(roles).toEqual({ Alice: 'villageois', Bob: null, Clara: 'voyante' });
+});
+```
+
+<Exercices partie={8} de={11} a={13}>
+
+<Exercice numero="8.11" titre="Ocultar los campos internos">
+Añade a `Produit` un campo interno (por ejemplo `prixAchat`, «precio de compra», lo que pagó el vendedor), que solo deben ver el vendedor propietario del producto y un `admin`. Escribe un interceptor que lo quite (`undefined`) de la respuesta para todos los demás, y aplícalo a `GET /api/produits` y `GET /api/produits/:id`. Pruébalo con tests unitarios usando `of` y `firstValueFrom`: el propietario ve el campo, otro vendedor y un comprador no, la respuesta original no se modifica. Piensa en la lista: el interceptor recibe un array.
+</Exercice>
+
+<Exercice numero="8.12" titre="Un tiempo máximo">
+Escribe `DelaiMaximalInterceptor` («plazo máximo») y aplícalo, con un plazo de 50 ms, a una ruta de demostración que espera 200 ms. Comprueba que la respuesta es un `408` y luego, con un test, que el handler sí ha terminado su trabajo unos cientos de milisegundos más tarde: anota lo que eso implica para una ruta que escribe en la base de datos.
+</Exercice>
+
+<Exercice numero="8.13" titre="Envolver todas las respuestas">
+Escribe un interceptor global (con `APP_INTERCEPTOR`) que devuelva cada respuesta con la forma `{ "data": … }`, con `map`. Ejecuta toda tu suite de tests: ¿cuáles fallan, y por qué? Adáptalos (conserva este envoltorio: la parte 9 lo tiene en cuenta, y la lista paginada llega entonces en `data`). Comprueba por último que una ruta que responde `204` sin contenido sigue funcionando.
+</Exercice>
+
+</Exercices>

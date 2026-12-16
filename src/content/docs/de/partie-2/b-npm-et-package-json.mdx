@@ -1,0 +1,90 @@
+---
+title: "b · npm und package.json"
+description: "Aus einem Ordner voller Skripte ein echtes Projekt machen: package.json, Abhängigkeiten, npm-Skripte."
+duree: 30
+prerequis: "Abschnitt a (das http-Modul)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Bisher hast du einzelne Dateien mit `node fichier.js` gestartet. Ein echtes Projekt braucht eine **`package.json`**: Sie beschreibt das Projekt, seine Abhängigkeiten und wie man es startet.
+
+## Eine package.json anlegen
+
+```bash
+npm init -y
+```
+
+Das legt eine `package.json` mit Standardwerten an. Füge darin `"type": "module"` hinzu, damit du `import`/`export` in einfachen `.js`-Dateien schreiben kannst – sonst bräuchtest du wie in Teil 1 die Endung `.mjs`.
+
+```json title="package.json" {2}
+{
+  "name": "mon-projet",
+  "type": "module",
+  "version": "1.0.0"
+}
+```
+
+## Abhängigkeiten
+
+`npm install <paquet>` (`paquet` steht für den Paketnamen) lädt eine Bibliothek nach `node_modules/` herunter und trägt sie in der `package.json` unter `dependencies` ein – das ist der Code, den deine Anwendung zum Laufen braucht.
+
+```bash
+npm install express
+```
+
+```json title="package.json"
+{
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+```
+
+Das `^` erlaubt npm, eine neuere Version zu installieren, **solange sich die erste Zahl nicht ändert** (hier `4.x.x`, niemals `5.0.0`): Diese erste Zahl steigt, wenn eine Bibliothek etwas ändert, das die Kompatibilität bricht. Mit `npm install --save-dev <paquet>` landet die Abhängigkeit stattdessen in `devDependencies`: Dort steht, was du nur während der Entwicklung brauchst (wie `typescript` in Teil 1), aber nicht mehr, wenn der Code läuft.
+
+`node_modules/` wird nicht committet – eine `.gitignore` schließt den Ordner aus. `package-lock.json` dagegen schon: Sie hält die genaue Version jeder Abhängigkeit (und von deren eigenen Abhängigkeiten) fest, damit jemand anderes, der dein Projekt installiert, genau dieselben Versionen bekommt wie du.
+
+## npm-Skripte
+
+Der Bereich `scripts` der `package.json` gibt Befehlen einen Namen. Du startest sie mit `npm run <nom>` (`nom` ist der Name):
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js"
+  }
+}
+```
+
+`npm start` ist eine Kurzform für `npm run start`. Nur wenige Skriptnamen haben eine solche Kurzform (`start`, `test`, `stop` und `restart`); alle anderen startest du mit `npm run`. Beim Entwickeln startet `node --watch` (in Node eingebaut, keine Installation nötig) den Server bei jeder Änderung an einer Datei neu:
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js",
+    "dev": "node --watch serveur.js"
+  }
+}
+```
+
+<Exercices partie={2} de={5} a={7}>
+
+<Exercice numero="2.5" titre="Ein Projekt initialisieren">
+Lege einen Ordner an, führe `npm init -y` aus und füge `"type": "module"` hinzu. Verschiebe deine `serveur.mjs` aus Abschnitt a hinein (nenne sie in `serveur.js` um, ohne das `m`, denn darum kümmert sich jetzt `"type": "module"`). Füge ein Skript `"start": "node serveur.js"` hinzu und starte es mit `npm start`.
+</Exercice>
+
+<Exercice numero="2.6" titre="Versionsnummern lesen">
+Eine `package.json` enthält diese drei Abhängigkeiten: `"express": "^4.18.2"`, `"chalk": "~5.3.0"`, `"dotenv": "16.4.5"`. Beantworte für jede: Darf `npm install` stattdessen die folgende Version installieren?
+`express` in `4.19.0`? `express` in `5.0.0`? `chalk` in `5.3.5`? `chalk` in `5.4.0`? `dotenv` in `16.4.6`? (Tipp: `~` erlaubt nur Fehlerkorrekturen, also die letzte Zahl; eine Version ohne `^` und ohne `~` erlaubt genau diese eine.)
+</Exercice>
+
+<Exercice numero="2.7" titre="Ein Skript für die Entwicklung">
+Nimm das Projekt aus Übung 2.5. Füge ein Skript `"dev": "node --watch serveur.js"` hinzu. Starte `npm run dev`, ändere bei laufendem Server die Nachricht, die er zurückgibt, speichere und prüfe, dass er von selbst neu startet.
+</Exercice>
+
+</Exercices>

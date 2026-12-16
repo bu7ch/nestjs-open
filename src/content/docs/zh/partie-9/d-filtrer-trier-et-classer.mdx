@@ -1,0 +1,197 @@
+---
+title: "d · 筛选、排序和排名"
+description: "由客户端选择筛选、搜索和排序，但绝不轻信它；然后用数据库计算排行榜。"
+projet: loup-garou
+duree: 60
+prerequis: "c 节（分页）；第 5 部分（TypeORM、关系）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+只有分页列表还不够：客户端想要处于**夜晚**的村庄，或者名称包含“lune”（月亮）的村庄，并按名称排序。这些选择从 URL 传来，也就是来自外部：所以必须校验。至于玩家排行榜，并没有现成的表可以读取，必须**计算**出来。
+
+## 扩展分页的参数
+
+```ts title="src/villages/dto/lister-villages.dto.ts"
+export const COLONNES_DE_TRI = { id: 'v.id', nom: 'v.nom', creeLe: 'v.creeLe' } as const;
+export type ChampDeTri = keyof typeof COLONNES_DE_TRI;
+
+export class ListerVillagesDto extends PaginationDto {
+	@ApiPropertyOptional({ description: 'Texte cherché dans le nom (sans tenir compte des majuscules)', maxLength: 50 })
+	@IsOptional()
+	@IsString()
+	@MaxLength(50)
+	recherche?: string;
+
+	@ApiPropertyOptional({ enum: ['jour', 'nuit'] })
+	@IsOptional()
+	@IsIn(['jour', 'nuit'])
+	phase?: 'jour' | 'nuit';
+
+	@ApiPropertyOptional({ enum: Object.keys(COLONNES_DE_TRI), default: 'creeLe' })
+	@IsIn(Object.keys(COLONNES_DE_TRI))
+	tri: ChampDeTri = 'creeLe';
+
+	@ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'desc' })
+	@IsIn(['asc', 'desc'])
+	ordre: 'asc' | 'desc' = 'desc';
+}
+```
+
+`extends PaginationDto` 沿用了 `page` 和 `limite`，包括校验**和**文档。最重要的是 `COLONNES_DE_TRI`（可排序的列）：一份**白名单**。客户端从不发送可以直接使用的列名，它发送的是一个键（`nom`，名称），而只有你的代码知道对应的 SQL 列（`v.nom`）。
+
+### 为什么要用白名单？
+
+`WHERE` 中的值通过**参数**（`:phase`）传递：数据库把它当作数据，绝不会当作 SQL。而 `ORDER BY` 中的列名不能是参数。如果你把它直接拼进查询，客户端就等于在写 SQL。我们用 ``orderBy(`v.${tri}`)`` 试过：
+
+| 发送的 `tri` 值 | 结果 |
+|---|---|
+| `nom` | 正常排序 |
+| `inconnu` | SQL 错误：`column v.inconnu does not exist`（即 `500`） |
+| `id DESC, (SELECT 1/0)` | SQL 错误：`division by zero` |
+
+第三行才是令人担心的：`1/0` **被数据库执行了**。攻击者可以把 `1/0` 换成任何他想要的查询（读取另一张表、拖慢数据库）。而 `id; DROP TABLE villages` 这次尝试则什么也没有破坏：这样拼出来的查询是无效的（`syntax error`），之后表也完好无损。但这不是保证，只是一次失败的尝试：仅仅是绕道读取数据，就足以造成损害。
+
+如果用 `find({ order: { [tri]: 'ASC' } })`，TypeORM 会拒绝未知的名称（`EntityPropertyNotFoundError`），但错误仍然是 `500`：客户端本该收到 `400`。白名单同时解决了这两种情况：凡是不在已知键之列的值，`@IsIn` 都会拒绝，根本到不了服务。
+
+## 查询
+
+```ts title="src/villages/villages.service.ts" {3,4,6,7}
+async lister(q: ListerVillagesDto) {
+	const requete = this.villages.createQueryBuilder('v');
+	if (q.phase) requete.andWhere('v.phase = :phase', { phase: q.phase });
+	if (q.recherche) requete.andWhere("v.nom ILIKE :motif ESCAPE '\\'", { motif: `%${echapperLike(q.recherche)}%` });
+
+	requete.orderBy(COLONNES_DE_TRI[q.tri], q.ordre === 'asc' ? 'ASC' : 'DESC');
+	if (q.tri !== 'id') requete.addOrderBy('v.id', 'ASC');
+
+	const [donnees, total] = await requete
+		.skip((q.page - 1) * q.limite)
+		.take(q.limite)
+		.getManyAndCount();
+	return creerPage(donnees, total, q.page, q.limite);
+}
+```
+
+- 第 3 和 4 行：每个出现的筛选条件都会添加一个 `AND` 条件。返回的 `total` 统计的是**筛选后**的结果：使用 `?phase=nuit` 时，我们的 25 个村庄中 `total` 为 12，`totalPages` 也随之变化。
+- 第 4 行：`ILIKE` 忽略大小写（`?recherche=TERCE` 能找到“Tercelieu”）。
+- 第 6 和 7 行：先按请求的方式排序，再用标识符打破平局。
+
+### 陷阱 1：打破平局的条件覆盖了排序
+
+第 7 行有一个 `if`，第一次写的时候往往不会想到。如果只写 `.addOrderBy('v.id', 'ASC')`，请求 `?tri=id&ordre=desc` 得到的就是**升序**：TypeORM 对每一列只保留一个方向，而后添加的 `id ASC` 覆盖了请求的 `id DESC`。是验证“按 id 降序确实是降序”的那个测试发现了它；别的什么都发现不了：没有错误，只是列表倒过来了。
+
+### 陷阱 2：搜索中的 `%` 和 `_`
+
+在 `ILIKE` 中，`%` 表示“任意内容”，`_` 表示“任意一个字符”。访客搜索“100%”时，也会看到“100x”；搜索“Lune_”则会找到“LuneXRousse”。在把这些字符放进匹配模式之前，我们要先转义：
+
+```ts title="src/commun/echapper-like.ts"
+export function echapperLike(texte: string): string {
+	return texte.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+```
+
+查询中的 `ESCAPE '\\'` 告诉数据库，`\` 是转义字符。如果有两个村庄分别叫“Hameau 100%”和“Hameau 100x”，`?recherche=100%25`（`%` 在 URL 中写作 `%25`）只返回前一个；如果是“Lune_Rousse”和“LuneXRousse”，`?recherche=Lune_` 只返回“Lune_Rousse”。
+
+## 排行榜：用数据库来计算
+
+玩家的排名并没有存储下来，而是从参与记录推算出来的。一条聚合查询会为每个玩家统计他参加的对局数，以及他存活下来的对局数：
+
+```ts title="src/classement/classement.controller.ts"
+@Get()
+@ApiOperation({ summary: 'Classement des joueurs par nombre de parties survécues' })
+@ApiPage(LigneClassementDto)
+async classement(@Query() { page, limite }: PaginationDto) {
+	const lignes = await this.participations
+		.createQueryBuilder('p')
+		.innerJoin('p.utilisateur', 'u')
+		.select('u.pseudo', 'pseudo')
+		.addSelect('COUNT(*)::int', 'parties')
+		.addSelect('COUNT(*) FILTER (WHERE p.vivant)::int', 'survies')
+		.groupBy('u.id')
+		.orderBy('survies', 'DESC')
+		.addOrderBy('parties', 'DESC')
+		.addOrderBy('u.id', 'ASC')
+		.offset((page - 1) * limite)
+		.limit(limite)
+		.getRawMany<{ pseudo: string; parties: number; survies: number }>();
+
+	const total = await this.participations
+		.createQueryBuilder('p')
+		.select('COUNT(DISTINCT p."utilisateurId")::int', 'n')
+		.getRawOne<{ n: number }>();
+
+	const donnees = lignes.map((l, i) => ({ rang: (page - 1) * limite + i + 1, ...l }));
+	return creerPage(donnees, total?.n ?? 0, page, limite);
+}
+```
+
+与村庄列表相比，有几处变化：
+
+- **用 `getRawMany` 代替 `getMany`。** 结果不再是实体，而是计算出来的一行（`pseudo`（昵称）、`parties`（对局数）、`survies`（存活次数））。我们使用 `offset` 和 `limit`（对于原始行，它们相当于 `skip` 和 `take`），并**单独统计**上榜玩家的数量。
+- **`::int`。** PostgreSQL 以文本形式（`'3'`）返回 `COUNT`，因为它的值可能非常大；我们把它转换一下，让 JSON 中包含的是数字。
+- **`COUNT(*) FILTER (WHERE p.vivant)`** 只统计组内存活的行：一条查询就能同时得到对局数**和**存活次数。
+- **排名有三个标准**（先看存活次数，再看对局数，最后看标识符）：平局的两个玩家始终保持相同的顺序，所以各页内容是稳定的。
+- **名次**根据位置计算：每页 20 个时，第 2 页的第一个就是第 21 名。
+
+测试用一组手工准备的数据来验证排名规则：
+
+```ts title="test/classement.e2e-spec.ts"
+// ana：3 局，存活 3 次；bob：3 局，存活 1 次；cleo：2 局，存活 1 次；dan：1 局，存活 1 次
+it('classe par survies, puis parties, puis ancienneté', async () => {
+	const r = await http().get('/api/classement').set('Authorization', entete).expect(200);
+	expect(r.body.donnees).toEqual([
+		{ rang: 1, pseudo: 'ana', parties: 3, survies: 3 },
+		{ rang: 2, pseudo: 'bob', parties: 3, survies: 1 },
+		{ rang: 3, pseudo: 'cleo', parties: 2, survies: 1 },
+		{ rang: 4, pseudo: 'dan', parties: 1, survies: 1 },
+	]);
+});
+
+it('pagine sans perdre les rangs', async () => {
+	const r = await http().get('/api/classement?limite=2&page=2').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((l: { rang: number; pseudo: string }) => [l.rang, l.pseudo])).toEqual([[3, 'cleo'], [4, 'dan']]);
+	expect(r.body.meta).toEqual({ page: 2, limite: 2, total: 4, totalPages: 2 });
+});
+```
+
+`bob` 和 `cleo` 都存活了**一次**：由对局数（3 比 2）来决定先后。没有这第二个标准，他们的顺序就得不到保证。
+
+## 测试筛选
+
+```ts title="test/villages.e2e-spec.ts"
+it('filtre par phase et compte le total filtré', async () => {
+	const r = await http().get('/v2/api/villages?phase=nuit&limite=100').set('Authorization', entete).expect(200);
+	expect(r.body.meta.total).toBe(12);
+	expect(r.body.donnees.every((v: { phase: string }) => v.phase === 'nuit')).toBe(true);
+});
+
+it('tri par id décroissant est bien décroissant', async () => {
+	const r = await http().get('/v2/api/villages?tri=id&ordre=desc&limite=5').set('Authorization', entete).expect(200);
+	expect(r.body.donnees.map((v: { id: number }) => v.id)).toEqual([25, 24, 23, 22, 21]);
+});
+
+it.each(['tri=motdepasse', 'ordre=up', 'phase=aube'])('refuse ?%s avec 400', async (qs) => {
+	await http().get(`/v2/api/villages?${qs}`).set('Authorization', entete).expect(400);
+});
+```
+
+<Exercices partie={9} de={10} a={12}>
+
+<Exercice numero="9.10" titre="筛选商品目录">
+给 `GET /v2/api/produits` 添加筛选条件 `categorie`（类别）、`prixMin`（最低价）和 `prixMax`（最高价）（均为正数，单位与你的价格相同），并且只显示上架的商品。`prixMin` 大于 `prixMax` 时，应该返回 `400` 和明确的消息（`prixMin ne peut pas dépasser prixMax`，“prixMin 不能超过 prixMax”）。编写测试：组合筛选、随筛选变化的总数，以及 `400`。
+</Exercice>
+
+<Exercice numero="9.11" titre="用白名单排序">
+仿照 `COLONNES_DE_TRI`，用白名单添加 `tri`（排序字段：`id`、`nom`、`prix`）和 `ordre`（排序方向）。为 `?tri=prix&ordre=desc` 写一个测试，再为 `?tri=motdepasse` 写一个（`400`）。然后，**在一个用完就扔的分支里**，把 `tri` 直接拼进 `orderBy`，并发送 `id DESC, (SELECT 1/0)`：记下错误，并解释为什么它证明存在问题。最后，从打破平局的代码中去掉 `if (q.tri !== 'id')`，并编写会因此失败的测试。
+</Exercice>
+
+<Exercice numero="9.12" titre="卖家排行榜">
+编写 `GET /api/classement-vendeurs`：给出每个卖家的订单数量和总营业额，从高到低排列，带分页和名次。使用聚合（`COUNT`、`SUM`、`groupBy`）和 `getRawMany`。用一组手工准备的数据编写测试，其中两个卖家的营业额相同，以此验证你用来打破平局的标准。
+</Exercice>
+
+</Exercices>
