@@ -1,0 +1,251 @@
+---
+title: "d · Die Testdatenbank"
+description: "End-to-End-Tests mit einem echten PostgreSQL, ohne jemals deine echten Daten anzufassen."
+projet: loup-garou
+duree: 65
+prerequis: "Abschnitt c (End-to-End-Tests) und Teil 5."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Die Test-Doubles aus Abschnitt b verraten dir nicht, ob deine SQL-Abfragen wirklich funktionieren. Um das herauszufinden, brauchst du ein echtes PostgreSQL. Aber ein Test, der in deine Entwicklungsdatenbank schreibt, verschmutzt sie, und ein Test, der Tabellen **leert** (das werden wir tun), löscht ihren Inhalt. Deshalb verwenden wir eine eigene Datenbank nur für die Tests, die du ohne Reue zerstören und neu anlegen kannst.
+
+Lege sie im Container aus Teil 5 neben der anderen an:
+
+```bash
+docker compose exec db psql -U loupgarou -d loupgarou -c 'CREATE DATABASE loupgarou_test;'
+```
+
+## Eine Konfiguration für die Tests
+
+Vitest setzt `NODE_ENV=test`, wenn es läuft. Damit wählen wir die Umgebungsdatei aus: normalerweise `.env`, während der Tests `.env.test`.
+
+```bash title=".env.test"
+PORT=3001
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=loupgarou
+DB_PASSWORD=loupgarou
+DB_NAME=loupgarou_test
+NOMBRE_MAX_VILLAGES=50
+```
+
+Die Datei `.env.test` **ersetzt** `.env`: Sie muss alle Variablen enthalten, die die Anwendung braucht, auch die, die die Validierung aus Teil 4 verlangt (hier `NOMBRE_MAX_VILLAGES`). Fehlt eine, scheitern die Tests mit `property NOMBRE_MAX_VILLAGES has failed the following constraints`, gefolgt von einer irreführenden Meldung, `Cannot read properties of undefined (reading 'close')`: Letztere ist nur eine Folge davon, dass die Anwendung nie gestartet ist.
+
+```ts title="src/app.module.ts" {3,8,10,11,21,22}
+ConfigModule.forRoot({
+	isGlobal: true,
+	envFilePath: process.env.NODE_ENV === 'test' ? '.env.test' : '.env',
+}),
+TypeOrmModule.forRootAsync({
+	inject: [ConfigService],
+	useFactory: (config: ConfigService) => {
+		const enTest = process.env.NODE_ENV === 'test';
+		const base = String(config.get('DB_NAME'));
+		if (enTest && !base.endsWith('_test')) {
+			throw new Error(`Base « ${base} » refusée en test : son nom doit finir par _test`);
+		}
+		return {
+			type: 'postgres' as const,
+			host: config.get('DB_HOST'),
+			port: config.get('DB_PORT'),
+			username: config.get('DB_USER'),
+			password: config.get('DB_PASSWORD'),
+			database: base,
+			autoLoadEntities: true,
+			synchronize: enTest,
+			dropSchema: enTest,
+		};
+	},
+}),
+```
+
+- Zeile 3: je nach Kontext die richtige `.env`-Datei.
+- Zeilen 21 und 22: Nur bei Tests löscht `dropSchema` beim Start der Anwendung **alle Tabellen**, und `synchronize` legt sie anhand der Entities neu an. Jeder Testlauf beginnt also mit einem frischen Schema. (Hier akzeptieren wir `synchronize` trotz Abschnitt d von Teil 5, weil die Testdatenbank ein Wegwerfprodukt ist; deine Migrationen testet sie dafür nicht.)
+- Zeilen 10 und 11: Das ist das **Sicherheitsnetz**. `dropSchema` auf der falschen Datenbank bedeutet, dass alle deine Daten weg sind, und dafür reicht eine einzige falsch gesetzte Umgebungsvariable. Endet der Name der Datenbank nicht auf `_test`, weigert sich die Anwendung zu starten, bevor sie irgendetwas angerührt hat. Starte die Tests mit `DB_NAME=loupgarou npm run test:e2e`: Es erscheint der Fehler `Base « loupgarou » refusée en test` („Datenbank loupgarou im Test abgelehnt“), und die Tabellen deiner Entwicklungsdatenbank bleiben unversehrt.
+
+## Routen zum Testen
+
+Für einen Test mit der Datenbank brauchst du Routen, die sie verwenden. `VillagesService` (Teil 5) bekommt seinen Controller, mit validierten DTOs wie in Teil 4:
+
+```ts title="src/villages/dto/rejoindre-village.dto.ts"
+import { IsIn, IsInt } from 'class-validator';
+
+export class RejoindreVillageDto {
+	@IsInt()
+	utilisateurId: number;
+
+	@IsIn(['loup-garou', 'villageois', 'voyante'])
+	role: string;
+}
+```
+
+```ts title="src/villages/villages.controller.ts"
+import { Body, Controller, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+import { RejoindreVillageDto } from './dto/rejoindre-village.dto.js';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		return this.villagesService.creer(dto.nom);
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id', ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Post(':id/rejoindre')
+	rejoindre(@Param('id', ParseIntPipe) id: number, @Body() dto: RejoindreVillageDto) {
+		return this.villagesService.rejoindre(id, dto.utilisateurId, dto.role);
+	}
+}
+```
+
+`CreerVillageDto` prüft, dass `nom` nicht leer ist. Ein kleiner `UtilisateursController` bietet `POST /api/utilisateurs` an (mit einem nicht leeren `pseudo`), damit du während der Tests Spieler erstellen kannst.
+
+## Der Test
+
+```ts title="test/villages.e2e-spec.ts" {13,17,21}
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module.js';
+import { configurerApp } from '../src/configurer-app.js';
+
+describe('Villages (e2e, avec la vraie base)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+		app = module.createNestApplication();
+		configurerApp(app);
+		await app.init();
+		dataSource = app.get(DataSource);
+	});
+
+	beforeEach(async () => {
+		await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('crée un village, puis le relit', async () => {
+		const creation = await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' }).expect(201);
+		expect(creation.body).toMatchObject({ id: 1, nom: 'Lune Rousse' });
+
+		const lecture = await request(app.getHttpServer()).get('/api/villages/1').expect(200);
+		expect(lecture.body).toEqual({ id: 1, nom: 'Lune Rousse', participations: [] });
+	});
+
+	it('fait rejoindre un joueur, avec son pseudo dans la réponse', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		await request(app.getHttpServer()).post('/api/utilisateurs').send({ pseudo: 'LouveGrise' });
+
+		await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 1, role: 'loup-garou' })
+			.expect(201);
+
+		const lecture = await request(app.getHttpServer()).get('/api/villages/1').expect(200);
+		expect(lecture.body.participations).toHaveLength(1);
+		expect(lecture.body.participations[0]).toMatchObject({
+			role: 'loup-garou',
+			vivant: true,
+			utilisateur: { pseudo: 'LouveGrise' },
+		});
+	});
+
+	it('répond 404 pour un village inconnu', async () => {
+		await request(app.getHttpServer()).get('/api/villages/99').expect(404);
+	});
+
+	it('répond 404 si l\'utilisateur n\'existe pas, et n\'écrit rien', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 42, role: 'voyante' })
+			.expect(404);
+
+		const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM participations');
+		expect(total).toBe(0);
+	});
+
+	it('répond 400 pour un rôle inconnu', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		const reponse = await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 1, role: 'sorcière' })
+			.expect(400);
+		expect(reponse.body.message[0]).toContain('role must be one of the following values');
+	});
+});
+```
+
+Diesmal importiert der Test `AppModule`, also die ganze Anwendung mit ihrer echten Verbindung zur Datenbank. Drei Zeilen sind neu:
+
+- Zeile 13: `AppModule` statt eines einzelnen Moduls.
+- Zeile 17: Wir holen uns `DataSource`, die Verbindung von TypeORM, um aus dem Test direkt mit der Datenbank zu sprechen.
+- Zeile 21: `TRUNCATE … RESTART IDENTITY` leert die Tabellen **vor jedem Test** und setzt die IDs auf 1 zurück (du kennst es: Es ist der Befehl aus dem Testdaten-Skript von Teil 5). Der Test muss sich nicht mehr darum kümmern, was die vorherigen hinterlassen haben.
+
+Der letzte Test zu den Teilnahmen zeigt, was eine echte Datenbank bringt: Er prüft **direkt in der Tabelle**, dass nichts geschrieben wurde – das könnte kein Test-Double beweisen.
+
+## Voneinander isolierte Tests
+
+Entferne Zeile 21, und ein Test scheitert, obwohl sein Code korrekt ist:
+
+```text
+AssertionError: expected 1 to be +0 // Object.is equality
+```
+
+Es ist der Test „n'écrit rien“ („schreibt nichts“): Er zählt die Teilnahmen und findet eine, die der **vorherige** Test hinterlassen hat. Es scheitert nicht der Test, der die Unordnung gemacht hat, sondern der, der danach kommt: Das macht solche Bugs so mühsam zu finden. Jeder Test muss mit einer leeren Datenbank beginnen, egal in welcher Reihenfolge die Tests laufen.
+
+## Immer nur eine Datei auf einmal
+
+Vitest führt **mehrere Testdateien parallel** aus, in getrennten Prozessen. Verwenden zwei E2E-Dateien dieselbe Datenbank, kann die eine die Tabellen leeren, während die andere sie liest. Das Symptom ist ein **sporadischer** Fehlschlag, der nicht bei jedem Lauf auftritt, obwohl sich der Code nicht geändert hat:
+
+```text
+Error: expected 200 "OK", got 404 "Not Found"
+```
+
+In unseren Versuchen ließ er sich nur dann zuverlässig nachstellen, wenn wir einen Test künstlich verlangsamten (mit `dropSchema` lässt PostgreSQL die zweite Datei oft warten, was das Problem verdeckt: Verlass dich nicht darauf). Der Ausweg ist, in `vitest.config.e2e.ts` die Parallelität zwischen Dateien abzuschalten:
+
+```ts title="vitest.config.e2e.ts" {5}
+test: {
+  globals: true,
+  root: './',
+  include: ['**/*.e2e-spec.ts'],
+  fileParallelism: false,
+},
+```
+
+Die Dateien laufen dann nacheinander. Das ist etwas langsamer, aber die Ergebnisse sind bei jedem Lauf gleich: Lieber ein langsamer, verlässlicher Test als ein schneller, der jeden dritten Tag scheitert.
+
+<Exercices partie={6} de={12} a={14}>
+
+<Exercice numero="6.12" titre="Eine Testdatenbank für den Marktplatz">
+Lege in deinem Container die Datenbank `marketplace_test` an und dazu eine `.env.test`, die auf sie zeigt. Wähle die Umgebungsdatei anhand von `NODE_ENV` aus, füge für Tests `synchronize` und `dropSchema` hinzu und baue das Sicherheitsnetz für die Endung `_test` ein. Ergänze in `.env.test` die Variablen, die deine Validierung aus Teil 4 verlangt (`NOMBRE_MAX_PRODUITS`). Prüfe mit `\dt`, dass deine Tests die Tabellen in `marketplace_test` anlegen und nicht in der anderen, und dass `DB_NAME=marketplace npm run test:e2e` abgelehnt wird, ohne die Datenbank anzufassen.
+</Exercice>
+
+<Exercice numero="6.13" titre="Der komplette Lebenszyklus eines Verkäufers">
+Schreibe einen E2E-Test, der die Routen aus Teil 5 durchspielt: einen Verkäufer erstellen (`POST`), ihn wieder lesen (`GET`), umbenennen (`PATCH`), löschen (`DELETE`, `204`) und dann prüfen, dass ein `GET` mit `404` antwortet. Ergänze den Fall aus Übung 5.13: Nachdem ein Produkt, seine Variante und eine Bestellung erstellt wurden, muss das Löschen des Verkäufers mit `409` antworten.
+</Exercice>
+
+<Exercice numero="6.14" titre="Tests, die sich nicht in die Quere kommen">
+Füge in einem `beforeEach` ein `TRUNCATE … RESTART IDENTITY` für deine fünf Tabellen hinzu. Entferne es kurz und notiere, welcher Test scheitert und warum. Füge dann eine zweite E2E-Datei hinzu, die dieselbe Datenbank verwendet, und `fileParallelism: false` in `vitest.config.e2e.ts`. Starte `npm run test:e2e` fünfmal hintereinander: Das Ergebnis muss jedes Mal gleich sein.
+</Exercice>
+
+</Exercices>

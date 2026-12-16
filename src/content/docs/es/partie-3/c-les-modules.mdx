@@ -1,0 +1,52 @@
+---
+title: "c · Los módulos"
+description: "Agrupar un dominio en su propio módulo, en vez de amontonarlo todo en AppModule."
+projet: loup-garou
+duree: 30
+prerequis: "Sección b (tu primer controlador)."
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Mientras declares tus controladores directamente en `AppModule`, todo tu código acabará amontonado ahí. Un **módulo por dominio** lo evita: `VillagesModule` agrupa todo lo relacionado con las aldeas, y `AppModule` se limita a importarlo.
+
+```ts title="src/villages/villages.module.ts"
+import { Module } from '@nestjs/common';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [],
+})
+export class VillagesModule {}
+```
+
+```ts title="src/app.module.ts" {2,5}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from './villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule],
+	controllers: [], // VillagesController ya no está aquí: vive en VillagesModule
+	providers: [],
+})
+export class AppModule {}
+```
+
+`npx nest g module villages` crea este archivo y lo añade a los `imports` de `AppModule`. Pero si `VillagesController` ya estaba declarado directamente en `AppModule` (como en la sección b), la CLI no lo quita por su cuenta: tienes que hacerlo tú, a mano.
+
+<Exercices partie={3} de={7} a={8}>
+
+<Exercice numero="3.7" titre="Agrupar los productos en su módulo">
+Genera `ProduitsModule` (`npx nest g module produits`). Quita `ProduitsController` de los `controllers` de `AppModule` y añádelo a los de `ProduitsModule`. Vuelve a arrancar el servidor: `GET /api/produits` debe seguir respondiendo.
+</Exercice>
+
+<Exercice numero="3.8" titre="Un segundo módulo">
+Crea `CategoriesModule`, con su propio `CategoriesController`. Añade `GET /api/categories`, que por ahora devuelve un array fijo de nombres de categorías. Comprueba que `ProduitsModule` y `CategoriesModule` conviven en los `imports` de `AppModule`.
+</Exercice>
+
+</Exercices>

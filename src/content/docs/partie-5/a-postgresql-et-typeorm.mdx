@@ -39,7 +39,7 @@ volumes:
   donnees-postgres:
 ```
 
-Le nom complet de l'image (`docker.io/library/…`) évite que Podman te demande dans quel registre la chercher ; Docker l'accepte aussi. Le `volumes` garde les données même si tu supprimes le conteneur : sans lui, tout serait perdu à chaque arrêt. Lance la base en arrière-plan :
+Le nom complet de l'image (`docker.io/library/…`) évite que Podman te demande dans quel registre la chercher ; Docker l'accepte aussi. Le `volumes` garde les données même si tu supprimes le conteneur : sans lui, tout serait perdu avec le conteneur. Lance la base en arrière-plan :
 
 ```bash
 docker compose up -d

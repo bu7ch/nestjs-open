@@ -1,0 +1,88 @@
+---
+title: "b · class-validator"
+description: "用装饰器在运行时真正检查 DTO 的形状。"
+projet: loup-garou
+duree: 40
+prerequis: "a 节（DTO）。"
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**class-validator** 以装饰器的形式给 DTO 加上规则，原理还是和第 1 部分一样。**class-transformer** 与它搭配使用：它把收到的原始 JSON 转换成你的类的真正实例，让装饰器有东西可以检查。
+
+```bash
+npm install class-validator class-transformer
+```
+
+```ts title="src/villages/dto/creer-village.dto.ts" {1,4,5,8,9}
+import { IsArray, IsInt, IsString, Min } from 'class-validator';
+
+export class CreerVillageDto {
+	@IsInt()
+	@Min(3)
+	nombreDeJoueurs: number;
+
+	@IsArray()
+	@IsString({ each: true })
+	rolesEnJeu: string[];
+}
+```
+
+光有这些装饰器还不够：你得让 NestJS 去执行它们。这是 `ValidationPipe` 的工作，只需为整个应用启用一次：
+
+```ts title="src/main.ts" {2,6}
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	app.useGlobalPipes(new ValidationPipe());
+	await app.listen(process.env.PORT ?? 3000);
+}
+await bootstrap();
+```
+
+从这时起，用 `nombreDeJoueurs: 1` 创建村庄会得到 `400`，并附上每条违反的规则：
+
+```json
+{
+	"message": ["nombreDeJoueurs must not be less than 3"],
+	"error": "Bad Request",
+	"statusCode": 400
+}
+```
+
+## 可选字段与多余字段
+
+`@IsOptional()` 表示字段缺失时，跳过它上面的其他装饰器；如果字段存在，其他装饰器照常生效。`ValidationPipe` 选项中的 `whitelist: true` 会悄悄去掉在 DTO 里没有任何装饰器的字段；`forbidNonWhitelisted: true` 则不只是忽略，而是直接拒绝它们：
+
+```ts
+app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+```
+
+如果不这样做，客户端就可能塞进一个 DTO 没有预期的字段，而你得不到任何提醒。
+
+<Exercices partie={4} de={4} a={7}>
+
+<Exercice numero="4.4" titre="校验产品">
+安装 `class-validator` 和 `class-transformer`。给 `nom` 加上 `@IsString() @IsNotEmpty()`，给 `prix` 加上 `@IsNumber() @Min(0)`，给 `categorie` 加上 `@IsIn([...])`，其中填写一组固定的允许分类。在 `main.ts` 中全局启用 `ValidationPipe`。重新发送练习 4.3 的两个请求：现在它们应当失败，返回 `400` 和违反的规则列表。
+</Exercice>
+
+<Exercice numero="4.5" titre="可选字段">
+用 `@IsOptional()` 把 `variantes` 变成可选字段（保留旁边的 `@IsArray()` 和 `@IsString({ each: true })`）。检查不带这个字段创建的产品会被接受，带上它创建的产品也仍然能通过校验。
+</Exercice>
+
+<Exercice numero="4.6" titre="拒绝多余的字段">
+启用 `whitelist: true` 和 `forbidNonWhitelisted: true`。发送一个有效的 `POST /api/produits`，但多带一个 DTO 里不存在的字段（例如 `"remise": 50`，“折扣”）。检查它现在会被拒绝，并且错误信息里有这个字段的名字。
+</Exercice>
+
+<Exercice numero="4.7" titre="校验数组中的每个元素">
+发送 `"variantes": ["S", 42, "L"]`（字符串中间混进了一个数字）。检查 `@IsString({ each: true })` 能发现它并拒绝请求：选项 `each: true` 作用于数组的每个元素，而不是数组本身。
+</Exercice>
+
+</Exercices>

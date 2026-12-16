@@ -110,7 +110,7 @@ npm install helmet
 
 ## Le CORS
 
-Un navigateur applique la **politique de même origine** : le JavaScript d'une page servie par `https://mon-site.fr` ne peut pas lire la réponse d'une requête vers `https://mon-api.fr`, sauf si l'API l'autorise explicitement. C'est le **CORS**. Si ton front-end tourne sur `http://localhost:5173` pendant le développement et que ton API sur `http://localhost:3000`, le navigateur bloquera tout, tant que l'API ne dit pas « cette origine est autorisée ».
+Un navigateur applique la **politique de même origine** : le JavaScript d'une page servie par `https://mon-site.fr` ne peut pas lire la réponse d'une requête vers `https://mon-api.fr`, sauf si l'API l'autorise explicitement. C'est le **CORS**. Si ton front-end tourne sur `http://localhost:5173` pendant le développement et que ton API tourne sur `http://localhost:3000`, le navigateur bloquera tout, tant que l'API ne dit pas « cette origine est autorisée ».
 
 On liste les origines autorisées, et **seulement** elles. Mettre une étoile, c'est autoriser tout le monde. Attention à une idée fausse : le CORS protège **le navigateur de tes utilisateurs**, pas ton API. `curl` ou n'importe quel programme l'ignore, et c'est ton authentification qui garde la porte.
 

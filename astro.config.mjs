@@ -2,6 +2,7 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { parties } from './src/parties.mjs';
+import { langues } from './src/langues.mjs';
 import { GITHUB } from './src/site.mjs';
 
 export default defineConfig({
@@ -10,16 +11,15 @@ export default defineConfig({
 	base: '/nestjs-open',
 	integrations: [
 		starlight({
-			title: { fr: 'NestJS Open', en: 'NestJS Open' },
+			title: 'NestJS Open',
 			description: 'Apprendre le développement backend avec NestJS, de zéro.',
 			// Croissant de lune : accent jour sur fond clair, accent nuit sur fond sombre.
 			logo: { light: './src/assets/logo.svg', dark: './src/assets/logo-nuit.svg', alt: '' },
-			// Français à la racine (/), anglais sous /en/.
+			// Français à la racine (/), les autres langues sous /<code>/ (src/langues.mjs).
 			defaultLocale: 'root',
-			locales: {
-				root: { label: 'Français', lang: 'fr' },
-				en: { label: 'English', lang: 'en' },
-			},
+			locales: Object.fromEntries(
+				langues.map(({ code, lang, nom }) => [code === 'fr' ? 'root' : code, { label: nom, lang }]),
+			),
 			social: [{ icon: 'github', label: 'GitHub', href: GITHUB }],
 			editLink: { baseUrl: `${GITHUB}/edit/main/` },
 			customCss: [
@@ -45,22 +45,23 @@ export default defineConfig({
 				Pagination: './src/components/Pagination.astro',
 				// Sur mobile, « Partie 8, section c » à côté du logo.
 				SiteTitle: './src/components/SiteTitle.astro',
-				// En-tête des maquettes (liens sur l'accueil, bouton FR/EN, pas de <select>).
+				// En-tête des maquettes (liens sur l'accueil, menu de langue, pas de <select>).
 				Header: './src/components/Header.astro',
 				MobileMenuFooter: './src/components/MobileMenuFooter.astro',
 			},
 			sidebar: [
 				{
 					label: 'Le cours',
-					translations: { en: 'The course' },
+					translations: { en: 'The course', es: 'El curso', de: 'Der Kurs', ko: '강좌', 'zh-CN': '课程' },
 					items: [{ slug: 'a-propos' }],
 				},
 				// Le numéro de partie est affiché dans une pastille (src/components/SidebarListe.astro).
-				...parties.map(([dir, fr, en]) => ({
-					label: fr,
-					translations: { en },
+				...parties.map(({ dossier, titres }) => ({
+					label: titres.fr ?? dossier,
+					// Clés attendues par Starlight : l'attribut `lang` (« zh-CN »), pas le dossier (« zh »).
+					translations: Object.fromEntries(langues.map(({ code, lang }) => [lang, titres[code] ?? dossier])),
 					collapsed: true,
-					items: [{ autogenerate: { directory: dir } }],
+					items: [{ autogenerate: { directory: dossier } }],
 				})),
 			],
 		}),

@@ -1,0 +1,137 @@
+---
+title: "a · 对密码做哈希"
+description: "永远不要存储密码：只存储用 argon2 计算出的指纹。"
+projet: loup-garou
+duree: 45
+prerequis: "已完成第 6 部分（尤其是 a 节和 b 节）。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+要让玩家能够再次登录，你的服务器必须能验证他的密码。最先想到的办法是把密码存进数据库，然后直接比较，而这恰恰是最糟糕的办法：一旦数据库泄露（备份没保护好、出现漏洞、员工不守规矩），**所有**密码都一览无余。而且很多人到处使用同一个密码，泄露的影响会远远超出你的应用。
+
+所以我们从不存储密码本身，而是存储它的**指纹**：也就是**哈希**函数的计算结果。哈希函数把任意输入转换成固定长度的字符串，而且只能单向计算。从指纹无法还原出密码；我们只能在登录时对玩家输入的内容做哈希，再比较两个指纹。
+
+注意不要把哈希和**加密**混为一谈：加密后的文本用正确的密钥就能解密，而指纹是无法“反哈希”的。
+
+## 专为密码设计的哈希
+
+不是随便哪个哈希函数都行。用来校验文件完整性的函数（例如 SHA-256）追求的是**快**，而这正是攻击者想要的：拿到窃取的数据库后，他每秒可以尝试数百万个密码。**密码专用**的哈希函数则故意设计得很慢、很耗内存，并且会给每个密码加入一个随机的**盐**（salt），这样即使两个账户的密码相同，指纹也不一样。
+
+如今推荐的选择是 **argon2**（使用它的 `argon2id` 变体）：
+
+```bash
+npm install argon2
+```
+
+:::note[npm 的一条警告]
+安装时，npm 可能会针对 `argon2` 的安装脚本显示一条警告（`allow-scripts`）。这个包照样能正常工作：下面的脚本就是证明。
+:::
+
+在项目之外的一个独立文件里试试看：
+
+```js title="hachage.mjs"
+import argon2 from 'argon2';
+
+const h1 = await argon2.hash('MotDePasse!42');
+const h2 = await argon2.hash('MotDePasse!42');
+
+console.log(h1);
+console.log(h1 === h2);
+console.log(await argon2.verify(h1, 'MotDePasse!42'));
+console.log(await argon2.verify(h1, 'autre'));
+```
+
+```text
+$argon2id$v=19$m=65536,p=4,t=3$/QW9H+KJ3RF7ugyyvcPYrA$3Av2QFyS8OeN9Ay2OagG7O2NEMtGGGpXfxgF9XrjvHI
+false
+true
+false
+```
+
+- **同一个**密码做两次哈希，会得到**两个不同的指纹**（`false`）：这就是随机盐的作用。
+- `verify(empreinte, motDePasse)`（参数依次是指纹和密码）返回 `true` 或 `false`。不需要单独保存盐：它就包含在指纹里。
+- 指纹是一个完整的字符串，包含了所需的一切：`argon2id`（变体）、`m=65536`（使用的内存，单位为 KB，即 64 MB）、`t=3`（迭代次数）、`p=4`（并行度），然后是盐，最后才是指纹本身。由于参数就在字符串里，你以后可以提高强度，而不会让旧指纹失效。
+- 一次哈希大约需要三十毫秒：登录的玩家感觉不到，但对想要尝试几百万个密码的人来说，代价极其高昂。
+
+`bcrypt` 是另一个常见的选择，历史更久，思路相同。它有一个需要知道的限制：它会**忽略超过 72 字节的所有内容**。两个密码如果只在第 72 个字符之后才有差别，得到的指纹就是一样的：我们验证过，一个 72 个字符的密码后面加上 `DIFFERENT`，也会被当作原密码接受。Argon2 没有这个缺陷。
+
+## 在实体中
+
+指纹存放在第 5 部分的 `Utilisateur`（用户）实体的一个列里，这个实体还会新增一个角色：
+
+```ts title="src/utilisateurs/utilisateur.entity.ts" {10,13}
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+export type Role = 'joueur' | 'admin';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	pseudo: string;
+
+	@Column({ select: false })
+	motDePasseHache: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: Role;
+}
+```
+
+- `unique: true`（第 10 行）：两个账户不能使用同一个昵称。保证这一点的是数据库，而不是你的代码，b 节会再谈到。
+- `select: false`（第 13 行）：默认情况下，TypeORM **不会加载**这一列。`find()` 或 `findOneBy()` 返回的用户不带指纹，因此它不会一不小心出现在 JSON 响应里。要读取它，就必须明确地请求，而我们只在登录时才这样做。
+- 角色上的 `type: 'varchar'`：TypeORM 无法从 `Role` 这样的 TypeScript 联合类型推断出列的类型，会拒绝启动，并报错 `Data type "Object" in "Utilisateur.role" is not supported by "postgres" database`。所以我们要告诉它：这是文本。
+
+服务提供两个方法，一个会**请求**指纹，另一个不会：
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {14-19}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	creer(pseudo: string, motDePasseHache: string) {
+		return this.utilisateurs.save(this.utilisateurs.create({ pseudo, motDePasseHache }));
+	}
+
+	trouverAvecMotDePasse(pseudo: string) {
+		return this.utilisateurs.findOne({
+			where: { pseudo },
+			select: { id: true, pseudo: true, role: true, motDePasseHache: true },
+		});
+	}
+
+	trouverParId(id: number) {
+		return this.utilisateurs.findOneBy({ id });
+	}
+}
+```
+
+给已经有数据的表添加列时要谨慎（第 5 部分 d 节）。你的 `utilisateurs` 表里可能就有数据：像 `motDePasseHache`（哈希后的密码）这样的必填列会让迁移失败，报错 `column "motDePasseHache" of relation "utilisateurs" contains null values`，因为旧的行没有密码可以填进去。在开发环境中，最简单的做法是用你的测试数据脚本清空这张表；在生产环境中，则应该先把列添加为可选，填好各行数据，再把它改为必填。
+
+<Exercices partie={7} de={1} a={3}>
+
+<Exercice numero="7.1" titre="哈希，做两次">
+安装 `argon2`，编写本节的 `hachage.mjs` 脚本。确认对同一个密码做的两次哈希结果不同，并且 `verify` 先返回 `true`，再返回 `false`。然后只改动指纹中的一个字符：`verify` 返回什么？如果传给它 `'pas-un-hachage'`（“不是哈希”）呢？再记下一次哈希的平均耗时。
+</Exercice>
+
+<Exercice numero="7.2" titre="交易平台的账户">
+创建 `Compte`（账户）实体（`id`、唯一的 `email`、带 `select: false` 的 `motDePasseHache`，以及 `role`，取值为 `acheteur`（买家，默认值）、`vendeur`（卖家）和 `admin`，使用 `type: 'varchar'`）。生成并执行迁移（第 5 部分 d 节）。用 `\d comptes` 确认该列存在，并确认 Repository 的 `find()` 不会返回哈希。
+</Exercice>
+
+<Exercice numero="7.3" titre="提高哈希强度">
+用 `argon2.hash('x', { memoryCost: 2 ** 17, timeCost: 4 })` 对一个密码做哈希，把得到的指纹、参数和计算耗时与默认设置的结果作比较。确认 `verify` 仍然接受旧的指纹，然后看看 `argon2.needsRehash(ancienneEmpreinte, { memoryCost: 2 ** 17, timeCost: 4 })` 返回什么（`ancienneEmpreinte` 是旧指纹）：等玩家下次登录时，它能帮你做什么？
+</Exercice>
+
+</Exercices>

@@ -115,7 +115,7 @@ Ajoute une méthode `creer` au service, et une route `POST /api/produits` sur le
 </Exercice>
 
 <Exercice numero="3.11" titre="Un service qui en utilise un autre">
-Dans `ProduitsService`, ajoute une méthode `categories()` qui renvoie la liste des catégories présentes dans les produits, sans doublon (indice : `[...new Set(...)]`). Exporte `ProduitsService` depuis `ProduitsModule`. Fais en sorte que `CategoriesService` (exercice 3.8) l'injecte et l'utilise pour que `GET /api/categories` renvoie désormais cette liste calculée, plutôt que le tableau fixe du départ.
+Dans `ProduitsService`, ajoute une méthode `categories()` qui renvoie la liste des catégories présentes dans les produits, sans doublon (indice : `[...new Set(...)]`). Exporte `ProduitsService` depuis `ProduitsModule`. Crée un `CategoriesService` dans le module de l'exercice 3.8, et fais en sorte qu'il l'injecte et l'utilise pour que `GET /api/categories` renvoie désormais cette liste calculée, plutôt que le tableau fixe du départ.
 </Exercice>
 
 <Exercice numero="3.12" titre="Casser l'injection, exprès">

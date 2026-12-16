@@ -1,0 +1,125 @@
+---
+title: "d · 依赖注入"
+description: "用服务把逻辑从控制器中分离出来，再通过构造函数注入。"
+projet: loup-garou
+duree: 45
+prerequis: "c 节（模块）。"
+exercices: 4
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+到目前为止，`VillagesController` 包办了一切：既保存数据，*又*响应请求。**服务**（service）把两者分开：逻辑（和数据）放在一个带 `@Injectable()` 的类里，控制器通过构造函数直接拿到现成的服务。
+
+```ts title="src/villages/villages.service.ts"
+import { Injectable, NotFoundException } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Injectable()
+export class VillagesService {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+
+	trouverUn(id: string): Village {
+		const village = this.villages.find((v) => v.id === id);
+		if (!village) throw new NotFoundException('Village introuvable');
+		return village;
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {4,5}
+import { Controller, Get, Param } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Get()
+	trouverTous() {
+		return this.villagesService.trouverTous();
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id') id: string) {
+		return this.villagesService.trouverUn(id);
+	}
+}
+```
+
+这和第 1 部分的构造函数简写一样：`private readonly villagesService: VillagesService` 声明属性，*同时*赋值。但是谁来调用 `new VillagesController(new VillagesService())` 呢？不是你，而是 NestJS。这就是**依赖注入**：你在构造函数里声明这个类需要什么，框架负责创建并提供给它。把服务注册到 `VillagesModule` 的 `providers` 中：
+
+```ts title="src/villages/villages.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+默认情况下，对于每个服务，NestJS 在整个应用中**只创建一个实例**（这叫*单例*，singleton）：它的状态在请求之间会一直保留。所以在某次请求中对 `this.villages` 执行的 `push`，下一次请求也能看到。
+
+## 服务也可以注入另一个服务
+
+在服务里注入另一个服务，做法和在控制器里完全一样：通过构造函数。但如果被注入的服务在*另一个*模块里，那个模块必须**导出**它，而你的模块必须**导入**那个模块：
+
+```ts title="src/categories/categories.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from '../villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule], // 为了使用 VillagesModule 导出的 provider
+	controllers: [/* … */],
+	providers: [/* … */],
+})
+export class CategoriesModule {}
+```
+
+```ts title="src/villages/villages.module.ts" {7}
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+	exports: [VillagesService], // 否则在这个模块之外不可见
+})
+export class VillagesModule {}
+```
+
+两者缺了任何一个，NestJS 都会拒绝启动：它会准确地告诉你找不到哪个 provider（提供者，即可以被注入的类），以及是在哪个模块里找的。
+
+<Exercices partie={3} de={9} a={12}>
+
+<Exercice numero="3.9" titre="产品服务">
+生成 `ProduitsService`（`npx nest g service produits`）。把 `ProduitsController`（b 节）中的数组和逻辑移进去，然后把服务注入控制器来使用。`GET /api/produits` 和 `GET /api/produits/:id` 的行为必须和之前完全一样。
+</Exercice>
+
+<Exercice numero="3.10" titre="创建产品，并检查数据是否保留">
+给服务添加一个方法 `creer`（“创建”），并在控制器上添加一个调用它的路由 `POST /api/produits`，状态码为 `201`。创建一个产品，然后用 `GET /api/produits` 检查它确实出现了：这证明两次请求之间用的是同一个服务实例。
+</Exercice>
+
+<Exercice numero="3.11" titre="一个服务使用另一个服务">
+在 `ProduitsService` 中添加一个方法 `categories()`，返回所有产品中出现过的分类，不含重复项（提示：`[...new Set(...)]`）。从 `ProduitsModule` 导出 `ProduitsService`。在练习 3.8 的模块中创建一个 `CategoriesService`，让它注入并使用 `ProduitsService`，使 `GET /api/categories` 从此返回这个计算出来的列表，而不是一开始的固定数组。
+</Exercice>
+
+<Exercice numero="3.12" titre="故意破坏依赖注入">
+暂时把 `ProduitsService` 从 `ProduitsModule` 的 `exports` 中移除（其余不变），然后重新启动服务器。记下 NestJS 启动时显示的确切错误信息：它会指出缺少哪个服务，以及是哪个模块在找它。把导出恢复原样，让应用重新正常启动。
+</Exercice>
+
+</Exercices>

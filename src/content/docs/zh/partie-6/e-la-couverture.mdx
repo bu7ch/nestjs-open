@@ -1,0 +1,110 @@
+---
+title: "e · 覆盖率"
+description: "衡量测试执行了你的哪些代码行，并理解这个数字没有告诉你什么。"
+projet: loup-garou
+duree: 40
+prerequis: "a 节到 d 节。"
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+测试写好了。怎么知道它们**没有**测试到什么呢？**覆盖率**（*coverage*）回答的就是这个问题：它观察测试期间执行了哪些代码行，并指出从未执行过的那些。
+
+```bash
+npm run test:cov
+```
+
+测试结束后会显示一张表格（你那里的数字会不一样）：
+
+```text
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   76.04 |    83.67 |   55.17 |   72.15 |                   
+ src/moteur        |   91.11 |       92 |   81.81 |   87.87 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 5-11              
+  ...ur.service.ts |     100 |      100 |     100 |     100 |                   
+ src/villages      |   63.63 |    66.66 |    37.5 |      60 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 6-22              
+  ...es.service.ts |    87.5 |      100 |      75 |   85.71 | 17-18             
+-------------------|---------|----------|---------|---------|-------------------
+```
+
+- **Stmts**（语句）、**Lines**（行）和 **Funcs**（函数）：各自至少执行过一次的比例。
+- **Branch**（分支）：`if`、`? :` 或 `??` 的各条路径中，走过的比例。如果某个 `if` 的条件从来没有为假，就只覆盖了两个分支中的一个。
+- **Uncovered Line #s**（未覆盖的行号）：**没有任何测试执行过**的行。这一列最有用：它告诉你下一个测试该写在哪里。这里，`villages.service.ts` 的第 17 和 18 行从未执行过，也就是 `creer` 方法。
+
+`coverage/` 文件夹里还会生成一份更便于浏览的 HTML 报告：打开 `coverage/index.html`，每个文件中未执行的行都会标成红色。这个文件夹是机器生成的，不是你写的：如果 `.gitignore` 里还没有 `coverage/`，就把它加进去。
+
+## 第一个陷阱：被遗忘的文件
+
+默认情况下，覆盖率只统计测试**导入过**的文件。没有任何测试碰过的文件不会出现在表格里：既不是红色，也不是绿色。在我们的项目中，默认报告显示大约 90%；等真正把所有文件都算进去，就降到了大约 65%。为了不自欺欺人，我们告诉 Vitest 要监测哪些文件：
+
+```ts title="vitest.config.ts" {7-11}
+export default defineConfig({
+  plugins: [tsconfigPaths()],
+  test: {
+    globals: true,
+    root: './',
+    include: ['**/*.spec.ts'],
+    coverage: {
+      include: ['src/**/*.ts'],
+      exclude: ['src/main.ts', 'src/**/*.module.ts', 'src/**/*.dto.ts', 'src/**/*.entity.ts', 'src/data-source.ts'],
+      thresholds: { lines: 80 },
+    },
+  },
+});
+```
+
+`include` 列出所有需要衡量的文件，不管有没有测试。`exclude` 去掉那些没有逻辑可测的文件：入口文件、模块（只是声明）、DTO 和实体（带装饰器但没有行为的类）。去掉它们并不是因为它们“简单”：端到端测试会间接地检查它们。
+
+## 设一个阈值，防止倒退
+
+`thresholds: { lines: 80 }` 会在被覆盖的行少于 80% 时让命令失败：
+
+```text
+ERROR: Coverage for lines (72.15%) does not meet global threshold (80%)
+```
+
+这时命令会以错误码结束，这样持续集成工具就能拒绝会降低覆盖率的改动（第 10 部分会再讲到）。阈值是一条**底线**，而不是目标：它防止你在不知不觉中倒退。
+
+那端到端测试呢？它们的覆盖率要用自己的配置单独衡量：
+
+```bash
+npx vitest run --config ./vitest.config.e2e.ts --coverage
+```
+
+在上面的表格里停留在 0% 的控制器，到这里就显示为已覆盖了：单元测试从不调用它们，而端到端测试会经过所有控制器。
+
+## 第二个陷阱：100% 不等于正确
+
+覆盖率衡量的是哪些代码**执行了**，从来不是哪些结果**被检查了**。下面这个测试在所有情况下调用了引擎的每个方法，却一个 `expect` 都没有：
+
+```ts
+it('appelle tout', () => {
+	const moteur = new MoteurService();
+	moteur.verifierVictoire([joueur('a', 'loup-garou', false), joueur('b', 'villageois')]);
+	moteur.verifierVictoire([joueur('a', 'loup-garou'), joueur('b', 'villageois')]);
+	// …… 其他方法也照此类推
+});
+```
+
+除非代码崩溃，否则它永远不会失败。现在把狼人的胜利规则弄坏（和 a 节一样，把 `>=` 改成 `>`）：测试依然全是**绿色**，报告还宣称 `moteur.service.ts` 的行覆盖率是 100%。Bug 溜过去了，分数却非常漂亮。
+
+而 a 节那些真正的测试就会失败，因为它们把结果和预期值做了**比较**。记住这条规则：覆盖率用来找出**没有人测试**的代码；对于碰到这些代码的测试质量如何，它什么也没说。如果 80% 的阈值逼得大家为了达标而写出糟糕的测试，那还不如没有阈值。
+
+<Exercices partie={6} de={15} a={16}>
+
+<Exercice numero="6.15" titre="先衡量，再统计所有文件">
+在你的交易平台上运行 `npm run test:cov`，记下 `All files` 的百分比。然后加上 `coverage.include`（以及本节中的 `exclude`），重新运行：数字变成了多少？现在有哪些文件显示为 0%？从中选一个，补上缺少的测试，并检查它的未覆盖行从表格中消失了。
+</Exercice>
+
+<Exercice numero="6.16" titre="什么都保护不了的测试">
+为 `calculerTotal` 写一个测试，在所有情况下调用这个方法，但不写 `expect`。检查它的行覆盖率是 100%。然后把折扣弄坏（0.2 改成 0.9）：这个偷懒的测试仍然是绿色。重新运行你真正的测试（练习 6.1 至 6.4）：有多少个失败了？恢复代码，然后把 `lines` 阈值设为你达到的百分比（向下取整），再暂时把它改成 100，看看错误信息。
+</Exercice>
+
+</Exercices>

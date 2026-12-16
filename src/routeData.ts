@@ -40,8 +40,7 @@ export const onRequest = defineRouteMiddleware(async (context) => {
 		const de = attribut(attrs ?? '', 'de');
 		const a = attribut(attrs ?? '', 'a');
 		if ([partie, de, a].some(Number.isNaN)) continue;
-		const text = context.locals.t('exercices.titre', {
-			count: a - de + 1,
+		const text = context.locals.t(a === de ? 'exercices.titre_one' : 'exercices.titre_other', {
 			de: `${partie}.${de}`,
 			a: `${partie}.${a}`,
 		});

@@ -1,0 +1,86 @@
+---
+title: "b · Tu primer controlador"
+description: "@Controller, @Get, @Param, @Query: definir rutas sin llamar nunca a res.json()."
+projet: loup-garou
+duree: 40
+prerequis: "Sección a (instalar NestJS)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Un **controlador** (*controller*) agrupa las rutas de un mismo dominio. `@Controller('api/villages')` fija el prefijo común a todas sus rutas; cada método se convierte en una ruta gracias a un decorador como `@Get()`.
+
+```ts title="src/villages/villages.controller.ts"
+import { Controller, Get } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Controller('api/villages')
+export class VillagesController {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	@Get()
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+}
+```
+
+Compáralo con Express, en la parte 2: nada de `res.json(...)`, ningún encabezado que poner. Tú **devuelves** un valor y NestJS lo serializa a JSON por sí solo, es decir, lo convierte en texto JSON. Añade este controlador a los `controllers` de `AppModule` (o genéralo directamente con `npx nest g controller villages`, que se encarga de ello) para que se tenga en cuenta.
+
+## Un parámetro en la URL
+
+`@Param('id')` extrae un segmento `:id` de la ruta y lo inyecta directamente como argumento; ya no necesitas leer `req.params` tú mismo:
+
+```ts
+import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
+
+@Get(':id')
+trouverUn(@Param('id') id: string): Village {
+	const village = this.villages.find((v) => v.id === id);
+	if (!village) throw new NotFoundException('Village introuvable');
+	return village;
+}
+```
+
+`NotFoundException` es una clase que proporciona NestJS: basta con lanzarla con `throw` para devolver un código de estado `404`, con un cuerpo JSON `{ "message": "...", "statusCode": 404 }`. No hay que escribir ningún `res.status(404)`: NestJS tiene una clase equivalente para cada código de error HTTP habitual (`BadRequestException`, `ForbiddenException`…).
+
+## Un valor en la cadena de consulta
+
+`@Query('...')` hace lo mismo para `?cle=valeur` (clave=valor):
+
+```ts
+import { Query } from '@nestjs/common';
+
+@Get()
+trouverTous(@Query('tri') tri?: string): Village[] {
+	if (tri === 'nom') return [...this.villages].sort((a, b) => a.nom.localeCompare(b.nom));
+	return this.villages;
+}
+```
+
+<Exercices partie={3} de={4} a={6}>
+
+<Exercice numero="3.4" titre="Un controlador de productos">
+Genera `ProduitsController` (`npx nest g controller produits`), con un array de productos en memoria (`id`, `nom`, `categorie`). Añade `GET /api/produits`, que devuelve todo el array.
+</Exercice>
+
+<Exercice numero="3.5" titre="Un producto concreto">
+Añade `GET /api/produits/:id`, con `@Param('id')`. Lanza `NotFoundException` si ningún producto coincide.
+</Exercice>
+
+<Exercice numero="3.6" titre="Filtrar por categoría">
+Añade soporte para `?categorie=...` en `GET /api/produits`, con `@Query('categorie')`: si se proporciona, devuelve solo los productos de esa categoría.
+</Exercice>
+
+</Exercices>

@@ -150,7 +150,7 @@ export class PhasesProcessor extends WorkerHost {
 
 The first version of this code used the same identifier for all the phase ends of a village. The test "the end of the night is scheduled" failed: the only job found under that identifier was the day's, which was in the middle of finishing, and no end of night had been added. The reason: on line 26, the job that ends the day is **still running** when it schedules the end of the night. Its identifier is therefore already in the queue, and `add` adds nothing (last row of the table). Hence one identifier per phase: `fin-jour-12` (end of the day, village 12), then `fin-nuit-12` (end of the night).
 
-And `removeOnComplete: true` (line 18 of the service) is not a tidiness detail. Without it, a finished job **stays** in Redis with its identifier. We measured it with 150 ms phases: the village switches twice (night, then day), then **never again**, because the third `fin-jour-12` runs into the first one, finished but still there. With `removeOnComplete: true`, the same experiment chains phases endlessly.
+And `removeOnComplete: true` (line 18 of the service) is not a tidiness detail. Without it, a finished job **stays** in Redis with its identifier. We measured it with 150 ms phases: the village switches twice (night, then day), then **never again**, because the second `fin-jour-12` runs into the first one, finished but still there. With `removeOnComplete: true`, the same experiment chains phases endlessly.
 
 ## Canceling and rescheduling
 

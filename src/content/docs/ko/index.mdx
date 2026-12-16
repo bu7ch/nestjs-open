@@ -1,0 +1,31 @@
+---
+title: "처음부터 배우는 NestJS"
+description: "NestJS로 백엔드 개발을 기초부터 배우는 무료 온라인 강좌예요."
+template: splash
+hero:
+  title: "늑대인간 게임을 만들며 백엔드를 배워요."
+  tagline: "NestJS를 기초부터 배우는 무료 강좌예요. 읽고, 코딩하고, 파트마다 게임에 진짜 기능을 하나씩 더해요. 역할, 밤, 투표, 늑대인간들의 채팅까지요."
+  actions:
+    - text: "파트 0 시작하기"
+      link: /ko/partie-0/
+    - text: "커리큘럼 보기"
+      link: '#le-parcours'
+      variant: minimal
+---
+
+import Parcours from '../../../components/accueil/Parcours.astro';
+import Projets from '../../../components/accueil/Projets.astro';
+import Projet from '../../../components/accueil/Projet.astro';
+
+<Parcours titre="학습 여정">
+	첫 HTTP 요청부터 마이크로서비스까지, 모두 13개 파트예요. 내 속도에 맞춰 단계마다 몇 주 정도 잡으면 돼요.
+</Parcours>
+
+<Projets>
+	<Projet projet="loup-garou" badge="강좌 본문에서" titre="늑대인간 게임">
+		한 단계씩 함께 만들어요. 마을, 역할 배정, 낮과 밤, 투표, 예언자와 마녀의 능력, 실시간 채팅까지요.
+	</Projet>
+	<Projet projet="marketplace" badge="연습 문제에서" titre="B2B 마켓플레이스">
+		배운 개념을 다른 도메인에 적용하며 혼자 만들어요. 판매자, 카탈로그, 장바구니, 주문을 다뤄요. 제대로 만들었는지는 자동 테스트가 알려 줘요.
+	</Projet>
+</Projets>

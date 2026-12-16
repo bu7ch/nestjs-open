@@ -1,0 +1,338 @@
+---
+title: "a · WebSocket을 이용한 실시간 통신"
+description: "socket.io 게이트웨이, 마을별 룸, 타입이 있는 이벤트, 클라이언트까지 전달되는 오류."
+projet: loup-garou
+duree: 75
+prerequis: "파트 8 (가드, 예외 필터); 파트 6 (E2E 테스트)."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+HTTP에서는 언제나 클라이언트가 먼저 말해요. 요청을 보내면 서버가 응답하고, 대화는 거기서 끝나요. 채팅에서는 이게 문제예요. 앨리스가 "어젯밤에 누가 울부짖었어?"라고 쓰면, 서버는 아무것도 요청하지 않은 다른 플레이어들에게 이 말을 **가져다줘야** 해요. 매초 "새 소식 있어요?"라고 묻게 할 수도 있지만, 느리고 비용도 많이 들어요.
+
+**WebSocket**이 이 문제를 해결해요. **계속 열려 있는** 연결이라서, 클라이언트와 서버가 각자 원할 때 말할 수 있어요. 우리는 **socket.io**를 통해 사용해요. 게임에 필요한 기능을 더해 주는 라이브러리예요. 이름이 있는 메시지(**이벤트**), 여러 명에게 한꺼번에 말하는 **룸**, 수신 확인, 자동 재연결을 제공해요. 클라이언트와 서버 양쪽 모두 socket.io를 써야 해요.
+
+## 설치하기
+
+```bash
+npm install @nestjs/websockets @nestjs/platform-socket.io
+npm install -D socket.io-client
+```
+
+첫 번째 패키지는 데코레이터를 제공하고, 두 번째는 socket.io와 연결해 줘요. `socket.io-client`는 테스트에만 써요. 가짜 플레이어 역할을 할 거예요. `@nestjs/platform-socket.io`를 빠뜨리면 애플리케이션이 시작하다가 멈춰요.
+
+```text
+ERROR [PackageLoader] No driver (WebSockets) has been selected. In order to use the default driver, please, install the "@nestjs/platform-socket.io" package ($ npm install @nestjs/platform-socket.io).
+```
+
+## 타입이 있는 이벤트
+
+socket.io에서 이벤트는 이름(`'chat:envoyer'`, "채팅: 보내기")과 데이터로 이루어져요. 클라이언트가 `'chat:envoyer'` 대신 `'chat:envoyé'`를 보내도 막을 방법이 없고, 알려 주는 것도 없어요. 시험해 보니 서버는 로그 한 줄 남기지 않고 이벤트를 무시했고, 클라이언트는 절대 오지 않을 응답을 기다렸어요. 그래서 이벤트를 인터페이스 두 개에 정의하고, 서버**와** 테스트가 함께 써요.
+
+```ts title="src/jeu/evenements.ts"
+import type { Phase } from '../villages/village.entity.js';
+
+export interface MessageDeChat {
+	auteur: string;
+	texte: string;
+}
+
+export type Reponse<T> = { ok: true; donnees: T } | { ok: false; erreur: string | string[] };
+
+export interface ClientVersServeur {
+	'village:rejoindre': (demande: { villageId: number }, ack: (reponse: Reponse<{ phase: Phase }>) => void) => void;
+	'chat:envoyer': (demande: { villageId: number; texte: string }, ack: (reponse: Reponse<MessageDeChat>) => void) => void;
+}
+
+export interface ServeurVersClient {
+	'chat:message': (message: MessageDeChat) => void;
+	'phase:changee': (evenement: { villageId: number; phase: Phase }) => void;
+}
+```
+
+- `ClientVersServeur`("클라이언트에서 서버로")는 클라이언트가 보낼 수 있는 이벤트의 목록이에요. 이벤트마다 데이터와 **수신 확인**(`ack`, *acknowledgement*의 줄임말)을 받아요. 수신 확인은 서버가 **바로 그** 전송에 답하려고 호출하는 함수예요. HTTP 응답에 해당해요.
+- `ServeurVersClient`("서버에서 클라이언트로")는 요청이 없어도 서버가 보낼 수 있는 이벤트의 목록이에요.
+- `Reponse<T>`("응답")는 모든 수신 확인의 형태를 정해요. `{ ok: true, donnees }` 아니면 `{ ok: false, erreur }`예요. 클라이언트가 추측할 일이 없어요.
+
+이름에 들어간 콜론(`chat:envoyer`)은 읽기 쉽게 하려는 관례일 뿐이에요. socket.io에게는 그냥 텍스트예요.
+
+## 게이트웨이
+
+**게이트웨이**(gateway)와 socket.io의 관계는 컨트롤러와 HTTP의 관계와 같아요. 이벤트에 응답하는 메서드들을 가진 클래스예요.
+
+```ts title="src/jeu/jeu.gateway.ts" {10,12,15,16,20,24,25,35}
+import { ForbiddenException, NotFoundException, UseFilters } from '@nestjs/common';
+import { ConnectedSocket, MessageBody, SubscribeMessage, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import type { Server, Socket } from 'socket.io';
+import { VillagesService } from '../villages/villages.service.js';
+import { EnvoyerMessageDto } from './dto/envoyer-message.dto.js';
+import { RejoindreDto } from './dto/rejoindre.dto.js';
+import { ErreursWsFilter } from './erreurs-ws.filter.js';
+import type { ClientVersServeur, ServeurVersClient } from './evenements.js';
+
+export const salleDuVillage = (villageId: number) => `village:${villageId}`;
+
+@WebSocketGateway({ cors: { origin: ['http://localhost:5173'] } })
+@UseFilters(ErreursWsFilter)
+export class JeuGateway {
+	@WebSocketServer()
+	serveur: Server<ClientVersServeur, ServeurVersClient>;
+
+	constructor(private readonly villages: VillagesService) {}
+
+	@SubscribeMessage('village:rejoindre')
+	async rejoindre(@ConnectedSocket() client: Socket, @MessageBody() { villageId }: RejoindreDto) {
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		await client.join(salleDuVillage(villageId));
+		return { ok: true, donnees: { phase: village.phase } };
+	}
+
+	@SubscribeMessage('chat:envoyer')
+	async envoyer(@ConnectedSocket() client: Socket, @MessageBody() { villageId, texte }: EnvoyerMessageDto) {
+		const village = await this.villages.trouverSansParticipants(villageId);
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		if (village.phase !== 'jour') throw new ForbiddenException('Le village dort : c\'est la nuit');
+
+		const message = { auteur: client.id, texte };
+		this.serveur.to(salleDuVillage(villageId)).emit('chat:message', message);
+		return { ok: true, donnees: message };
+	}
+}
+```
+
+- 12행: `@WebSocketGateway()`는 클래스를 게이트웨이로 만들어요. 포트 번호를 주지 않으면 HTTP API와 **같은 서버**의 `/socket.io` 경로에 자리 잡아요. `cors` 옵션과 13행은 아래에서 설명해요.
+- 15, 16행: `@WebSocketServer()`는 `serveur`("서버")에 socket.io 서버를 넣어 줘요. 모든 클라이언트에게 말할 수 있는 객체예요. 타입 매개변수 두 개가 인터페이스를 연결해요. 그래서 `serveur.emit('chat:mesage', …)`처럼 오타가 있으면 이제 컴파일되지 않아요.
+- 20행: `@SubscribeMessage('village:rejoindre')`("마을: 참가하기")는 클라이언트가 이 이벤트를 보내면 이 메서드를 호출하게 해요. `@ConnectedSocket()`은 그 클라이언트의 소켓, 즉 연결을 주고, `@MessageBody()`는 받은 데이터를 줘요.
+- 24행: **룸**(*room*)은 소켓의 묶음이고, 단순한 이름으로 구분해요. `client.join(…)`은 이 클라이언트를 룸에 넣어요. 소켓 하나가 여러 룸에 들어갈 수 있고, 룸을 미리 만들 필요도 없어요. 소켓이 하나라도 들어가면 생겨요.
+- 25행: 메서드가 **반환하는** 값이 수신 확인이 돼요. 클라이언트는 `{ ok: true, donnees: { phase: 'jour' } }`를 받아요.
+- 35행: `serveur.to(salle).emit(…)`은 보낸 사람을 포함해 룸에 있는 **모든** 소켓에 메시지를 보내요. 다른 마을의 플레이어는 아무것도 받지 않아요.
+
+10행은 룸 이름을 한곳에서만 만들어요. 두 파일에는 `village:12`라고 직접 쓰고 세 번째 파일에는 `villages:12`라고 썼다면, 어떤 플레이어는 아무 오류도 없이 더는 메시지를 받지 못하게 돼요.
+
+지금은 메시지의 작성자로 `client.id`가 들어가요. `XTw-LH7iCHj41ZIWAAAA` 같은, 연결의 기술적인 식별자예요. 소켓 뒤에 **누가** 있는지는 아직 몰라요. 섹션 b에서 다룰 주제예요.
+
+게이트웨이는 프로바이더처럼, `VillagesModule`을 import하는 모듈에 선언해요(`VillagesModule`은 `VillagesService`를 export해야 해요). 그리고 이 모듈을 `AppModule`의 `imports`에 추가해요.
+
+```ts title="src/jeu/jeu.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [JeuGateway],
+})
+export class JeuModule {}
+```
+
+시작할 때 NestJS는 듣고 있는 이벤트를 알려 줘요.
+
+```text
+LOG [WebSocketsController] JeuGateway subscribed to the "village:rejoindre" message
+LOG [WebSocketsController] JeuGateway subscribed to the "chat:envoyer" message
+```
+
+## 전역 가드가 끼어들 때
+
+클라이언트로 처음 시험해 보면, 수신 확인은 하나도 오지 않고 서버에는 이렇게 나와요.
+
+```text
+ERROR [WsExceptionsHandler] TypeError: Cannot read properties of undefined (reading 'authorization')
+    at AuthGuard.canActivate (src/auth/auth.guard.ts:19:41)
+```
+
+파트 7에서 `APP_GUARD`로 선언한 가드는 게이트웨이를 포함해 **모든 것**에 적용돼요. 이 가드는 `switchToHttp().getRequest()`를 호출하는데, socket.io 이벤트에서는 HTTP 요청이 아니라 소켓을 돌려줘요. 소켓에는 `headers`가 없으니 오류가 나는 거예요.
+
+그래서 가드가 HTTP만 담당하도록 알려 줘요. 소켓은 다른 방법으로, 연결할 때 딱 한 번 인증할 거예요(섹션 b).
+
+```ts title="src/auth/auth.guard.ts" {2}
+async canActivate(contexte: ExecutionContext): Promise<boolean> {
+	if (contexte.getType() !== 'http') return true;
+
+	const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+	// … 나머지는 그대로예요
+}
+```
+
+`getType()`은 요청이면 `'http'`, 게이트웨이 이벤트면 `'ws'`예요. 그러니 섹션 b에 이를 때까지는 누구나 채팅에 연결할 수 있어요. 이 단계를 그대로 배포하지 마세요. 다른 컨텍스트도 조심해야 해요. `getType() !== 'http'`는 파트 5 보너스의 GraphQL 요청도 토큰 없이 통과시켜요(그 컨텍스트는 `'graphql'`이에요). 이 보너스를 했다면 `getType() === 'ws'`로 소켓만 예외로 두세요.
+
+## 검증하고, 오류에 응답하기
+
+이벤트의 데이터는 클라이언트에서 와요. 그러니 요청 본문처럼 DTO로 검증해요.
+
+```ts title="src/jeu/dto/rejoindre.dto.ts"
+export class RejoindreDto {
+	@IsInt()
+	villageId: number;
+}
+```
+
+```ts title="src/jeu/dto/envoyer-message.dto.ts"
+export class EnvoyerMessageDto {
+	@IsInt()
+	villageId: number;
+
+	@IsString()
+	@Length(1, 500)
+	texte: string;
+}
+```
+
+좋은 소식이 있어요. 확인해 보니, `configurerApp`(파트 6)에 선언한 전역 `ValidationPipe`가 게이트웨이에도 **적용돼요**. DTO가 없을 때는 클라이언트가 객체 대신 `"n'importe quoi"`("아무거나")라는 텍스트를 보내면 TypeORM이 오류로 멈췄어요(`Undefined value encountered in property 'Village.id' of a where condition`). DTO가 있으면 데이터가 그 전에 거부돼요.
+
+나쁜 소식도 있어요. 클라이언트는 이 사실을 전혀 몰라요. 다른 조치가 없으면, 파이프든 네 코드든 메서드에서 예외가 발생했을 때 클라이언트가 받는 것은 이래요.
+
+| 발생한 예외 | 클라이언트가 받는 `exception` 이벤트 | 수신 확인 |
+|---|---|---|
+| `WsException('Refusé')` | `{ status: 'error', message: 'Refusé', cause: … }` | 호출되지 않음 |
+| `ForbiddenException`, `BadRequestException` 등 | `{ status: 'error', message: 'Internal server error', cause: … }` | 호출되지 않음 |
+
+그래서 수신 확인을 기다리는 클라이언트는 자기 제한 시간이 끝날 때까지 헛되이 기다려요(`operation has timed out`). 파트 8의 전역 필터 `ToutesExceptionsFilter`도 도움이 안 돼요. 확인해 보니 게이트웨이에서는 호출되지 **않고**, NestJS의 기본 처리기인 `WsExceptionsHandler`가 응답해요.
+
+그래서 **수신 확인으로** 응답하는 게이트웨이용 필터를 작성해요.
+
+```ts title="src/jeu/erreurs-ws.filter.ts" {10,11,12,15,16,19,20}
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import { WsException } from '@nestjs/websockets';
+
+@Catch()
+export class ErreursWsFilter implements ExceptionFilter {
+	private readonly logger = new Logger('ErreursWs');
+
+	catch(exception: unknown, hote: ArgumentsHost) {
+		let erreur: string | string[] = 'Erreur interne du serveur';
+		if (exception instanceof HttpException) {
+			const corps = exception.getResponse();
+			erreur = typeof corps === 'string' ? corps : ((corps as { message?: string | string[] }).message ?? exception.message);
+		} else if (exception instanceof WsException) {
+			erreur = String(exception.getError());
+		} else {
+			this.logger.error(exception instanceof Error ? exception.stack : String(exception));
+		}
+
+		const ack = hote.getArgByIndex(2);
+		if (typeof ack === 'function') ack({ ok: false, erreur });
+	}
+}
+```
+
+- 10행부터 12행까지: `HttpException`은 `ToutesExceptionsFilter`에서처럼 메시지를 유지해요. 그래서 HTTP에서와 똑같은 `NotFoundException`과 `ForbiddenException`을 던질 수 있고, 검증 메시지도 배열 그대로예요.
+- 15, 16행: 예상하지 못한 오류는 로그에 남기고, 클라이언트에게는 일반적인 메시지만 보내요. 파트 8과 같은 규칙이에요.
+- 19, 20행: 게이트웨이에서 인수는 차례대로 소켓, 데이터, **수신 확인**(있을 때만), 이벤트 이름이에요. 필터는 오류가 담긴 `Reponse`로 수신 확인을 호출해요. 수신 확인을 요청하지 않은 클라이언트는 아무것도 받지 않아요. 기다리는 것이 없었으니까요.
+
+이 필터는 `@UseFilters(ErreursWsFilter)`로 게이트웨이에 적용해요(게이트웨이의 13행). 결과는 이래요.
+
+```text
+village:rejoindre { villageId: 99 }     → { ok: false, erreur: 'Village 99 introuvable' }
+village:rejoindre { villageId: 'abc' }  → { ok: false, erreur: ['villageId must be an integer number'] }
+chat:envoyer (la nuit)                  → { ok: false, erreur: "Le village dort : c'est la nuit" }
+```
+
+## 브라우저에서 접속하기: CORS
+
+게임의 프런트엔드는 `http://localhost:5173`에서, 서버는 다른 곳에서 돌아가요. 파트 7(섹션 f)에서 본 "CORS" 상황이에요. `configurerApp`의 `app.enableCors(…)`는 NestJS의 HTTP 라우트에만 적용돼요. 확인해 보니 `/socket.io`의 응답에는 관련 헤더가 하나도 없었어요. 그래서 다른 출처에서 열린 브라우저의 콘솔에는 이렇게 나와요.
+
+```text
+Access to XMLHttpRequest at 'http://localhost:3977/socket.io/?EIO=4&transport=polling&t=…' from origin 'http://localhost:5180' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.
+```
+
+그리고 socket.io 클라이언트는 `connect_error`를 받는데, 메시지는 `xhr poll error`라서 별 도움이 되지 않아요. 그래서 허용할 출처는 **게이트웨이 안에서** `cors` 옵션(12행)으로 선언해요. `http://localhost:5173`에서 제공된 페이지는 통과해요.
+
+두 가지를 덧붙일게요. Node에서 `socket.io-client`를 쓰는 테스트는 **절대** 차단되지 않아요. CORS는 브라우저의 규칙이거든요. 그리고 CORS는 서버를 보호해 주지 않아요. 섹션 b에서 다시 다뤄요.
+
+## 진짜 클라이언트로 테스트하기
+
+테스트는 애플리케이션을 실제 포트에서 시작하고(`app.listen(0)`은 시스템이 빈 포트를 고르게 해요), 프런트엔드가 하듯이 `socket.io-client`로 연결해요.
+
+```ts title="test/aide.ts" {8,14,19,26}
+import { Test } from '@nestjs/testing';
+import { io, type Socket } from 'socket.io-client';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module.js';
+import { configurerApp } from '../src/configurer-app.js';
+import type { ClientVersServeur, ServeurVersClient } from '../src/jeu/evenements.js';
+
+export type ClientDeJeu = Socket<ServeurVersClient, ClientVersServeur>;
+
+export async function demarrer() {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	const app = module.createNestApplication();
+	configurerApp(app);
+	await app.listen(0);
+	return { app, url: await app.getUrl(), dataSource: app.get(DataSource) };
+}
+
+export function connecter(url: string): Promise<ClientDeJeu> {
+	const client: ClientDeJeu = io(url, { transports: ['websocket'], reconnection: false });
+	return new Promise((resolve, reject) => {
+		client.once('connect', () => resolve(client));
+		client.once('connect_error', reject);
+	});
+}
+
+export function attendre<E extends keyof ServeurVersClient>(client: ClientDeJeu, evenement: E): Promise<Parameters<ServeurVersClient[E]>[0]> {
+	return new Promise((resolve, reject) => {
+		const minuteur = setTimeout(() => reject(new Error(`${evenement} jamais reçu`)), 3000);
+		client.once(evenement, ((valeur: never) => {
+			clearTimeout(minuteur);
+			resolve(valeur);
+		}) as never);
+	});
+}
+```
+
+- 8행: 클라이언트 쪽에서는 두 인터페이스의 순서가 **반대**예요. 서버가 보내는 것을 클라이언트가 들으니까요.
+- 14행: `app.init()` 대신 `app.listen(0)`을 써요. Supertest에는 포트가 필요 없었지만, socket.io 클라이언트에는 필요해요.
+- 19행: `transports: ['websocket']`은 socket.io가 기본적으로 먼저 쓰는 일반 HTTP 요청을 건너뛰게 해요. `reconnection: false`는 우리 모르게 테스트가 저절로 다시 연결하는 것을 막아요.
+- 26행: `attendre`("기다리기")는 "이 이름의 다음 이벤트"를 3초 제한이 있는 프로미스로 바꿔요. 이것이 없으면, 오지 않는 이벤트 때문에 테스트가 Vitest의 제한 시간까지 멈춰 있고, 메시지에는 어떤 이벤트가 빠졌는지 나오지 않아요.
+
+클라이언트는 `emitWithAck`로 보내요. 수신 확인의 프로미스를 반환하는 메서드예요.
+
+```ts title="test/chat.e2e-spec.ts"
+it('le jour, un message arrive aux membres du village, et à eux seuls', async () => {
+	const village = await creerVillage('jour');
+	const autre = await creerVillage('jour');
+	const [alice, bob, clara] = [await ouvrir(), await ouvrir(), await ouvrir()];
+	await alice.emitWithAck('village:rejoindre', { villageId: village });
+	await bob.emitWithAck('village:rejoindre', { villageId: village });
+	await clara.emitWithAck('village:rejoindre', { villageId: autre });
+	const recusParClara: unknown[] = [];
+	clara.on('chat:message', (message) => recusParClara.push(message));
+
+	const recu = attendre(bob, 'chat:message');
+	const ack = await alice.emitWithAck('chat:envoyer', { villageId: village, texte: 'Bonjour' });
+	expect(ack).toEqual({ ok: true, donnees: { auteur: alice.id, texte: 'Bonjour' } });
+	expect(await recu).toEqual({ auteur: alice.id, texte: 'Bonjour' });
+
+	await clara.emitWithAck('village:rejoindre', { villageId: autre });
+	expect(recusParClara).toEqual([]);
+});
+
+it('la nuit, le village dort', async () => {
+	const village = await creerVillage('nuit');
+	const alice = await ouvrir();
+	await alice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(await alice.emitWithAck('chat:envoyer', { villageId: village, texte: 'Psst' })).toEqual({ ok: false, erreur: 'Le village dort : c\'est la nuit' });
+});
+```
+
+`ouvrir()`("열기")는 `connecter(url)`를 호출하고 클라이언트를 목록에 보관해요. `afterEach`가 이 목록의 클라이언트를 닫아요. `creerVillage`("마을 만들기")는 파트 8의 테스트처럼 SQL로 마을을 넣어요.
+
+메시지가 **오지 않는다**는 것을 테스트하는 일이 실시간 통신의 함정이에요. "혹시 모르니" 1초를 기다리면 테스트가 느려지고, 부하가 큰 컴퓨터에서는 결과가 틀리기도 해요. 비결은 단언 바로 앞 줄에 있어요. 클라라가 서버와 한 번 주고받아요. socket.io는 같은 연결의 메시지가 서버가 보낸 **순서대로** 도착한다고 보장해요. 앨리스의 메시지는 클라라에게 보낸 응답보다 먼저 나갔어요. 그러니 클라라가 받게 되어 있었다면 이미 와 있을 거예요. 이 테스트는 어떤 대기 시간에도 기대지 않아요. 이 파트의 실시간 테스트는 모두 이렇게 작성했고, 열 번 연속으로 실행해서 한 번도 실패하지 않았어요.
+
+<Exercices partie={11} de={1} a={3}>
+
+<Exercice numero="11.1" titre="판매자에게 주문이 실시간으로 도착해요">
+패키지를 설치하고 마켓플레이스에 `CommandesGateway`를 만드세요. 클라이언트가 `{ "vendeurId": 3 }`과 함께 `vendeur:suivre`("판매자: 구독하기")를 보내면, 게이트웨이는 클라이언트를 `vendeur:3` 룸에 넣고 `{ ok: true, donnees: null }`로 응답해요. `POST /api/commandes`가 주문을 만들면, 서버는 주문의 항목과 관련된 **모든** 판매자의 룸에 `commande:creee`("주문: 생성됨")를 `{ commandeId, lignes: [{ produit, quantite }] }`와 함께 보내요. 이벤트를 타입이 있는 인터페이스에 정의하세요. 서로 다른 두 판매자를 구독하는 `socket.io-client` 클라이언트 두 개로 E2E 테스트를 작성하세요. 판매자 1의 상품만 있는 주문은 첫 번째 클라이언트에는 도착하고 두 번째에는 도착하지 않아야 해요(대기 시간 없이, 서버와 한 번 주고받는 방법으로 확인하세요).
+</Exercice>
+
+<Exercice numero="11.2" titre="클라이언트에게 돌아가는 오류">
+`vendeur:suivre`에 DTO를 추가하세요. 필터 없이, `emitWithAck`와 제한 시간(`client.timeout(1000).emitWithAck(…)`)을 써서 `{ "vendeurId": "abc" }`를 보내세요. 테스트가 받는 오류와 `exception` 이벤트의 내용을 적어 두세요. 그다음 `ErreursWsFilter`를 작성해 게이트웨이에 적용하고, 같은 요청이 `{ ok: false, erreur: ["vendeurId must be an integer number"] }`를, 없는 판매자는 `{ ok: false, erreur: "Vendeur 99 introuvable" }`("판매자 99를 찾을 수 없음")를 반환하는지 테스트하세요.
+</Exercice>
+
+<Exercice numero="11.3" titre="전역 가드와 CORS">
+`AuthGuard`에서 `getType() !== 'http'` 줄을 지우고 앞의 11.1 테스트를 다시 실행하세요. 로그의 정확한 메시지와 클라이언트가 받은 이벤트를 적어 두세요. 줄을 되돌려 놓으세요. 그다음 게이트웨이에 네 프런트엔드의 출처를 담은 `cors` 옵션을 추가하고, `fetch`로 `GET /socket.io/?EIO=4&transport=polling`을 호출하는 테스트를 작성하세요. 프런트엔드의 `Origin` 헤더를 보내면 응답에 `Access-Control-Allow-Origin`이 있고, `Origin: http://mechant.example`을 보내면 없어야 해요. 마지막으로, `app.enableCors(…)`는 그대로 두고 게이트웨이에서 `cors`를 지우면 첫 번째 경우가 실패하는지 확인하세요.
+</Exercice>
+
+</Exercices>

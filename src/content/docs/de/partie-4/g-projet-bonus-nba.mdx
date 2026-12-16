@@ -1,0 +1,84 @@
+---
+title: "g · Bonusprojekt: ein Mini-Dashboard zur NBA"
+description: "Ein eigenständiges Projekt mit einem dritten Thema, um auf einen Schlag alles zu prüfen, was du seit Teil 0 gelernt hast."
+duree: 90
+prerequis: "Abschnitt f (Zwischenstand). Bonusabschnitt, für den weiteren Kurs nicht nötig."
+exercices: 6
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Bisher ging es im Kurstext um das Werwolf-Spiel und in deinen Übungen um den Marktplatz. Dieses Bonusprojekt wechselt das Thema – eine API rund um **Basketball in der NBA** – und lässt dich alles allein bauen, vom ersten Modul bis zur validierten Konfiguration. Du musst nichts Neues lernen: nur das, was du seit Teil 0 gesehen hast, in einem einzigen Projekt vereint.
+
+Da Datenbanken im Kurs noch nicht dran waren, bleibt alles im Arbeitsspeicher, in Arrays innerhalb deiner Services – genau wie bisher bei `VillagesService` oder `ProduitsService`. Teil 5 ersetzt das durch eine echte Datenbank; für dieses Projekt musst du nicht darauf warten.
+
+## Der Ausgangspunkt
+
+Erstelle ein neues NestJS-Projekt (Abschnitt a von Teil 3) mit einem Modul `equipes` (Teams). `npx nest g resource equipes` erzeugt Modul, Controller und Service auf einmal – wähle „REST API“ und lehne die fertigen CRUD-Endpunkte ab, die schreibst du selbst.
+
+Ein Team hat eine ID, einen Namen, eine Stadt und eine Conference:
+
+```ts title="src/equipes/equipes.service.ts"
+import { Injectable } from '@nestjs/common';
+
+export interface Equipe {
+	id: number;
+	nom: string;
+	ville: string;
+	conference: 'Est' | 'Ouest';
+}
+
+@Injectable()
+export class EquipesService {
+	private readonly equipes: Equipe[] = [
+		{ id: 1, nom: 'Celtics', ville: 'Boston', conference: 'Est' },
+		{ id: 2, nom: 'Lakers', ville: 'Los Angeles', conference: 'Ouest' },
+		{ id: 3, nom: 'Bucks', ville: 'Milwaukee', conference: 'Est' },
+		{ id: 4, nom: 'Nuggets', ville: 'Denver', conference: 'Ouest' },
+	];
+
+	trouverTous(): Equipe[] {
+		return this.equipes;
+	}
+
+	trouverUne(id: number): Equipe | undefined {
+		return this.equipes.find((equipe) => equipe.id === id);
+	}
+}
+```
+
+Alles Weitere – der Controller, die anderen Routen, das Modul für die Spieler – liegt bei dir. Die Übungen unten leiten dich an.
+
+<Exercices partie={4} de={17} a={22} projet={false}>
+
+<Exercice numero="4.17" titre="Die Teams">
+Stelle `EquipesController` fertig: `GET /api/equipes` gibt die Liste zurück, `GET /api/equipes/:id` ein bestimmtes Team. Wende `ParseIntPipe` auf `:id` an und antworte mit einer `NotFoundException`, wenn die ID zu keinem Team gehört.
+</Exercice>
+
+<Exercice numero="4.18" titre="Die Spieler und die Verbindung zu ihrem Team">
+Erstelle nach demselben Muster ein Modul `joueurs`: ein Array von Spielern im Arbeitsspeicher (`id`, `prenom`, `nom`, `poste`, `equipeId`). Injiziere `EquipesService` in `JoueursService` (exportiere ihn aus `EquipesModule` und importiere `EquipesModule` in `JoueursModule`), damit `GET /api/joueurs/:id` den Spieler samt seinem vollständigen Team zurückgibt und nicht nur dessen `equipeId` (zum Beispiel unter einem Schlüssel `equipe`). `404`, wenn es den Spieler nicht gibt. Füge außerdem `GET /api/joueurs` hinzu, das die Liste der Spieler zurückgibt (Übung 4.21 wird sie begrenzen).
+</Exercice>
+
+<Exercice numero="4.19" titre="Nach Position filtern">
+Schreibe `PosteValidePipe` nach dem Vorbild von `RoleValidePipe` (Teil 4, Abschnitt c), mit den fünf Basketballpositionen (`meneur`, `arriere`, `ailier`, `ailier-fort`, `pivot`: Point Guard, Shooting Guard, Small Forward, Power Forward, Center). Füge `GET /api/joueurs/poste/:poste` hinzu, das sie verwendet und die Spieler dieser Position aus allen Teams zurückgibt.
+</Exercice>
+
+<Exercice numero="4.20" titre="Einen Spieler hinzufügen, mit Validierung">
+Schreibe `CreerJoueurDto`: `prenom` und `nom` (`@IsString() @IsNotEmpty()`), `poste` (`@IsIn([...])` mit den fünf Positionen aus der vorigen Übung), `equipeId` (`@IsInt()`). Aktiviere `ValidationPipe` global mit `whitelist: true` und `forbidNonWhitelisted: true`. `POST /api/joueurs` erstellt einen Spieler, wenn das DTO gültig ist und `equipeId` zu einem vorhandenen Team gehört (sonst `BadRequestException`).
+</Exercice>
+
+<Exercice numero="4.21" titre="Ein Standardlimit">
+Füge `GET /api/joueurs` den Parameter `?limite=...` hinzu, mit `DefaultValuePipe(5)` in Kombination mit `ParseIntPipe`, damit nur die ersten `limite` Spieler zurückgegeben werden. Prüfe, dass ein Aufruf ohne Parameter 5 Spieler liefert und mit `?limite=2` nur zwei.
+</Exercice>
+
+<Exercice numero="4.22" titre="Eine Höchstzahl an Spielern, konfiguriert und validiert">
+Installiere `@nestjs/config`. Lege eine `.env` mit `PORT` und `NOMBRE_MAX_JOUEURS` an. Injiziere `ConfigService` in `JoueursService` und lehne das Erstellen eines Spielers ab (`BadRequestException`), wenn die Anzahl der vorhandenen Spieler `NOMBRE_MAX_JOUEURS` erreicht hat. Übergib `validerEnvironnement` (Teil 4, Abschnitt d) an `ConfigModule.forRoot`, mit `NOMBRE_MAX_JOUEURS` statt `NOMBRE_MAX_VILLAGES`. Entferne die Variable aus der `.env`, um zu prüfen, dass der Server den Start verweigert, und trage sie dann wieder ein.
+</Exercice>
+
+</Exercices>
+
+Wenn deine sechs Übungen funktionieren, hast du – allein und mit einem ganz neuen Thema – das Wesentliche aus den Teilen 0 bis 4 noch einmal selbst gebaut: einen HTTP-Server, Module, die einander nutzen, und Daten, die validiert werden, bevor sie deine Fachlogik erreichen.

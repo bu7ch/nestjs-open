@@ -1,0 +1,306 @@
+---
+title: "b · 注册与登录"
+description: "创建账户、登录，并得到一个 JWT 令牌，客户端会在每次请求时出示它。"
+projet: loup-garou
+duree: 65
+prerequis: "a 节（对密码做哈希）。"
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+玩家只在登录时发送**一次**昵称和密码。之后的每次请求，他都要能证明自己的身份，又不必重新发送密码：这就是**令牌**（token）的作用。服务器在登录时签发一个令牌，客户端在每次请求的 `Authorization` 头中把它带回来，由服务器验证。
+
+## 什么是 JWT
+
+最常见的格式是 **JWT**（*JSON Web Token*）。它是一个由三段组成的字符串，各段之间用点号分隔：
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsInBzZXVkbyI6IkxvdXZlR3Jpc2UiLC…4TQP-QDcU8PX3qa9ALH2CUAldZoozSFRPcqjrJVtn6Y
+   头部（算法）                           内容（即“claims”，声明）              签名
+```
+
+前两段是用 base64 编码的 JSON：任何人都能解码，不需要任何密钥。用 Node 来试试：
+
+```bash
+node -e "console.log(JSON.parse(Buffer.from(process.argv[1].split('.')[1], 'base64url')))" LE_JETON
+```
+
+```text
+{ sub: 1, pseudo: 'LouveGrise', role: 'joueur', iat: 1790281066, exp: 1790281966 }
+```
+
+- `sub`（*subject*）是用户的标识符，`iat`（*issued at*）是签发时间，`exp`（*expiration*）是令牌失效的时间，都以 1970 年以来的秒数表示。`pseudo`（昵称）和 `role`（角色）是我们自己选择放进去的信息。
+- 内容是**可读的，不是保密的**。绝不要把密码或任何机密信息放进去。
+- 第三段是**签名**，它由前两段**加上一个只有服务器知道的密钥**计算得出。正是签名保证了内容没有被篡改：把内容里的 `joueur`（玩家）改成 `admin` 会让签名失效，服务器就会拒绝这个令牌。
+
+服务器不会保留已签发令牌的任何记录：要验证一个令牌，它会重新计算签名，并检查 `exp`。这正是 JWT 方便的地方，但也是它的局限：**令牌在过期之前无法作废**。所以才要把有效期设得很短（这里是 15 分钟），并配合 e 节的 refresh token。
+
+## 密钥
+
+签名的可靠程度取决于密钥：如果密钥太短或被人猜中，任何人都能伪造令牌。请生成一个又长又随机的密钥，放进 `.env`（绝不要写进代码，也绝不要提交到 Git），并在第 4 部分的环境变量校验中要求最小长度：
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+```bash title=".env"
+JWT_SECRET=colle-ici-la-chaine-de-64-caracteres-generee-par-la-commande
+```
+
+```ts title="src/config/variables-environnement.ts"
+@IsString()
+@MinLength(32)
+JWT_SECRET: string;
+```
+
+## 认证服务
+
+`@nestjs/jwt` 负责签发和验证令牌：
+
+```bash
+npm install @nestjs/jwt
+```
+
+```ts title="src/auth/auth.module.ts" {12,15,16}
+import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
+import { UtilisateursModule } from '../utilisateurs/utilisateurs.module.js';
+import { AuthController } from './auth.controller.js';
+import { AuthService } from './auth.service.js';
+
+@Module({
+	imports: [
+		UtilisateursModule,
+		JwtModule.registerAsync({
+			global: true,
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => ({
+				secret: config.get<string>('JWT_SECRET'),
+				signOptions: { expiresIn: '15m' },
+			}),
+		}),
+	],
+	controllers: [AuthController],
+	providers: [AuthService],
+})
+export class AuthModule {}
+```
+
+`global: true` 让 `JwtService` 在任何地方都能注入，不必重新导入模块。密钥来自 `ConfigService`，和第 5 部分的数据库连接一样；`expiresIn` 则设定所有令牌的有效期。
+
+```ts title="src/auth/auth.service.ts" {11,19,24,33,34,38}
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import * as argon2 from 'argon2';
+import { QueryFailedError } from 'typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { ConnexionDto } from './dto/connexion.dto.js';
+import { InscriptionDto } from './dto/inscription.dto.js';
+
+@Injectable()
+export class AuthService {
+	private readonly hacheFactice = argon2.hash('mot de passe factice');
+
+	constructor(
+		private readonly utilisateurs: UtilisateursService,
+		private readonly jwt: JwtService,
+	) {}
+
+	async inscrire(dto: InscriptionDto) {
+		const motDePasseHache = await argon2.hash(dto.motDePasse);
+		try {
+			const utilisateur = await this.utilisateurs.creer(dto.pseudo, motDePasseHache);
+			return { id: utilisateur.id, pseudo: utilisateur.pseudo };
+		} catch (erreur) {
+			if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23505') {
+				throw new ConflictException('Ce pseudo est déjà pris');
+			}
+			throw erreur;
+		}
+	}
+
+	async connecter(dto: ConnexionDto) {
+		const utilisateur = await this.utilisateurs.trouverAvecMotDePasse(dto.pseudo);
+		const hache = utilisateur?.motDePasseHache ?? (await this.hacheFactice);
+		const valide = await argon2.verify(hache, dto.motDePasse);
+		if (!utilisateur || !valide) {
+			throw new UnauthorizedException('Identifiants invalides');
+		}
+		const accessToken = await this.jwt.signAsync({ sub: utilisateur.id, pseudo: utilisateur.pseudo, role: utilisateur.role });
+		return { accessToken };
+	}
+}
+```
+
+有几个细节很重要：
+
+- **注册**（第 19 行）首先对密码做哈希，并且只返回 `id` 和昵称：绝不返回整个实体，因为里面有指纹。
+- **重复昵称**（第 24 行）：SQL 错误码 `23505` 表示违反唯一约束，就像第 5 部分里的 `23503` 表示违反外键约束一样。我们把它转换成 `409 Conflict`。先检查“这个昵称存在吗？”再创建是不够的：两个同时进行的注册都会通过检查。只有数据库的约束才能一锤定音。
+- **拒绝时的消息永远相同**：不管是昵称不存在，还是密码错误，都是 `Identifiants invalides`（“凭据无效”）。如果回答“这个昵称不存在”，攻击者就能据此列出所有账户。
+- **假哈希**（第 11、33 和 34 行）堵住了一个更隐蔽的泄露。如果昵称不存在，本可以立即响应；但这样一来，响应就会比真实账户快得多，因为真实账户需要验证指纹。在我们的测量中：不存在的昵称约 6 毫秒，真实昵称配错误密码则是 32 毫秒。只要掐一下时间，就能知道哪些昵称存在。如果在所有情况下都拿密码去和一个指纹（真的或假的）做验证，两种响应的耗时就相同了：修正后是 35 毫秒和 33 毫秒。
+- **令牌**（第 38 行）包含标识符、昵称和角色。`signAsync` 会自动加上 `iat` 和 `exp`。
+
+控制器提供两个路由。登录返回 `200`，而不是 NestJS 对 `POST` 默认使用的 `201`：因为它没有创建任何东西。
+
+```ts title="src/auth/auth.controller.ts"
+@Controller('api/auth')
+export class AuthController {
+	constructor(private readonly authService: AuthService) {}
+
+	@Post('inscription')
+	inscrire(@Body() dto: InscriptionDto) {
+		return this.authService.inscrire(dto);
+	}
+
+	@Post('connexion')
+	@HttpCode(200)
+	connecter(@Body() dto: ConnexionDto) {
+		return this.authService.connecter(dto);
+	}
+}
+```
+
+`InscriptionDto`（注册）校验 `pseudo` 长度为 3 到 20 个字符（`@MinLength(3)`、`@MaxLength(20)`），`motDePasse`（密码）至少 8 个字符；`ConnexionDto`（登录）则只要求两个非空字符串。用 `curl` 试试：
+
+```text
+POST /api/auth/inscription {"pseudo":"LouveGrise","motDePasse":"MotDePasse!42"}
+→ 201 {"id":1,"pseudo":"LouveGrise"}
+
+（同样的请求，再来一次）
+→ 409 {"message":"Ce pseudo est déjà pris","error":"Conflict","statusCode":409}
+
+POST /api/auth/inscription {"pseudo":"Bob","motDePasse":"abc"}
+→ 400 {"message":["motDePasse must be longer than or equal to 8 characters"], …}
+
+POST /api/auth/connexion {"pseudo":"LouveGrise","motDePasse":"MotDePasse!42"}
+→ 200 {"accessToken":"eyJhbGciOiJIUzI1NiIs…"}
+
+POST /api/auth/connexion {"pseudo":"LouveGrise","motDePasse":"faux"}
+→ 401 {"message":"Identifiants invalides","error":"Unauthorized","statusCode":401}
+```
+
+## 当验证失败时
+
+令牌可能因为多种原因被拒绝，而库会准确地告诉你是哪一种。下面是 `jwt.verify`（来自 `@nestjs/jwt` 所使用的 `jsonwebtoken` 库）在每种情况下抛出的错误：
+
+| 情况 | 错误 |
+|---|---|
+| 有效的令牌 | 无 |
+| 已超过 `exp` 时间 | `TokenExpiredError: jwt expired` |
+| 用另一个密钥签名 | `JsonWebTokenError: invalid signature` |
+| 签名后内容被修改（`role: 'admin'`） | `JsonWebTokenError: invalid signature` |
+| 不是 JWT | `JsonWebTokenError: jwt malformed` |
+
+内容被篡改和密钥错误得到的是同一个错误：签名对不上了，除此之外没有更多需要知道的。
+
+## 测试
+
+这个服务的测试方法和第 6 部分一样，用测试替身代替数据访问和 `JwtService`。而哈希则保持真实：这正是我们要验证的东西。
+
+```ts title="src/auth/auth.service.spec.ts"
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import * as argon2 from 'argon2';
+import { QueryFailedError } from 'typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { AuthService } from './auth.service.js';
+
+describe('AuthService', () => {
+	let service: AuthService;
+	const utilisateurs = { creer: vi.fn(), trouverAvecMotDePasse: vi.fn() };
+	const jwt = { signAsync: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [
+				AuthService,
+				{ provide: UtilisateursService, useValue: utilisateurs },
+				{ provide: JwtService, useValue: jwt },
+			],
+		}).compile();
+		service = module.get(AuthService);
+	});
+
+	describe('inscrire', () => {
+		it('ne transmet jamais le mot de passe en clair, seulement son hachage', async () => {
+			utilisateurs.creer.mockResolvedValue({ id: 1, pseudo: 'LouveGrise' });
+
+			await service.inscrire({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' });
+
+			const [pseudo, hache] = utilisateurs.creer.mock.calls[0];
+			expect(pseudo).toBe('LouveGrise');
+			expect(hache).not.toBe('MotDePasse!42');
+			expect(hache).toMatch(/^\$argon2id\$/);
+			await expect(argon2.verify(hache, 'MotDePasse!42')).resolves.toBe(true);
+		});
+
+		it('renvoie 409 quand le pseudo existe déjà', async () => {
+			const doublon = new QueryFailedError('INSERT', [], Object.assign(new Error('doublon'), { code: '23505' }));
+			utilisateurs.creer.mockRejectedValue(doublon);
+
+			await expect(service.inscrire({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' })).rejects.toThrow(ConflictException);
+		});
+	});
+
+	describe('connecter', () => {
+		it('donne le même refus pour un pseudo inconnu et pour un mauvais mot de passe', async () => {
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValueOnce(null);
+			const inconnu = await service.connecter({ pseudo: 'Fantome', motDePasse: 'faux' }).catch((e) => e);
+
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValueOnce({
+				id: 1,
+				pseudo: 'LouveGrise',
+				role: 'joueur',
+				motDePasseHache: await argon2.hash('MotDePasse!42'),
+			});
+			const mauvais = await service.connecter({ pseudo: 'LouveGrise', motDePasse: 'faux' }).catch((e) => e);
+
+			expect(inconnu).toBeInstanceOf(UnauthorizedException);
+			expect(mauvais).toBeInstanceOf(UnauthorizedException);
+			expect(inconnu.message).toBe(mauvais.message);
+		});
+
+		it('signe un jeton pour les bons identifiants', async () => {
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValue({
+				id: 1,
+				pseudo: 'LouveGrise',
+				role: 'joueur',
+				motDePasseHache: await argon2.hash('MotDePasse!42'),
+			});
+			jwt.signAsync.mockResolvedValue('jeton-signe');
+
+			await expect(service.connecter({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' })).resolves.toEqual({ accessToken: 'jeton-signe' });
+			expect(jwt.signAsync).toHaveBeenCalledWith({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+	});
+});
+```
+
+测试重复昵称时，测试代码自己构造了一个带有错误码 `23505` 的 `QueryFailedError`：不需要数据库，就能验证服务会把它转换成 `409`。
+
+<Exercices partie={7} de={4} a={7}>
+
+<Exercice numero="7.4" titre="注册买家">
+在你的交易平台中添加 `POST /api/auth/inscription`（注册）：接收 `email`（`@IsEmail()`）和至少 8 个字符的 `motDePasse`，以 `acheteur`（买家）角色创建账户，返回 `201`，响应中只有 `{ id, email }`。如果邮箱已经注册，就捕获唯一约束冲突（`23505`），返回 `409`。仿照本节为服务编写单元测试：传下去的哈希不等于密码，重复注册得到 `409`。
+</Exercice>
+
+<Exercice numero="7.5" titre="登录，并读懂自己的令牌">
+添加 `POST /api/auth/connexion`（登录，返回 `200`），它返回 `{ accessToken }`：一个有效期 15 分钟的 JWT，包含 `sub`、`email` 和 `role`。在环境变量校验中要求 `JWT_SECRET` 至少 32 个字符：试试更短的密钥，记下启动时的错误。然后用本节的命令手动解码一个令牌的内容，找到 `sub`、`iat` 和 `exp`。
+</Exercice>
+
+<Exercice numero="7.6" titre="什么都不泄露，包括响应时间">
+让两种失败情况都返回 `Identifiants invalides`。然后各发十次请求，测量两种登录的平均耗时：一种使用不存在的邮箱，另一种使用真实邮箱加错误密码。你应该会发现两者相差好几倍。加上本节的假哈希，再测一次：两个耗时应该变得接近。
+</Exercice>
+
+<Exercice numero="7.7" titre="故意弄坏一个令牌">
+用 `jsonwebtoken` 写一个小脚本，用你的密钥签发一个令牌，然后在四种情况下尝试验证：有效；已过期（`expiresIn: -10`）；用另一个密钥验证；把内容替换成 `{"sub":1,"role":"admin"}`，但保留旧签名。记下四个结果，确认它们与本节的表格一致。
+</Exercice>
+
+</Exercices>

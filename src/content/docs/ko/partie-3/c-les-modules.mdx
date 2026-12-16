@@ -1,0 +1,52 @@
+---
+title: "c · 모듈"
+description: "모든 것을 AppModule에 쌓아 두는 대신, 도메인마다 모듈로 묶기."
+projet: loup-garou
+duree: 30
+prerequis: "섹션 b (첫 컨트롤러)."
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+컨트롤러를 `AppModule`에 바로 선언하면 결국 모든 코드가 그곳에 쌓여요. **도메인마다 모듈**을 하나씩 두면 이를 피할 수 있어요. `VillagesModule`은 마을과 관련된 모든 것을 모으고, `AppModule`은 그 모듈을 가져오기만 해요.
+
+```ts title="src/villages/villages.module.ts"
+import { Module } from '@nestjs/common';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [],
+})
+export class VillagesModule {}
+```
+
+```ts title="src/app.module.ts" {2,5}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from './villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule],
+	controllers: [], // VillagesController는 이제 여기 없어요. VillagesModule 안에 있어요
+	providers: [],
+})
+export class AppModule {}
+```
+
+`npx nest g module villages`는 이 파일을 만들고 `AppModule`의 `imports`에 추가해요. 하지만 섹션 b에서처럼 `VillagesController`가 이미 `AppModule`에 바로 선언되어 있다면, CLI가 알아서 빼 주지는 않아요. 직접 지워야 해요.
+
+<Exercices partie={3} de={7} a={8}>
+
+<Exercice numero="3.7" titre="상품을 모듈로 묶기">
+`ProduitsModule`을 생성하세요(`npx nest g module produits`). `AppModule`의 `controllers`에서 `ProduitsController`를 빼고, 대신 `ProduitsModule`의 `controllers`에 넣으세요. 서버를 다시 실행하세요. `GET /api/produits`가 여전히 응답해야 해요.
+</Exercice>
+
+<Exercice numero="3.8" titre="두 번째 모듈">
+전용 `CategoriesController`를 가진 `CategoriesModule`을 만드세요. `GET /api/categories`를 추가하고, 지금은 카테고리 이름이 담긴 고정 배열을 돌려주세요. `ProduitsModule`과 `CategoriesModule`이 `AppModule`의 `imports`에 나란히 있는지 확인하세요.
+</Exercice>
+
+</Exercices>

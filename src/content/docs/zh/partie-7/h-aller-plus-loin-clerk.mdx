@@ -1,0 +1,210 @@
+---
+title: "h · 进阶：Clerk"
+description: "把认证交给一项服务，API 这边只保留令牌验证。"
+duree: 55
+prerequis: "c 节（保护路由）。选学内容，不影响后续课程。"
+exercices: 3
+bonus: true
+sidebar:
+  order: 8
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+你在这一部分写的所有东西（哈希、登录、令牌、续期、限制尝试次数）都有成本：这是需要维护的代码，也是一份责任。密码没管好，就是你的错。另一种思路是把认证**委托**给专门的服务。**Clerk** 就是其中之一：它托管账户、注册页和登录页、Google 或 GitHub 账户登录、双重认证，并且自己签发令牌。
+
+:::caution[哪些经过验证，哪些没有]
+本节的所有代码都执行并测试过，使用的是**在本地签名**的令牌，携带的信息与 Clerk 会话令牌相同。但是，创建 Clerk 账户、配置它的控制台以及获取真实令牌，这些都没能在这里验证：这部分请以该服务的最新文档为准，它的变化比这门课程快。另外，Clerk 是商业服务：使用之前，请先查看它目前的条款和价格。
+:::
+
+## 你的 API 有什么变化
+
+有了 Clerk，接收密码的就不再是你的 API。前端显示 Clerk 的组件，由它们认证访客；随后前端从 Clerk 得到一个**会话令牌**，并通过 `Authorization: Bearer …` 发送给你的 API，和 c 节完全一样。你要做的只剩下**验证这个令牌**。
+
+它和你自己的令牌有一个本质区别。你的令牌用**共享密钥**签名（HS256）：谁能验证令牌，谁就能制造令牌。Clerk 的令牌则用只有 Clerk 持有的**私钥**签名（RS256）。要验证它，你的 API 只需要**公钥**：公钥可以检查签名，但不能生成签名。因此，即使你的 API 发生泄露，也没有人能借此伪造令牌。
+
+```bash
+npm install @clerk/backend
+```
+
+`@clerk/backend` 提供了 `verifyToken`，用来检查令牌的签名、过期时间和来源。它需要三样东西，你要把它们放进 `.env`：
+
+- `CLERK_SECRET_KEY`：你的应用的密钥，库用它来获取 Clerk 的公钥。
+- `CLERK_AUTHORIZED_PARTIES`：你的前端的源列表（例如 `http://localhost:5173`），用逗号分隔。
+- `CLERK_JWT_KEY`（可选）：公钥本身，PEM 格式。提供它之后，验证过程**不需要任何网络请求**，这样没有账户也能测试。
+
+## `verifyToken` 会说什么
+
+下面是用本地生成的密钥对逐个测试令牌的结果：
+
+| 令牌 | 结果 |
+|---|---|
+| 有效 | `sub`：用户在 Clerk 中的标识符，形如 `user_…` |
+| 已过期 | `token-expired`：`JWT is expired.` |
+| 用另一个密钥签名 | `token-invalid-signature`：`JWT signature is invalid.` |
+| 为另一个源签发 | `token-invalid-authorized-parties`：`Invalid JWT Authorized party claim (azp) "http://mechant.example". Expected "http://localhost:5173".` |
+| 没有源（`azp`） | `token-invalid-authorized-parties`，其中 `azp` 的值为 `undefined` |
+| 不是 JWT | `token-invalid`：`Invalid JWT form. A JWT consists of three parts separated by dots.` |
+
+源（`azp`，即 *authorized party*）说明是哪个网站申请了这个令牌。拒绝源不在列表中的令牌，可以防止你的 API 接受其他网站获取的令牌。
+
+## 守卫
+
+```ts title="src/clerk/clerk.guard.ts" {24,25,26,27,29,34}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { verifyToken } from '@clerk/backend';
+import type { Request } from 'express';
+import { ProfilsService } from './profils.service.js';
+import type { ProfilClerk } from './profil-clerk.entity.js';
+
+export type RequeteClerk = Request & { profil?: ProfilClerk };
+
+@Injectable()
+export class ClerkGuard implements CanActivate {
+	constructor(
+		private readonly config: ConfigService,
+		private readonly profils: ProfilsService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requete = contexte.switchToHttp().getRequest<RequeteClerk>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		let clerkId: string;
+		try {
+			const payload = await verifyToken(jeton, {
+				secretKey: this.config.get<string>('CLERK_SECRET_KEY'),
+				jwtKey: this.config.get<string>('CLERK_JWT_KEY'),
+				authorizedParties: this.config.getOrThrow<string>('CLERK_AUTHORIZED_PARTIES').split(','),
+			});
+			clerkId = payload.sub;
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+
+		requete.profil = await this.profils.trouverOuCreer(clerkId);
+		return true;
+	}
+}
+```
+
+它的结构和你在 c 节写的守卫一样：读取令牌、验证令牌、把身份存放到请求上。第 24 至 27 行只用一次调用，就取代了自己写的全部验证（`JwtService`、密钥、过期时间）。第 29 行取得用户**在 Clerk 中**的身份，也就是他的 `sub`。
+
+## 你的数据库里的用户资料
+
+Clerk 认识这个用户，但你的数据库必须能把**你自己的**数据关联到他身上：他参加的对局、他的商品。所以你需要一行自己的记录，与 Clerk 的标识符相连。我们在用户**第一次**发出已认证的请求时创建它：
+
+```ts title="src/clerk/profil-clerk.entity.ts"
+@Entity('profils_clerk')
+export class ProfilClerk {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	clerkId: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: string;
+}
+```
+
+```ts title="src/clerk/profils.service.ts"
+async trouverOuCreer(clerkId: string) {
+	await this.profils.upsert({ clerkId }, ['clerkId']);
+	return this.profils.findOneByOrFail({ clerkId });
+}
+```
+
+`upsert` 会插入这一行，如果已经存在就什么也不做，全部在一条语句中完成，依靠的是 `clerkId` 的唯一约束。为什么不“先查找，没有再创建”？因为前端首次启动时，应用往往会**同时收到多个请求**，而所有检查都会在第一次创建之前通过：这就是 b 节讲过的同时注册问题。我们实测过：五个首次请求同时到达时，“先查找再创建”的版本在 8 次运行中有 2 次返回了 `500` 错误，而 `upsert` 版本 8 次都没有出错。
+
+顺便还有一个好处：**角色**保存在你的数据库里，守卫每次请求都会重新读取。修改角色之后，同一个令牌立刻就生效；而如果角色写在令牌里（d 节），就必须等到令牌过期。
+
+本课程没有涉及的一点：当用户在 Clerk 上删除账户时，你本地的资料依然存在。Clerk 可以通过 **webhook**（由对方服务主动发来的请求）通知你的 API，让你也把资料删除。
+
+## 没有 Clerk 账户也能测试
+
+我们生成一对密钥，签发模仿 Clerk 的令牌，再通过 `CLERK_JWT_KEY` 提供公钥：没有网络请求，也不需要账户。
+
+```ts title="test/clerk.e2e-spec.ts"
+const paire = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const etrangere = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const CLE_PUBLIQUE = paire.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+const ORIGINE = 'http://localhost:5173';
+
+const jetonDe = (extra: Record<string, unknown> = {}, cle = paire.privateKey, expiresIn = 60) =>
+	jwt.sign({ sub: 'user_2abcDEF', sid: 'sess_2xyz', azp: ORIGINE, iss: 'https://exemple.clerk.accounts.dev', ...extra }, cle, {
+		algorithm: 'RS256',
+		expiresIn,
+		notBefore: 0,
+	});
+```
+
+测试模块用 `ConfigModule.forRoot({ load: [...] })` 声明 `CLERK_JWT_KEY` 和 `CLERK_AUTHORIZED_PARTIES`，并包含测试数据库的连接，以及一个由 `@UseGuards(ClerkGuard)` 保护的演示路由。这些测试覆盖的情况与你的守卫相同：
+
+```ts
+it('accepte un jeton valide et crée le profil local à la première requête', async () => {
+	const reponse = await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe()}`).expect(200);
+	expect(reponse.body).toEqual({ id: 1, clerkId: 'user_2abcDEF', role: 'joueur' });
+});
+
+it('ne crée qu\'un profil quand cinq premières requêtes arrivent en même temps', async () => {
+	const jeton = jetonDe();
+	const reponses = await Promise.all(
+		Array.from({ length: 5 }, () => http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`)),
+	);
+	expect(reponses.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM profils_clerk');
+	expect(total).toBe(1);
+});
+
+it('lit le rôle dans notre base : un changement vaut tout de suite, avec le même jeton', async () => {
+	const jeton = jetonDe();
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	await dataSource.query("UPDATE profils_clerk SET role = 'admin'");
+	const reponse = await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	expect(reponse.body.role).toBe('admin');
+});
+
+it('refuse sans jeton, jeton expiré, mauvaise clé ou mauvaise origine', async () => {
+	await http().get('/api/clerk/moi').expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({}, paire.privateKey, -60)}`).expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({}, etrangere.privateKey)}`).expect(401);
+	await http().get('/api/clerk/moi').set('Authorization', `Bearer ${jetonDe({ azp: 'http://mechant.example' })}`).expect(401);
+	const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM profils_clerk');
+	expect(total).toBe(0);
+});
+```
+
+最后一个测试还确认了被拒绝的四个请求**没有创建任何资料**：无效的令牌绝不应该在你的数据库里留下痕迹。
+
+## 那么，该选哪个？
+
+| | 你自己的认证（a 节至 f 节） | Clerk |
+|---|---|---|
+| 密码 | 在你这里，由你做哈希 | 在服务那边，从不进入你的数据库 |
+| 你要写的 | 哈希、登录、令牌、续期、限制 | 一个守卫和一份本地资料 |
+| 注册页和登录页 | 需要自己做 | 由服务提供 |
+| Google 登录、双重认证…… | 需要自己做 | 由服务提供 |
+| 控制与依赖 | 完全由你控制 | 你依赖第三方（可用性、价格、变更） |
+| 成本 | 你的时间 | 超出免费额度（如果有）后需要订阅 |
+
+没有哪个绝对更好。自己动手能学会其中的原理，并掌握控制权；委托出去则能减少攻击面，腾出时间去做真正体现产品价值的事。理解了 a 节到 f 节的内容，你就能**在充分了解的基础上做出选择**，也能在把这项工作交给某个服务时，检查它到底做了什么。
+
+<Exercices partie={7} de={24} a={26}>
+
+<Exercice numero="7.24" titre="不用账户验证令牌">
+安装 `@clerk/backend`。编写一个脚本，生成一对 RSA 密钥，用 `jsonwebtoken`（已随 `@nestjs/jwt` 安装，否则运行 `npm install jsonwebtoken`；使用 `algorithm: 'RS256'`，包含 `sub`、`sid` 和 `azp`）签发一个令牌，然后用 `verifyToken(jeton, { jwtKey, authorizedParties })` 验证它。试试表格中的六种情况（有效、已过期、密钥错误、源错误、没有源、格式错误），并记下每种情况的错误原因（`reason`）。
+</Exercice>
+
+<Exercice numero="7.25" titre="Clerk 守卫及其本地资料">
+编写 `ClerkGuard`（和课文一样，把资料存放到请求上：`requete.profil`）、`ProfilClerk` 实体（和课文一样，默认角色为 `joueur`（玩家）），以及使用 `upsert` 的 `ProfilsService.trouverOuCreer`（查找或创建），并用本地签名的令牌测试它们：第一次请求时创建资料，之后重复使用；四种无效情况下令牌被拒绝，且不创建资料。再添加五个同时请求的测试。最后，用“先查找再创建”替换 `upsert`，把这个测试运行多次：它可能先成功，然后又因 `500` 失败。最后恢复 `upsert`。
+</Exercice>
+
+<Exercice numero="7.26" titre="接入真实的 Clerk 账户（选做）">
+在 Clerk 网站上创建一个免费应用，记下它的密钥和你的前端的源，填入 `CLERK_SECRET_KEY` 和 `CLERK_AUTHORIZED_PARTIES`（不设置 `CLERK_JWT_KEY`，让库自己去获取公钥），然后用真实的会话令牌调用你的受保护路由。你观察到的结果取决于该服务当前的文档：记下哪些能用、与本节相比有哪些变化，以及让你意外的地方。
+</Exercice>
+
+</Exercices>

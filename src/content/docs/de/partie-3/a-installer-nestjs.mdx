@@ -1,0 +1,113 @@
+---
+title: "a · NestJS installieren"
+description: "Die NestJS-CLI, das erzeugte Projekt und die Aufgabe jeder Datei."
+duree: 35
+prerequis: "Teil 2 abgeschlossen: http-Modul, npm, Express, Middlewares."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**NestJS** ist ein in TypeScript geschriebenes Backend-Framework, das standardmäßig auf Express aufbaut – alles, was du in Teil 2 gelernt hast, läuft darunter weiter. Seine CLI (das Kommandozeilenprogramm) erzeugt ein vollständiges Projekt mit vorgegebener Struktur: Genau diese Struktur sorgt dafür, dass dein Code leichter wachsen kann als mit Express allein.
+
+## Ein Projekt anlegen
+
+```bash
+npx @nestjs/cli new nom-du-projet
+```
+
+Die CLI fragt, welchen Paketmanager du verwenden willst: Wähle `npm`. Sobald die Installation fertig ist:
+
+```bash
+cd nom-du-projet
+npm run start:dev
+```
+
+Öffne `http://localhost:3000`: Du solltest `Hello World!` sehen. `start:dev` startet den Server bei jeder Änderung neu, wie `node --watch` in Teil 2 – nur dass sich hier die NestJS-CLI selbst darum kümmert.
+
+## Das erzeugte Projekt
+
+```
+src/
+  main.ts            Einstiegspunkt: startet den Server
+  app.module.ts       Wurzelmodul
+  app.controller.ts   die Route „Hello World!“
+  app.service.ts       die Logik hinter dieser Route
+```
+
+```ts title="src/main.ts"
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	await app.listen(process.env.PORT ?? 3000);
+}
+await bootstrap();
+```
+
+`NestFactory.create(AppModule)` baut deine Anwendung aus dem **Wurzelmodul** `AppModule` auf – dem Ausgangspunkt für alles, was NestJS laden soll.
+
+```ts title="src/app.module.ts"
+import { Module } from '@nestjs/common';
+import { AppController } from './app.controller.js';
+import { AppService } from './app.service.js';
+
+@Module({
+	imports: [],
+	controllers: [AppController],
+	providers: [AppService],
+})
+export class AppModule {}
+```
+
+Dir fällt auf, dass die Importe auf `.js` enden, obwohl die Dateien `.ts` heißen: Das ist die Konvention, nach der NestJS Module standardmäßig auflöst (`nodenext`) – mach es einfach nach, im Detail verstehen musst du es vorerst nicht.
+
+```ts title="src/app.controller.ts"
+import { Controller, Get } from '@nestjs/common';
+import { AppService } from './app.service.js';
+
+@Controller()
+export class AppController {
+	constructor(private readonly appService: AppService) {}
+
+	@Get()
+	getHello(): string {
+		return this.appService.getHello();
+	}
+}
+```
+
+```ts title="src/app.service.ts"
+import { Injectable } from '@nestjs/common';
+
+@Injectable()
+export class AppService {
+	getHello(): string {
+		return 'Hello World!';
+	}
+}
+```
+
+Hier erkennst du die Kurzschreibweise im Konstruktor (`private readonly appService: AppService`) aus Teil 1 wieder und mit `@Injectable()` einen Decorator, wie du ihn in Teil 1, Abschnitt d selbst geschrieben hast – diesmal im echten Einsatz. Die Abschnitte b, c und d dieses Teils erklären diese drei Dateien im Einzelnen.
+
+Ein letztes Detail, das schon für dich erledigt ist: Öffne `tsconfig.json`, dort findest du `"experimentalDecorators": true` und `"emitDecoratorMetadata": true` – genau das, wovon in Teil 1, Abschnitt d die Rede war.
+
+<Exercices partie={3} de={1} a={3}>
+
+<Exercice numero="3.1" titre="Installieren und starten">
+Erstelle ein NestJS-Projekt (oder forke das Übungs-Repository, das schon eines enthält: siehe „Über den Kurs“), starte es mit `npm run start:dev` und prüfe mit `curl http://localhost:3000`, dass du `Hello World!` bekommst.
+</Exercice>
+
+<Exercice numero="3.2" titre="Die vorhandene Route ändern">
+Ändere, während `start:dev` läuft, die Nachricht, die `AppService.getHello()` zurückgibt. Speichere und schicke deine `curl`-Anfrage noch einmal, ohne den Server selbst neu zu starten: Die neue Nachricht muss erscheinen.
+</Exercice>
+
+<Exercice numero="3.3" titre="Den Port wechseln">
+`app.listen(process.env.PORT ?? 3000)` verwendet die Umgebungsvariable `PORT`, falls es sie gibt, sonst `3000`. Starte deinen Server mit `PORT=4000 npm run start:dev` neu und prüfe, dass er unter `http://localhost:4000` antwortet – und nicht mehr auf `3000`.
+</Exercice>
+
+</Exercices>

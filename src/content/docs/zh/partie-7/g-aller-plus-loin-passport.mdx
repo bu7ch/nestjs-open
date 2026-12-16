@@ -1,0 +1,170 @@
+---
+title: "g · 进阶：Passport"
+description: "NestJS 生态中使用最广泛的认证库，学会辨认它的写法。"
+duree: 40
+prerequis: "c 节（保护路由）。选学内容，不影响后续课程。"
+exercices: 3
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+前几节的守卫是你自己写的：它读取请求头、验证令牌、把身份存放到请求上。而在很多 NestJS 项目以及官方文档中，人们并不自己写，而是依靠 **Passport**，一个把认证拆分成各种**策略**（strategy）的库。每个策略负责验证一种认证方式：JWT 令牌、密码、Google 账户、GitHub 账户。本节用 Passport 重新实现 JWT 验证，这样以后遇到这种写法时，你就能认出来。
+
+```bash
+npm install @nestjs/passport passport passport-jwt
+npm install --save-dev @types/passport-jwt
+```
+
+## 策略
+
+```ts title="src/passport/jwt.strategy.ts" {11,13,17,18}
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import type { PayloadJwt } from '../auth/types.js';
+
+@Injectable()
+export class JwtStrategy extends PassportStrategy(Strategy) {
+	constructor(config: ConfigService) {
+		super({
+			jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+			ignoreExpiration: false,
+			secretOrKey: config.getOrThrow<string>('JWT_SECRET'),
+		});
+	}
+
+	validate(payload: PayloadJwt) {
+		return { id: payload.sub, pseudo: payload.pseudo, role: payload.role };
+	}
+}
+```
+
+- 第 11 行：在哪里找到令牌。这里是 `Authorization: Bearer …`，也就是你的守卫之前手动做的事。
+- 第 13 行：用来验证签名的密钥（如果缺少它，`getOrThrow` 会在启动时直接报错，而不是返回 `undefined`）。Passport 也会检查是否过期，因为 `ignoreExpiration` 设为 `false`。
+- 第 17 和 18 行：`validate` **只有在令牌有效时**才会执行。它返回的内容会存放到请求的 `request.user` 中（而不是你自己写的版本所用的 `request.utilisateur`）。
+
+## 守卫
+
+触发策略的守卫只需一行就能得到：由 `@nestjs/passport` 提供的 `AuthGuard('jwt')`（不要和你自己写的同名守卫混淆）。要恢复 c 节那种配合 `@Public()` 的“默认安全”行为，就需要重写 `canActivate`：
+
+```ts title="src/passport/jwt-auth.guard.ts" {7,14}
+import { ExecutionContext, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { AuthGuard } from '@nestjs/passport';
+import { EST_PUBLIC } from '../auth/public.decorator.js';
+
+@Injectable()
+export class JwtAuthGuard extends AuthGuard('jwt') {
+	constructor(private readonly reflector: Reflector) {
+		super();
+	}
+
+	canActivate(contexte: ExecutionContext) {
+		const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+		return estPublic ? true : super.canActivate(contexte);
+	}
+}
+```
+
+它的声明方式和你的守卫一样，只是要加上 `PassportModule`，并把策略放进 providers：
+
+```ts
+@Module({
+	imports: [PassportModule /* , JwtModule, ConfigModule… */],
+	providers: [JwtStrategy, { provide: APP_GUARD, useClass: JwtAuthGuard }],
+})
+export class AuthModule {}
+```
+
+之后，路由的写法和以前完全一样，用 `@Public()` 来开放。只有读取身份时用的名称变了：
+
+```ts
+@Get('moi')
+moi(@Req() requete: { user: unknown }) {
+	return requete.user;
+}
+```
+
+## 测试
+
+测试的情况与 c 节相同，放在一个独立的小测试模块里，不需要数据库：Passport 只负责验证令牌。
+
+```ts title="test/passport.e2e-spec.ts"
+@Controller('api/passport')
+class DemoController {
+	@Public()
+	@Get('ouverte')
+	ouverte() {
+		return 'ouverte à tous';
+	}
+
+	@Get('moi')
+	moi(@Req() requete: { user: unknown }) {
+		return requete.user;
+	}
+}
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({ ignoreEnvFile: true, load: [() => ({ JWT_SECRET: SECRET })] }),
+		PassportModule,
+		JwtModule.register({ secret: SECRET }),
+	],
+	controllers: [DemoController],
+	providers: [JwtStrategy, { provide: APP_GUARD, useClass: JwtAuthGuard }],
+})
+class DemoModule {}
+
+it('laisse passer un jeton valide et expose req.user', async () => {
+	const jeton = await jwt.signAsync(payload, { expiresIn: '15m' });
+	const reponse = await http().get('/api/passport/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	expect(reponse.body).toEqual({ id: 1, pseudo: 'LouveGrise', role: 'joueur' });
+});
+
+it('refuse sans jeton', async () => {
+	const reponse = await http().get('/api/passport/moi').expect(401);
+	expect(reponse.body).toEqual({ message: 'Unauthorized', statusCode: 401 });
+});
+
+it('refuse un jeton expiré ou signé avec un autre secret', async () => {
+	const expire = await jwt.signAsync(payload, { expiresIn: -10 });
+	await http().get('/api/passport/moi').set('Authorization', `Bearer ${expire}`).expect(401);
+
+	const etranger = await jwt.signAsync(payload, { secret: 'un-autre-secret-de-plus-de-32-caracteres-xyz' });
+	await http().get('/api/passport/moi').set('Authorization', `Bearer ${etranger}`).expect(401);
+});
+```
+
+测试可以定义自己的控制器和模块：这里的 `DemoController` 只是为了演示而存在。
+
+## 那么，该选哪个？
+
+| | 你的守卫 | Passport |
+|---|---|---|
+| 依赖 | 除 `@nestjs/jwt` 外无需其他 | `@nestjs/passport`、`passport`、`passport-jwt` |
+| 身份在哪里 | `request.utilisateur`，由你命名 | `request.user`，即 `validate` 返回的值 |
+| `401` 的消息 | 你自己的（`Jeton manquant`、`Jeton invalide ou expiré`） | 通用消息：`Unauthorized` |
+| 添加其他登录方式（Google、GitHub……） | 需要自己写 | 多加一个策略，社区已经写好了 |
+
+如果只用 JWT 认证，你自己的守卫更简短，而且做了什么一清二楚。一旦你想在同一个 API 上支持**多种**认证方式，Passport 就显出价值了：这正是它存在的意义，也是你到处都会看到它的原因。
+
+<Exercices partie={7} de={21} a={23}>
+
+<Exercice numero="7.21" titre="JWT 策略">
+安装 `@nestjs/passport`、`passport`、`passport-jwt` 和 `@types/passport-jwt`。编写 `JwtStrategy`（从 `Authorization: Bearer` 读取令牌，用 `getOrThrow` 读取密钥），以及一个继承 `AuthGuard('jwt')` 的 `JwtAuthGuard`。保护一个返回 `request.user` 的演示路由，并用登录得到的真实令牌确认它返回 `{ id, email, role }`。
+</Exercice>
+
+<Exercice numero="7.22" titre="用 Passport 实现默认安全">
+重写守卫的 `canActivate`，让它遵守 `@Public()`，并在一个独立的测试模块中用 `APP_GUARD` 注册它，模块里有一个开放路由和一个受保护的路由。确认 `@Public()` 路由在没有令牌时返回 `200`，而没有标记的路由返回 `401`。
+</Exercice>
+
+<Exercice numero="7.23" titre="比较两个守卫">
+让你的认证测试（令牌有效、缺失、过期、用另一个密钥签名）在 Passport 守卫上运行。把 `401` 的响应体与你自己的守卫作比较：哪一个更能帮助客户端弄清自己的错误，哪一个向攻击者透露得更少？
+</Exercice>
+
+</Exercices>

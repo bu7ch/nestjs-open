@@ -1,0 +1,164 @@
+---
+title: "b · 테스트 모듈과 테스트 더블"
+description: "다른 서비스에 의존하는 서비스를, 의존성을 가짜 객체로 바꿔 테스트하기."
+projet: loup-garou
+duree: 55
+prerequis: "섹션 a (단위 테스트)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+섹션 a의 엔진에는 의존성이 없어서 `new MoteurService()`로 충분했어요. 하지만 파트 5의 `VillagesService`에는 의존성이 세 개 있어요. 리포지토리 두 개와 `UtilisateursService`예요. 진짜 의존성으로 테스트하려면 데이터베이스가 필요하고, 그러면 더 이상 단위 테스트가 아니에요. 그래서 의존성을 **테스트 더블**(test double)로 바꿔요. 테스트를 위해 만든 가짜 객체이고, 무엇을 응답할지 우리가 모두 정해요.
+
+## `vi.fn()`, 가짜 함수
+
+`vi.fn()`은 아무 일도 하지 않는 함수를 만들어요. 하지만 어떻게 호출되었는지 **기억하고**, 무엇을 반환할지 우리가 정해 줄 수 있어요.
+
+```ts
+const trouverUn = vi.fn();
+trouverUn.mockResolvedValue({ id: 1 }); // 이 객체로 이행되는 프로미스를 반환해요
+trouverUn.mockReturnValue(42);          // 이 값을 바로 반환해요
+```
+
+그러면 가짜 리포지토리는 메서드가 `vi.fn()`인 객체일 뿐이에요.
+
+```ts
+const villages = { findOne: vi.fn(), findOneBy: vi.fn(), create: vi.fn(), save: vi.fn() };
+```
+
+## 테스트 모듈
+
+이 테스트 더블로 `VillagesService`를 만들려면 NestJS의 테스트 모듈을 써요. `@Module`처럼 동작해요. `providers`를 넘기면 애플리케이션에서처럼 만들고 주입해 줘요. 차이는 의존성마다 "진짜를 만들지 말고 이것을 써"라고 말할 수 있다는 점이에요.
+
+```ts title="src/villages/villages.service.spec.ts" {11,12,13,16,20,21,22}
+import { NotFoundException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { Participation } from './participation.entity.js';
+import { Village } from './village.entity.js';
+import { VillagesService } from './villages.service.js';
+
+describe('VillagesService', () => {
+	let service: VillagesService;
+	const villages = { findOne: vi.fn(), findOneBy: vi.fn(), create: vi.fn(), save: vi.fn() };
+	const participations = { create: vi.fn(), save: vi.fn() };
+	const utilisateursService = { trouverUn: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [
+				VillagesService,
+				{ provide: getRepositoryToken(Village), useValue: villages },
+				{ provide: getRepositoryToken(Participation), useValue: participations },
+				{ provide: UtilisateursService, useValue: utilisateursService },
+			],
+		}).compile();
+		service = module.get(VillagesService);
+	});
+
+	// … 아래에 나오는 테스트들
+});
+```
+
+- 11~13번째 줄은 테스트 더블을 선언해요. 테스트에서 응답을 정해 줄 수 있도록 `beforeEach` **바깥**에 둬요.
+- `{ provide: X, useValue: doublure }`("테스트 더블")는 "누군가 `X`를 요청하면 `doublure`를 줘"라는 뜻이에요. 리포지토리라면 `X`는 `getRepositoryToken(Village)`예요. `@InjectRepository(Village)`가 내부에서 쓰는 토큰이에요.
+- `module.get(VillagesService)`는 이 테스트 더블로 만든 서비스를 돌려줘요.
+- `beforeEach`는 **모든** 테스트 전에 실행되어, 매번 새 서비스로 시작하게 해요. `vi.resetAllMocks()`는 모든 테스트 더블의 호출 기록과 응답을 지워요. 아래에서 다시 다뤄요.
+
+## 테스트
+
+각 테스트는 테스트 더블의 응답을 정하고, 서비스를 호출한 다음, 두 가지를 확인해요. 서비스가 무엇을 **반환하는지**, 그리고 의존성에 무엇을 **요청했는지**예요.
+
+```ts
+describe('trouverUn', () => {
+	it('renvoie le village avec ses participations', async () => {
+		villages.findOne.mockResolvedValue({ id: 1, nom: 'Lune Rousse' });
+
+		await expect(service.trouverUn(1)).resolves.toEqual({ id: 1, nom: 'Lune Rousse' });
+		expect(villages.findOne).toHaveBeenCalledWith({
+			where: { id: 1 },
+			relations: { participations: { utilisateur: true } },
+		});
+	});
+
+	it('lève une NotFoundException si le village n\'existe pas', async () => {
+		villages.findOne.mockResolvedValue(null);
+		await expect(service.trouverUn(9)).rejects.toThrow(NotFoundException);
+	});
+});
+
+describe('rejoindre', () => {
+	it('enregistre la participation', async () => {
+		const village = { id: 1, nom: 'Lune Rousse' };
+		const utilisateur = { id: 2, pseudo: 'LouveGrise' };
+		villages.findOneBy.mockResolvedValue(village);
+		utilisateursService.trouverUn.mockResolvedValue(utilisateur);
+		participations.create.mockReturnValue({ village, utilisateur, role: 'voyante' });
+		participations.save.mockImplementation(async (p) => ({ id: 7, ...p }));
+
+		const resultat = await service.rejoindre(1, 2, 'voyante');
+
+		expect(participations.create).toHaveBeenCalledWith({ village, utilisateur, role: 'voyante' });
+		expect(resultat).toMatchObject({ id: 7, role: 'voyante' });
+	});
+
+	it('ne cherche pas l\'utilisateur si le village n\'existe pas', async () => {
+		villages.findOneBy.mockResolvedValue(null);
+
+		await expect(service.rejoindre(9, 2, 'voyante')).rejects.toThrow(NotFoundException);
+		expect(utilisateursService.trouverUn).not.toHaveBeenCalled();
+		expect(participations.save).not.toHaveBeenCalled();
+	});
+});
+```
+
+새로운 것이 몇 가지 있어요.
+
+- `async` 메서드에는 `await expect(promesse).resolves…`("프로미스")나 `.rejects…`를 써요. `await`를 빠뜨리면 Vitest가 경고(`Promise returned by … was not awaited`)를 보여 주고 지금은 실수를 메워 주지만, 앞으로는 실패하게 될 거라고 알려 줘요. 다른 도구에서는 검증이 틀려도 테스트가 그냥 통과해 버리기도 해요.
+- `toHaveBeenCalledWith(...)`는 테스트 더블이 받은 인자를 확인하고, `not.toHaveBeenCalled()`는 호출되지 **않았는지** 확인해요. 마지막 테스트는 마을이 없을 때 서비스가 아무것도 저장하지 않고 멈춘다는 것을 증명해요.
+- `mockImplementation(fn)`은 테스트 더블에 진짜 동작을 줘요. 여기서는 받은 것에 `id`를 더해 돌려줘요.
+- `toMatchObject`는 객체에 이 속성들이 **들어 있는지** 확인해요. 다른 속성이 더 있어도 괜찮아요.
+
+## 망가질 때
+
+**빠뜨린 의존성.** 테스트 모듈에서 `{ provide: UtilisateursService, … }` 줄을 지우면 모든 테스트가 실패해요.
+
+```text
+Error: Nest can't resolve dependencies of the VillagesService (VillageRepository, ParticipationRepository, ?). Please make sure that the argument UtilisateursService at index [2] is available in the RootTestModule module.
+```
+
+`exports`가 빠졌을 때 애플리케이션을 시작하면 나오던 것과 같은 메시지예요(파트 3, 연습 문제 3.12). `?`는 찾을 수 없는 의존성을 표시해요. 테스트 모듈은 진짜 모듈처럼 동작해요.
+
+**기억이 남아 있는 테스트 더블.** 이번에는 `vi.resetAllMocks()`를 지워 보세요. 테스트 더블은 `beforeEach` 바깥에 선언되어 있으니 앞선 테스트의 기록을 그대로 갖고 있어요. 그래서 아무 잘못 없는 테스트가 실패해요.
+
+```text
+AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times
+```
+
+마지막 테스트예요. `utilisateursService.trouverUn`은 정말로 한 번 호출되었어요. 다만 **앞선** 테스트가 호출했죠. 테스트가 실행 순서에 좌우되는 것, 이것이 테스트의 가장 고약한 결함이에요. 테스트는 혼자서도, 어떤 순서로도 성공해야 해요. 그래서 매번 초기화하는 거예요.
+
+## 테스트 더블이 증명하지 못하는 것
+
+이 테스트들은 서비스의 **로직**을 확인해요. 없는 마을은 `404`가 되고, 참가에는 올바른 값이 들어가요. 하지만 `findOne({ relations: … })`이 진짜 데이터베이스에서 정말 생각한 대로 돌려주는지는 확인하지 않아요. 테스트 더블은 시킨 대로만 응답하니까요. 테스트 더블하고만 이야기하는 테스트는 애플리케이션이 망가져 있어도 통과할 수 있어요. 그래서 다음 섹션들에서는 진짜 HTTP, 그다음 진짜 데이터베이스를 쓰는 테스트를 더해요.
+
+<Exercices partie={6} de={6} a={8}>
+
+<Exercice numero="6.6" titre="가짜 의존성으로 ProduitsService 테스트하기">
+`ProduitsService`는 `NOMBRE_MAX_PRODUITS`에 도달하면 상품 생성을 거부해요(연습 문제 5.8). 데이터베이스 없이 테스트하세요. 가짜 리포지토리(`count`, `create`, `save`)와 가짜 `ConfigService`(`{ get: vi.fn() }`, `{ provide: ConfigService, useValue: … }`로 제공)를 쓰세요. 세 가지 경우가 있어요. 제한보다 적으면 상품이 저장되고, 제한에 도달하면 `BadRequestException`이 발생하고 `save`는 호출되지 않으며, 제한이 설정되지 않았으면 `count`는 한 번도 호출되지 않아요.
+</Exercice>
+
+<Exercice numero="6.7" titre="일부러 의존성 빠뜨리기">
+앞의 연습 문제에서 만든 테스트 모듈에서 가짜 `ConfigService`를 빼고, 테스트를 실행하고, 정확한 오류 메시지를 적어 두세요. 어떤 의존성이 `?`로 표시되고, 인덱스는 몇 번인가요? 다시 넣어 두세요.
+</Exercice>
+
+<Exercice numero="6.8" titre="서로 발목을 잡는 테스트">
+`beforeEach`에서 `vi.resetAllMocks()`를 지우세요. 코드는 올바른데 테스트 하나가 실패해요. 어떤 테스트인지 적고, 왜 다른 테스트 때문에 실패했는지 한 문장으로 설명하세요. 지운 줄을 되돌려 놓으세요.
+</Exercice>
+
+</Exercices>

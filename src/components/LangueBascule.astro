@@ -1,43 +1,143 @@
 ---
-// Bouton de langue de la maquette : affiche la langue courante (« FR ») et mène à
-// la même page dans l'autre langue. Le site n'a que deux langues.
+// Menu de langue : affiche la langue courante (« FR ») et mène à la même page dans une
+// autre langue (src/langues.mjs). Sans JavaScript, <details> reste utilisable.
+import { codeDe, langues, prefixeDe, separerLangue } from '../langues.mjs';
 import { avecBase, sansBase } from '../base.ts';
 
 interface Props {
 	class?: string;
+	/** Ouvre la liste au-dessus du bouton (pied du menu mobile). */
+	versLeHaut?: boolean;
 }
-const enAnglais = Astro.currentLocale === 'en';
-const chemin = sansBase(Astro.url.pathname);
-const cible = avecBase(enAnglais ? chemin.replace(/^\/en(\/|$)/, '/') : `/en${chemin}`);
+const { versLeHaut = false } = Astro.props;
+const code = codeDe(Astro.currentLocale);
+const courante = langues.find((l) => l.code === code);
+const { reste } = separerLangue(sansBase(Astro.url.pathname));
+// La page 404 n'existe pas par langue : on mène alors à l'accueil.
+const chemin = /^\/?404/.test(reste) ? '/' : reste.startsWith('/') ? reste : `/${reste}`;
 ---
 
-<a
-	class:list={['nj-langue', Astro.props.class]}
-	href={cible}
-	hreflang={enAnglais ? 'fr' : 'en'}
->
-	<span aria-hidden="true">{enAnglais ? 'EN' : 'FR'}</span>
-	<span class="sr-only">{Astro.locals.t('langue.vers')}</span>
-</a>
+<nj-langue class:list={['nj-langue', { 'vers-le-haut': versLeHaut }, Astro.props.class]}>
+	<details>
+		<summary>
+			<span class="sr-only">{Astro.locals.t('langue.choisir', { nom: courante?.nom })}</span>
+			<span aria-hidden="true">{courante?.court}</span>
+			<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"></path></svg>
+		</summary>
+		<ul>
+			{
+				langues.map((l) => (
+					<li>
+						<a
+							href={avecBase(`${prefixeDe(l.code)}${chemin}`)}
+							lang={l.lang}
+							hreflang={l.lang}
+							aria-current={l.code === code ? 'true' : undefined}
+						>
+							{l.nom}
+						</a>
+					</li>
+				))
+			}
+		</ul>
+	</details>
+</nj-langue>
+
+<script>
+	class NjLangue extends HTMLElement {
+		connectedCallback() {
+			const details = this.querySelector('details');
+			if (!details) return;
+			// Échap ferme le menu et rend le focus au bouton.
+			this.addEventListener('keydown', (e) => {
+				if (e.key !== 'Escape' || !details.open) return;
+				e.stopPropagation();
+				details.open = false;
+				details.querySelector('summary')?.focus();
+			});
+			// Le menu se ferme quand le focus ou le clic part ailleurs.
+			this.addEventListener('focusout', (e) => {
+				if (e.relatedTarget instanceof Node && !this.contains(e.relatedTarget)) details.open = false;
+			});
+			document.addEventListener('click', (e) => {
+				if (e.target instanceof Node && !this.contains(e.target)) details.open = false;
+			});
+		}
+	}
+	if (!customElements.get('nj-langue')) customElements.define('nj-langue', NjLangue);
+</script>
 
 <style>
 	.nj-langue {
+		display: block;
+		position: relative;
+		flex-shrink: 0;
+	}
+	summary {
 		height: 2.75rem;
 		min-width: 2.75rem;
-		padding: 0 0.875rem;
+		padding: 0 0.75rem;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		flex-shrink: 0;
+		gap: 0.375rem;
 		border: 1px solid var(--nj-control-border);
 		border-radius: 8px;
 		background: var(--sl-color-bg-nav);
 		color: var(--nj-text);
 		font-size: 1rem;
+		white-space: nowrap;
+		cursor: pointer;
+		list-style: none;
+		user-select: none;
+	}
+	summary::-webkit-details-marker {
+		display: none;
+	}
+	summary:hover,
+	details[open] summary {
+		border-color: var(--sl-color-accent);
+	}
+	details[open] svg {
+		transform: rotate(180deg);
+	}
+	ul {
+		position: absolute;
+		inset-inline-end: 0;
+		top: calc(100% + 0.5rem);
+		z-index: 10;
+		min-width: 11rem;
+		margin: 0;
+		padding: 0.375rem;
+		list-style: none;
+		background: var(--nj-surface);
+		border: 1px solid var(--nj-border);
+		border-radius: 10px;
+		box-shadow: var(--sl-shadow-md);
+	}
+	.vers-le-haut ul {
+		top: auto;
+		bottom: calc(100% + 0.5rem);
+	}
+	li {
+		margin: 0;
+	}
+	a {
+		min-height: 2.75rem;
+		padding: 0 0.75rem;
+		display: flex;
+		align-items: center;
+		border-radius: 6px;
+		color: var(--nj-text);
+		font-size: 1rem;
 		text-decoration: none;
 	}
-	.nj-langue:hover {
-		border-color: var(--sl-color-accent);
+	a:hover {
+		background: var(--nj-separator);
 		color: var(--nj-text);
+	}
+	a[aria-current] {
+		color: var(--sl-color-text-accent);
+		font-weight: 700;
 	}
 </style>

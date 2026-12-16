@@ -1,0 +1,39 @@
+---
+title: "d · Node.js installieren"
+description: "Node.js installieren und dein erstes JavaScript-Skript ausführen."
+duree: 25
+prerequis: "Abschnitt c (Git und VS Code)."
+exercices: 2
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**Node.js** führt JavaScript außerhalb des Browsers aus – damit wird später dein NestJS-Server laufen. Installiere die **LTS**-Version (*Long Term Support*, die stabilste) von [nodejs.org](https://nodejs.org/) und prüfe dann:
+
+```bash
+node --version
+npm --version
+```
+
+`npm` (*Node Package Manager*) wird mit Node installiert. Es lädt die Bibliotheken herunter, die dein Projekt braucht – NestJS gehört dazu.
+
+Node führt eine `.js`-Datei direkt aus:
+
+```bash
+node mon-script.js
+```
+
+<Exercices partie={0} de={7} a={8} test={false}>
+
+<Exercice numero="0.7" titre="Die Installation prüfen">
+Installiere die LTS-Version von Node.js und prüfe dann mit der Option `--version` die Versionen von `node` und `npm`.
+</Exercice>
+
+<Exercice numero="0.8" titre="Dein erstes Skript">
+Lege eine Datei `bonjour.js` mit der Zeile `console.log("Bonjour, NestJS Open !")` an und führe sie mit `node bonjour.js` aus.
+</Exercice>
+
+</Exercices>

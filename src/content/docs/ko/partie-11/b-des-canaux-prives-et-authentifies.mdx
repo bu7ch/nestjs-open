@@ -1,0 +1,434 @@
+---
+title: "b · 인증된 비공개 채널"
+description: "연결할 때 토큰을 검증하고, 늑대인간 전용 채팅을 열고, 죽은 플레이어를 침묵시키고, 연결이 끊긴 동안 놓친 내용을 따라잡기."
+projet: loup-garou
+duree: 80
+prerequis: "섹션 a (게이트웨이); 파트 7 (JWT 토큰); 파트 8 (역할 숨기기)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+섹션 a를 마친 지금은 누구나 연결해서 아무 마을에나 들어가고, 익명 식별자로 말할 수 있어요. 늑대인간 게임에서는 단순한 결함보다 심각한 문제예요. 이 게임은 각자가 **모르는 것** 위에 서 있으니까요. 늑대인간들은 밤에 마을이 듣지 못하게 의논하고, 플레이어는 자기 역할만 알고, 죽은 사람은 산 사람에게 아무것도 귀띔할 수 없어요. 메시지 하나만 잘못 전달돼도 게임을 망쳐요.
+
+이 섹션에서는 세 가지를 해요. 각 소켓 뒤에 **누가** 있는지 알아내고, 메시지마다 읽을 **권한이 있는 사람에게만** 보내고, 연결이 끊긴 플레이어가 남들보다 더 많은 것을 알게 되는 일 없이 게임을 **따라잡게** 해요.
+
+## 연결할 때 확인하는 토큰
+
+HTTP에서는 요청마다 토큰이 함께 가요. socket.io에서는 연결이 계속 열려 있으니, 연결이 맺어지는 순간에 토큰을 **한 번** 검증해요. 이 첫 교환을 **핸드셰이크**(*handshake*)라고 해요. 클라이언트는 여기에 `auth` 옵션으로 토큰을 넣어 보내요.
+
+```ts
+const socket = io('http://localhost:3000', { auth: { jeton } });
+```
+
+서버 쪽에서는 신원을 소켓의 `socket.data`에 넣어 둬요. 이런 용도로 마련된 자리예요. 그러면서 섹션 a의 이벤트도 더 풍부해져요. 이제 메시지에는 식별자와 채널이 있고, 마을에 들어가면 마을의 전체 상태를 돌려받고, 누군가 죽으면 알림이 와요.
+
+```ts title="src/jeu/evenements.ts" {6,7,12-18,23,24,30,33-35}
+import type { RoleDeJeu } from '../villages/participation.entity.js';
+import type { Phase } from '../villages/village.entity.js';
+import type { Canal } from './message.entity.js';
+
+export interface MessageDeChat {
+	id: number;
+	canal: Canal;
+	auteur: string;
+	texte: string;
+}
+
+export interface EtatDuVillage {
+	villageId: number;
+	phase: Phase;
+	moi: { role: RoleDeJeu; vivant: boolean };
+	joueurs: { pseudo: string; vivant: boolean; role: RoleDeJeu | null }[];
+	messages: MessageDeChat[];
+}
+
+export type Reponse<T> = { ok: true; donnees: T } | { ok: false; erreur: string | string[] };
+
+export interface ClientVersServeur {
+	'village:rejoindre': (demande: { villageId: number }, ack: (reponse: Reponse<EtatDuVillage>) => void) => void;
+	'chat:envoyer': (demande: { villageId: number; canal: Canal; texte: string }, ack: (reponse: Reponse<MessageDeChat>) => void) => void;
+}
+
+export interface ServeurVersClient {
+	'chat:message': (message: MessageDeChat) => void;
+	'phase:changee': (evenement: { villageId: number; phase: Phase }) => void;
+	'joueur:elimine': (evenement: { villageId: number; pseudo: string; role: RoleDeJeu }) => void;
+}
+
+export interface DonneesSocket {
+	utilisateur: { id: number; pseudo: string };
+}
+```
+
+아래쪽의 `DonneesSocket`("소켓 데이터")은 `socket.data`에 넣는 것을 정의해요. `EtatDuVillage`("마을의 상태")는 뒤에서 자세히 설명해요.
+
+socket.io에서는 서버에 **미들웨어**를 설치할 수 있어요. 새 연결이 올 때마다 다른 이벤트보다 먼저 실행되어, 연결을 받아들이거나 거부하는 함수예요. 토큰을 검증하기에 딱 좋은 자리죠. `afterInit`에서 설치해요. socket.io 서버가 만들어지면 NestJS가 호출하는 메서드예요.
+
+```ts title="src/jeu/jeu.gateway.ts" {1,6,11,13,17,19}
+type ServeurDeJeu = Server<ClientVersServeur, ServeurVersClient, never, DonneesSocket>;
+type SocketDeJeu = Socket<ClientVersServeur, ServeurVersClient, never, DonneesSocket>;
+
+@WebSocketGateway({ cors: { origin: ['http://localhost:5173'] } })
+@UseFilters(ErreursWsFilter)
+export class JeuGateway implements OnGatewayInit {
+	@WebSocketServer()
+	serveur: ServeurDeJeu;
+
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly villages: VillagesService,
+		@InjectRepository(Message) private readonly messages: Repository<Message>,
+	) {}
+
+	afterInit(serveur: ServeurDeJeu) {
+		serveur.use(async (socket, suivant) => {
+			const jeton: unknown = socket.handshake.auth.jeton;
+			if (typeof jeton !== 'string') return suivant(new Error('Jeton manquant'));
+			try {
+				const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+				socket.data.utilisateur = { id: payload.sub, pseudo: payload.pseudo };
+				suivant();
+			} catch {
+				suivant(new Error('Jeton invalide ou expiré'));
+			}
+		});
+	}
+	// …
+}
+```
+
+- 1행: `Server`의 네 번째 타입 매개변수는 `socket.data`를 설명해요. 세 번째는 여러 서버 사이의 통신에 관한 것인데, 쓰지 않으니 `never`예요.
+- 6행: `OnGatewayInit`은 `afterInit`을 선언하는 인터페이스예요. 덕분에 TypeScript가 메서드의 시그니처가 맞는지 확인해 줘요.
+- 11행: 게이트웨이는 파트 7과 같은 `JwtService`를 주입받아요. 같은 비밀 키로 서명과 만료를 검증해요.
+- 13행: 채팅 메시지의 리포지토리예요. 메시지를 데이터베이스에 저장할 거예요(아래에서 다시 다뤄요).
+- 17행: `serveur.use`는 미들웨어를 설치해요. `suivant()`("다음")은 연결을 받아들이고, `suivant(new Error(…))`는 거부해요. 오류 메시지는 클라이언트에게 전달돼요.
+- 19행: `handshake.auth`는 클라이언트에서, 그러니까 누구에게서든 올 수 있어요. 사용하기 전에 정말 텍스트인지 확인해요.
+
+클라이언트 쪽에서는 거부되면 메시지와 함께 `connect_error` 이벤트가 와요.
+
+```text
+io(url)                                  → connect_error "Jeton manquant"(토큰 없음)
+io(url, { auth: { jeton: 'abc.def.ghi' } }) → connect_error "Jeton invalide ou expiré"(잘못되었거나 만료된 토큰)
+io(url, { auth: { jeton: <vrai jeton> } }) → connect
+```
+
+자주 보이는 다른 방법도 있어요. `handleConnection`에서 토큰을 검증하고, 실패하면 `client.disconnect()`를 호출하는 거예요. 시험해 봤어요. 클라이언트는 먼저 `connect`를 받아 연결됐다고 믿고, 그다음 `io server disconnect`라는 이유와 함께 `disconnect`를 받아요. 왜 그런지 알려 주는 메시지는 전혀 없어요. 반면 미들웨어는 연결이 생기기 **전에** 이유와 함께 거부해요.
+
+"연결할 때 한 번"이라는 방식에는 결과가 따라요. 1초 동안만 유효한 토큰으로 클라이언트를 연결하고, 만료되기를 기다린 다음 `village:rejoindre`를 보내 봤어요. 요청이 **받아들여졌어요**. 토큰이 만료되어도 이미 열린 소켓은 끊기지 않아요. 정지된 계정처럼 플레이어를 내보내야 한다면 직접 연결을 끊어야 해요.
+
+### CORS는 아무것도 보호하지 않아요
+
+섹션 a에서 게이트웨이의 `cors` 옵션은 브라우저에서 프런트엔드를 통과시키고 다른 출처를 막았어요. 이번에는 `Origin: http://mechant.example` 헤더와 유효한 토큰으로 WebSocket 연결을 직접 열어 봤어요. 연결이 **받아들여졌어요**. CORS는 브라우저가 스스로에게 적용하는 규칙이고, 브라우저가 아닌 프로그램은 무시해요. 서버를 보호하는 것은 토큰이에요.
+
+## 마을마다 룸 세 종류
+
+연결된 플레이어는 받을 **권한이 있는** 것에 따라 룸에 들어가요.
+
+| 룸 | 들어가는 사람 | 보내는 내용 |
+|---|---|---|
+| `village:12` | 모든 참가자 | 낮 채팅, 단계 변경, 사망 소식 |
+| `village:12:loups` | **살아 있는** 늑대인간 | 밤 채팅 |
+| `village:12:joueur:5` | 이 플레이어의 소켓(탭을 두 개 열어 둘 수도 있어요) | 이 플레이어에게만 관련된 것 |
+
+```ts title="src/jeu/jeu.gateway.ts"
+export const salleDuVillage = (villageId: number) => `village:${villageId}`;
+export const salleDesLoups = (villageId: number) => `village:${villageId}:loups`;
+export const salleDuJoueur = (villageId: number, utilisateurId: number) => `village:${villageId}:joueur:${utilisateurId}`;
+```
+
+`village:rejoindre`는 들어갈 룸을 **데이터베이스**에 따라 정해요. 클라이언트의 주장은 절대 따르지 않아요.
+
+```ts title="src/jeu/jeu.gateway.ts" {3,4,5,9,10,11,13,14,15,16,17,18,30}
+@SubscribeMessage('village:rejoindre')
+async rejoindre(@ConnectedSocket() client: SocketDeJeu, @MessageBody() { villageId }: RejoindreDto): Promise<{ ok: true; donnees: EtatDuVillage }> {
+	const moi = client.data.utilisateur;
+	const participation = await this.villages.participationDe(villageId, moi.id);
+	if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+	const village = await this.villages.trouverSansParticipants(villageId);
+	if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+
+	const estLoup = participation.role === 'loup-garou' && participation.vivant;
+	await client.join([salleDuVillage(villageId), salleDuJoueur(villageId, moi.id)]);
+	if (estLoup) await client.join(salleDesLoups(villageId));
+
+	const participants = await this.villages.participantsDe(villageId);
+	const canaux: Message['canal'][] = estLoup ? ['village', 'loups'] : ['village'];
+	const derniers = await this.messages.find({
+		where: { village: { id: villageId }, canal: In(canaux) },
+		order: { id: 'DESC' },
+		take: 50,
+	});
+
+	return {
+		ok: true,
+		donnees: {
+			villageId,
+			phase: village.phase,
+			moi: { role: participation.role, vivant: participation.vivant },
+			joueurs: participants.map((p) => ({
+				pseudo: p.utilisateur.pseudo,
+				vivant: p.vivant,
+				role: p.utilisateur.id === moi.id || !p.vivant ? p.role : null,
+			})),
+			messages: derniers.reverse().map(({ id, canal, auteur, texte }) => ({ id, canal, auteur, texte })),
+		},
+	};
+}
+```
+
+- 3행부터 5행까지: 신원은 미들웨어가 넣어 둔 `client.data`에서, 참가 정보는 데이터베이스에서 가져와요. 이 마을에 속하지 않은 플레이어는 어떤 식별자를 보내든 거부돼요.
+- 9행부터 11행까지: 늑대인간 룸은 **살아 있는** 늑대인간에게만 열려요. 역할은 데이터베이스의 값이에요. 클라이언트가 고를 방법은 없어요.
+- 13행부터 18행까지: 수신 확인에는 마을의 **상태**가 들어가요. 이 플레이어가 읽을 권한이 있는 최근 메시지 50개도 포함돼요. 마을 주민에게는 늑대인간의 메시지를 절대 보내지 않아요. 마지막 50개를 남기려고 최신 것부터 읽은 다음, `reverse()`로 읽는 순서대로 되돌려요.
+- 30행: 파트 8의 `MasquerRolesInterceptor`와 같은 규칙이에요. 자기 역할과 죽은 사람의 역할은 보이고, 다른 산 사람의 역할은 `null`이에요.
+
+메시지를 나중에 다시 읽을 수 있도록 테이블에 저장해요.
+
+```ts title="src/jeu/message.entity.ts"
+export type Canal = 'village' | 'loups';
+
+@Entity('messages')
+export class Message {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@ManyToOne(() => Village, { onDelete: 'CASCADE' })
+	village: Village;
+
+	@Column({ type: 'varchar' })
+	canal: Canal;
+
+	@Column()
+	auteur: string;
+
+	@Column()
+	texte: string;
+
+	@CreateDateColumn()
+	envoyeLe: Date;
+}
+```
+
+`JeuModule`은 `TypeOrmModule.forFeature([Message])`를 import해요. 테스트 데이터베이스에서는 `synchronize`가 테이블을 만들어요. 개발용 데이터베이스에는 파트 5에서처럼 마이그레이션을 작성하세요.
+
+## 말하기, 그리고 누구에게 말하는가
+
+`EnvoyerMessageDto`에 `canal`("채널") 필드가 생기고, `@IsIn(['village', 'loups'])`로 검증해요. 규칙은 **보내는 순간에** 확인해요.
+
+```ts title="src/jeu/jeu.gateway.ts" {6,10,11,12,13,14,16,18,19}
+@SubscribeMessage('chat:envoyer')
+async envoyer(@ConnectedSocket() client: SocketDeJeu, @MessageBody() dto: EnvoyerMessageDto): Promise<{ ok: true; donnees: MessageDeChat }> {
+	const moi = client.data.utilisateur;
+	const participation = await this.villages.participationDe(dto.villageId, moi.id);
+	if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+	if (!participation.vivant) throw new ForbiddenException('Les morts ne parlent plus');
+	const village = await this.villages.trouverSansParticipants(dto.villageId);
+	if (!village) throw new NotFoundException(`Village ${dto.villageId} introuvable`);
+
+	if (dto.canal === 'village' && village.phase !== 'jour') throw new ForbiddenException('Le village dort : c\'est la nuit');
+	if (dto.canal === 'loups') {
+		if (participation.role !== 'loup-garou') throw new ForbiddenException('Canal réservé aux loups');
+		if (village.phase !== 'nuit') throw new ForbiddenException('Les loups ne se parlent que la nuit');
+	}
+
+	const { id, canal, auteur, texte } = await this.messages.save({ village: { id: dto.villageId }, canal: dto.canal, auteur: moi.pseudo, texte: dto.texte });
+	const message = { id, canal, auteur, texte };
+	const salle = canal === 'loups' ? salleDesLoups(dto.villageId) : salleDuVillage(dto.villageId);
+	this.serveur.to(salle).emit('chat:message', message);
+	return { ok: true, donnees: message };
+}
+```
+
+- 6행: 죽은 사람은 어느 채널에서도 더는 말할 수 없어요.
+- 10행부터 14행까지: 낮에는 마을에 말하고, 밤에는 늑대인간끼리만 말해요.
+- 16행: 작성자는 **토큰에 있는** 닉네임이에요. 클라이언트는 이제 다른 사람의 이름으로 말할 수 없어요.
+- 18, 19행: 메시지는 채널에 해당하는 룸에만 보내요.
+
+룸에는 늑대인간만 있는데 왜 12행에서 역할을 확인할까요? 룸은 누가 **받는지**를 정하지, 누가 **보내는지**를 정하지 않기 때문이에요. 이 줄이 없으면 `{ canal: 'loups' }`를 보낸 마을 주민은 룸에 없는데도 메시지는 그대로 전달되고, 늑대인간들이 읽게 돼요. 줄을 지워서 확인했어요.
+
+## 죽은 플레이어
+
+플레이어가 죽으면(파트 8의 투표와 공격으로 일어나요) 데이터베이스에는 기록되지만, 소켓은 **여전히 룸에 남아 있어요**. 죽은 늑대인간이 늑대인간 채팅을 계속 읽을 수 있는 거죠. 이 일은 게이트웨이가 처리해요.
+
+```ts title="src/jeu/jeu.gateway.ts" {3}
+async eliminer(villageId: number, utilisateurId: number) {
+	const participation = await this.villages.eliminer(villageId, utilisateurId);
+	this.serveur.in(salleDuJoueur(villageId, utilisateurId)).socketsLeave(salleDesLoups(villageId));
+	this.serveur.to(salleDuVillage(villageId)).emit('joueur:elimine', { villageId, pseudo: participation.utilisateur.pseudo, role: participation.role });
+}
+```
+
+```ts title="src/villages/villages.service.ts"
+async eliminer(villageId: number, utilisateurId: number) {
+	const participation = await this.participationDe(villageId, utilisateurId);
+	if (!participation) throw new NotFoundException('Participation introuvable');
+	participation.vivant = false;
+	return this.participations.save(participation);
+}
+```
+
+3행은 이 플레이어의 **모든** 소켓(개인 룸)을 늑대인간 룸에서 내보내요. 하나씩 찾을 필요가 없어요. `joueur:elimine`("플레이어: 탈락") 알림은 죽은 사람의 역할을 공개해요. 게임의 규칙이고, 파트 8의 규칙이기도 해요. 닉네임을 얻으려면 `participationDe`가 `utilisateur` 관계를 불러와야 해요(`relations: { utilisateur: true }` 옵션).
+
+## 정보가 새어 나갈 수 있는 곳
+
+위의 규칙마다 테스트가 있고, 테스트마다 규칙을 **일부러 망가뜨려서** 확인했어요. 줄을 지우면 테스트가 실패해야 해요.
+
+| 이것을 지우면… | 새어 나가는 것 | 실패하는 테스트 |
+|---|---|---|
+| 늑대인간 룸에 들어가기 전의 `if (estLoup)` | 늑대인간 채팅이 마을 전체에 도착해요 | 밤에 늑대인간은 늑대인간 채팅을 받고, 마을 주민은 받지 않는다 |
+| 보낼 때의 역할 확인 | 마을 주민이 늑대인간에게 글을 써요 | 마을 주민은 늑대인간에게 글을 쓸 수 없다 |
+| `eliminer`의 `socketsLeave` | 죽은 늑대인간이 동료의 글을 계속 읽어요 | 탈락한 늑대인간은 늑대인간 채널을 떠난다 |
+| 놓친 메시지를 가져올 때의 채널 필터 | 다시 연결한 마을 주민이 늑대인간의 밤 대화를 읽어요 | 다시 연결하면 놓친 메시지를 따라잡는다 |
+| 상태에서 역할 숨기기 | 다시 연결한 플레이어에게 모두의 역할이 보여요 | 다시 연결하면 놓친 메시지를 따라잡는다 |
+
+이런 테스트는 이렇게 작성하는 게 맞아요. 규칙이 사라졌는데도 통과하는 테스트는 아무것도 보호하지 못해요(파트 6에서 커버리지를 다루며 봤어요).
+
+## 다시 연결하기
+
+전화기가 터널에 들어가고, 와이파이가 불안정해지면 연결이 끊겨요. socket.io 클라이언트는 **저절로** 다시 연결해요. 하지만 두 가지를 관찰했어요.
+
+- 서버 쪽에서 보면 **새** 소켓이고, **어떤** 룸에도 들어 있지 않아요. 다시 연결한 뒤 마을에 보낸 메시지도 클라이언트가 `village:rejoindre`를 다시 보내기 전까지는 도착하지 않아요.
+- 그렇게 하기 **전에** 마을에 보낸 메시지는 그 클라이언트에게는 사라진 거예요. 바로 오지도, 나중에 오지도 않아요.
+
+그래서 프런트엔드의 규칙은 이래요. 첫 번째만이 아니라 `connect` 이벤트가 올 **때마다** `village:rejoindre`를 다시 보내요. 수신 확인에는 전체 상태와 데이터베이스에서 읽은 최근 메시지가 들어 있으니, 클라이언트가 알고 있다고 믿던 모든 것을 이것으로 바꿔요. 놓친 내용을 가져올 때도 실시간과 똑같은 규칙을 따라요. 돌아온 마을 주민은 계속 있었을 때보다 늑대인간의 밤 대화를 더 많이 읽을 수 없어요.
+
+## 테스트하기
+
+테스트 도구도 늘어나요. `connecter`는 토큰을 전달하고, `outils`("도구")는 파트 8처럼 SQL로 플레이어, 마을, 참가 정보를 만들어요.
+
+```ts title="test/aide.ts"
+export function connecter(url: string, jeton?: string): Promise<ClientDeJeu> {
+	const client: ClientDeJeu = io(url, { transports: ['websocket'], auth: jeton ? { jeton } : {}, reconnection: false });
+	return new Promise((resolve, reject) => {
+		client.once('connect', () => resolve(client));
+		client.once('connect_error', (erreur) => { client.close(); reject(erreur); });
+	});
+}
+
+export function outils(app: INestApplication, dataSource: DataSource) {
+	return {
+		creerJoueur: async (pseudo: string) => {
+			const [{ id }] = await dataSource.query('INSERT INTO utilisateurs (pseudo) VALUES ($1) RETURNING id', [pseudo]);
+			const jeton = await app.get(JwtService).signAsync({ sub: id, pseudo, role: 'joueur' });
+			return { id: id as number, jeton };
+		},
+		creerVillage: async (phase: 'jour' | 'nuit') => {
+			const [{ id }] = await dataSource.query('INSERT INTO villages (nom, phase) VALUES ($1, $2) RETURNING id', ['Lune Rousse', phase]);
+			return id as number;
+		},
+		faireParticiper: (villageId: number, utilisateurId: number, role: string, vivant = true) =>
+			dataSource.query('INSERT INTO participations (role, vivant, "villageId", "utilisateurId") VALUES ($1, $2, $3, $4)', [role, vivant, villageId, utilisateurId]),
+	};
+}
+```
+
+거부되면 `connecter`는 프로미스를 거부하기 전에 클라이언트를 닫아요. 거부를 기대한 테스트 뒤에 열린 연결이 남지 않아요. `beforeEach`는 `messages` 테이블도 비워요: `TRUNCATE TABLE messages, participations, villages, utilisateurs RESTART IDENTITY CASCADE`.
+
+테스트마다 작은 게임에서 출발해요. 늑대인간 한 명, 마을 주민 한 명(앨리스), 이미 죽은 예언자 한 명(클라라)이에요.
+
+```ts title="test/chat.e2e-spec.ts"
+it('refuse un client sans jeton', async () => {
+	await expect(connecter(url)).rejects.toThrow('Jeton manquant');
+});
+
+it('la nuit, le loup reçoit le chat des loups, le villageois non', async () => {
+	const { village, loup, alice } = await partie('nuit');
+	const loup2 = await o.creerJoueur('Loup2');
+	await o.faireParticiper(village, loup2.id, 'loup-garou');
+
+	const clientLoup = await ouvrir(loup.jeton);
+	const clientLoup2 = await ouvrir(loup2.jeton);
+	const clientAlice = await ouvrir(alice.jeton);
+	for (const c of [clientLoup, clientLoup2, clientAlice]) await c.emitWithAck('village:rejoindre', { villageId: village });
+	const recusParAlice: unknown[] = [];
+	clientAlice.onAny((evenement, contenu) => recusParAlice.push([evenement, contenu]));
+
+	const recu = attendre(clientLoup2, 'chat:message');
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'On mange Alice ?' });
+	expect(await recu).toMatchObject({ canal: 'loups', auteur: 'Loup', texte: 'On mange Alice ?' });
+
+	await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(recusParAlice).toEqual([]);
+});
+
+it('un loup éliminé quitte le canal des loups, et ne parle plus', async () => {
+	const { village, loup } = await partie('nuit');
+	const loup2 = await o.creerJoueur('Loup2');
+	await o.faireParticiper(village, loup2.id, 'loup-garou');
+	const clientLoup = await ouvrir(loup.jeton);
+	const clientLoup2 = await ouvrir(loup2.jeton);
+	await clientLoup.emitWithAck('village:rejoindre', { villageId: village });
+	await clientLoup2.emitWithAck('village:rejoindre', { villageId: village });
+
+	const annonce = attendre(clientLoup2, 'joueur:elimine');
+	await app.get(JeuGateway).eliminer(village, loup.id);
+	expect(await annonce).toEqual({ villageId: village, pseudo: 'Loup', role: 'loup-garou' });
+
+	const recusParLeMort: unknown[] = [];
+	clientLoup.on('chat:message', (m) => recusParLeMort.push(m));
+	await clientLoup2.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Je suis seul' });
+	expect(await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Vengez-moi' })).toEqual({
+		ok: false,
+		erreur: 'Les morts ne parlent plus',
+	});
+	expect(recusParLeMort).toEqual([]);
+});
+```
+
+`onAny`는 **모든** 이벤트를 들어요. 앨리스는 `chat:message`만이 아니라 아무것도 받지 않아야 해요. 마지막 테스트에서는 죽은 플레이어가 서버와 한 번 주고받는 일(거부되는 시도)이 동기화 지점 역할을 해요. 두 번째 늑대인간의 메시지가 먼저 나갔으니, 도착할 것이었다면 이미 와 있을 거예요.
+
+재연결은 두 가지 방법으로 테스트해요. 놓친 내용을 따라잡는 것은 `disconnect()` 다음에 `connect()`로 확인해요.
+
+```ts title="test/chat.e2e-spec.ts"
+it('rattrape les messages manqués, sans ceux des loups pour un villageois', async () => {
+	const { village, loup, alice } = await partie('jour');
+	const clientAlice = await ouvrir(alice.jeton);
+	const clientLoup = await ouvrir(loup.jeton);
+	await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	await clientLoup.emitWithAck('village:rejoindre', { villageId: village });
+
+	clientAlice.disconnect();
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'village', texte: 'Alice est partie ?' });
+	await dataSource.query('UPDATE villages SET phase = \'nuit\'');
+	await clientLoup.emitWithAck('chat:envoyer', { villageId: village, canal: 'loups', texte: 'Cette nuit, Alice' });
+
+	clientAlice.connect();
+	await new Promise((resolve) => clientAlice.once('connect', () => resolve(null)));
+	const etat = await clientAlice.emitWithAck('village:rejoindre', { villageId: village });
+	expect(etat).toEqual({
+		ok: true,
+		donnees: {
+			villageId: village,
+			phase: 'nuit',
+			moi: { role: 'villageois', vivant: true },
+			joueurs: [
+				{ pseudo: 'Loup', vivant: true, role: null },
+				{ pseudo: 'Alice', vivant: true, role: 'villageois' },
+				{ pseudo: 'Clara', vivant: false, role: 'voyante' },
+			],
+			messages: [{ id: 1, canal: 'village', auteur: 'Loup', texte: 'Alice est partie ?' }],
+		},
+	});
+});
+```
+
+그리고 자동 재연결은 진짜 연결 끊김으로 확인해요. 이 클라이언트는 `reconnection: false` 대신 `reconnectionDelay: 50`으로 만들고, `clientAlice.io.engine.close()`로 느닷없이 연결을 닫아요. 네트워크가 끊긴 것과 같은 상황이에요. `clientAlice.io`의 `reconnect` 이벤트가 오면, 테스트는 앨리스가 `village:rejoindre`를 다시 보낸 **뒤에야** 마을의 메시지가 도착하는지 확인해요.
+
+<Exercices partie={11} de={4} a={6}>
+
+<Exercice numero="11.4" titre="인증된 게이트웨이">
+파트 7의 토큰을 쓰는 연결 미들웨어를 `CommandesGateway`에 추가하세요. 테스트하세요. 토큰이 없으면 `Jeton manquant`("토큰 없음")와 함께 `connect_error`가, 위조된 토큰이면 `Jeton invalide ou expiré`("잘못되었거나 만료된 토큰")가 와야 해요. 그다음 `vendeur:suivre`가 더는 클라이언트를 믿지 않게 하세요. 판매자를 소유한 계정(연습 문제 7.14의 관계)이나 `admin`만 `vendeur:3` 룸에 들어갈 수 있어요. 다른 계정은 `{ ok: false, erreur: "Ce vendeur ne t'appartient pas" }`("이 판매자는 네 소유가 아님")를 받고, 그 뒤로 이 판매자의 `commande:creee`를 하나도 받지 않아요.
+</Exercice>
+
+<Exercice numero="11.5" titre="각자 자기 항목만">
+주문 하나에 두 판매자의 상품이 들어갈 수 있어요. `commande:creee`가 판매자마다 **자기 항목만** 보내게 하세요(경쟁자의 항목은 절대 안 돼요). `Commande`에 주문한 계정을 추가하고(`POST /api/commandes`에서 토큰으로 채우고, 마이그레이션도 작성하세요), 연결할 때 소켓마다 `compte:<id>` 룸에 들어가게 하고, `POST /api/commandes/:id/expedier`가 성공하면 구매자의 룸에 `commande:statut`를 `{ commandeId, statut }`과 함께 보내세요. 판매자가 둘인 주문으로 테스트하세요. 판매자는 각각 자기 항목만 받고, 구매자는 `commande:statut`를 받고, 다른 구매자는 아무것도 받지 않아야 해요(`onAny`로 확인하세요). 그다음 항목을 걸러 내는 코드를 지우세요. 테스트 중 하나가 실패해야 해요.
+</Exercice>
+
+<Exercice numero="11.6" titre="놓친 주문 따라잡기">
+이제 `vendeur:suivre`의 수신 확인이 판매자의 상품이 들어 있는 `en_attente`("대기 중") 주문의 목록을 그 판매자의 항목만 담아 반환해요. 놓친 내용을 따라잡는지 테스트하세요. 판매자가 연결을 끊고(`disconnect()`), 주문이 하나 들어오고, 판매자가 다시 연결해서(`connect()`) `vendeur:suivre`를 다시 보내면, 수신 확인에 그 주문이 있어야 해요. `client.io.engine.close()`와 `reconnectionDelay: 50`으로 진짜 연결 끊김도 테스트하세요. `reconnect` 이벤트 뒤에도, `vendeur:suivre`를 다시 보낸 다음에야 새 주문이 판매자에게 도착해야 해요.
+</Exercice>
+
+</Exercices>

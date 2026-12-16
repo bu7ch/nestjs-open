@@ -1,0 +1,113 @@
+---
+title: "d · Gestionar la configuración"
+description: ".env, ConfigService y validar las variables de entorno al arrancar."
+projet: loup-garou
+duree: 35
+prerequis: "Sección c (los pipes)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Desde la parte 3, `main.ts` lee `process.env.PORT` directamente. Funciona, pero nada indica qué variables de entorno espera tu aplicación, ni te avisa si falta alguna. `@nestjs/config` pone orden en todo esto.
+
+```bash
+npm install @nestjs/config
+```
+
+```bash title=".env"
+PORT=3000
+NOMBRE_MAX_VILLAGES=50
+```
+
+`ConfigModule.forRoot({ isGlobal: true })` lee este archivo al arrancar y hace que `ConfigService` se pueda inyectar en toda la aplicación:
+
+```ts title="src/app.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+
+@Module({
+	imports: [ConfigModule.forRoot({ isGlobal: true }), /* … */],
+})
+export class AppModule {}
+```
+
+```ts title="src/main.ts" {3,7,8}
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	app.useGlobalPipes(new ValidationPipe());
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+`ConfigService` también se inyecta en un servicio, exactamente como cualquier otro provider; ya no necesitas tocar `process.env` en ninguna parte de tu código:
+
+```ts title="src/villages/villages.service.ts" {3,6}
+@Injectable()
+export class VillagesService {
+	constructor(private readonly config: ConfigService) {}
+
+	creer(dto: CreerVillageDto) {
+		const maximum = this.config.get<number>('NOMBRE_MAX_VILLAGES');
+		// …
+	}
+}
+```
+
+## Validar las variables de entorno
+
+Un `.env` incompleto no avisa: falla más tarde, en el primer `undefined` inesperado, mucho después del arranque. La opción `validate` de `ConfigModule.forRoot` lo comprueba todo **antes**, con los decoradores de la sección b:
+
+```ts title="src/config/variables-environnement.ts"
+import { IsNumber, Min } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+
+class VariablesEnvironnement {
+	@IsNumber()
+	PORT: number = 3000;
+
+	@IsNumber()
+	@Min(1)
+	NOMBRE_MAX_VILLAGES: number;
+}
+
+export function validerEnvironnement(config: Record<string, unknown>) {
+	const validees = plainToInstance(VariablesEnvironnement, config, { enableImplicitConversion: true });
+	const erreurs = validateSync(validees, { skipMissingProperties: false });
+	if (erreurs.length > 0) throw new Error(erreurs.toString());
+	return validees;
+}
+```
+
+```ts title="src/app.module.ts" {2}
+ConfigModule.forRoot({ isGlobal: true, validate: validerEnvironnement }),
+```
+
+Quita `NOMBRE_MAX_VILLAGES` (número máximo de aldeas) del `.env` y el servidor se niega a arrancar, en lugar de arrancar con normalidad y fallar mucho más tarde, en plena petición.
+
+<Exercices partie={4} de={11} a={13}>
+
+<Exercice numero="4.11" titre="Un .env para la marketplace">
+Instala `@nestjs/config` y añade `ConfigModule.forRoot({ isGlobal: true })` a `AppModule`. Crea un `.env` con `PORT` y `NOMBRE_MAX_PRODUITS`. Haz que `main.ts` lea `PORT` mediante `ConfigService`, en lugar de leer `process.env.PORT` directamente.
+</Exercice>
+
+<Exercice numero="4.12" titre="Limitar la creación de productos">
+Inyecta `ConfigService` en `ProduitsService`. En el método que crea un producto, rechaza la creación (con `BadRequestException`) si el número de productos existentes ha alcanzado `NOMBRE_MAX_PRODUITS`. Comprueba con un valor pequeño (por ejemplo `1`) que la creación falla en cuanto se alcanza el límite: como tu marketplace ya contiene algunos productos, falla la siguiente creación, no la segunda.
+</Exercice>
+
+<Exercice numero="4.13" titre="Romper la validación a propósito">
+Añade `validerEnvironnement` (validar el entorno; está más arriba, pero con `NOMBRE_MAX_PRODUITS` en lugar de `NOMBRE_MAX_VILLAGES`) a `ConfigModule.forRoot`. Quita temporalmente `NOMBRE_MAX_PRODUITS` de tu `.env` y vuelve a arrancar el servidor: anota el mensaje de error exacto al arrancar. Vuelve a poner la variable para que la aplicación arranque con normalidad.
+</Exercice>
+
+</Exercices>

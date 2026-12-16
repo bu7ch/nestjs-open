@@ -30,7 +30,7 @@ Tant que tu n'as fait que des changements de la première moitié du tableau, tu
 
 ## Trois façons d'indiquer la version
 
-NestJS en propose trois : dans l'**URL** (`/v2/api/villages`), dans un **en-tête** (`X-API-Version: 2`), ou dans le **type de média** (`Accept: application/json;v=2`). On retient l'URL : elle est visible partout (journaux, navigateur, documentation) et un lien la contient en entier. Les deux autres ont des pièges qu'on a mesurés, plus bas.
+NestJS en propose trois : dans l'**URL** (`/v2/api/villages`), dans un **en-tête** (`X-API-Version: 2`), ou dans le **type de média** (`Accept: application/json;v=2`). On retient l'URL : elle est visible partout (journaux, navigateur, documentation) et un lien la contient en entier. L'en-tête, lui, a un piège qu'on a mesuré, plus bas.
 
 Un point de départ sensible : les clients actuels appellent `/api/villages`, **sans** version. Ils ne doivent rien avoir à changer. On active donc le versionnement avec `VERSION_NEUTRAL` comme version par défaut :
 

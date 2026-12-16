@@ -12,7 +12,7 @@ sidebar:
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
 
-Tant que ton controller est directement déclaré dans `AppModule`, tout ton code fini par s'y entasser. Un **module par domaine** évite ça : `VillagesModule` regroupe tout ce qui concerne les villages, et `AppModule` se contente de l'importer.
+Tant que ton controller est directement déclaré dans `AppModule`, tout ton code finit par s'y entasser. Un **module par domaine** évite ça : `VillagesModule` regroupe tout ce qui concerne les villages, et `AppModule` se contente de l'importer.
 
 ```ts title="src/villages/villages.module.ts"
 import { Module } from '@nestjs/common';

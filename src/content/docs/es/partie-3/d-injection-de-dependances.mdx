@@ -1,0 +1,125 @@
+---
+title: "d · La inyección de dependencias"
+description: "Sacar la lógica del controlador con un servicio e inyectarlo mediante el constructor."
+projet: loup-garou
+duree: 45
+prerequis: "Sección c (los módulos)."
+exercices: 4
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Hasta ahora, `VillagesController` lo hace todo: guarda los datos *y* responde a las peticiones. Un **servicio** separa ambas cosas: la lógica (y los datos) viven en una clase `@Injectable()`, que el controlador recibe ya lista a través de su constructor.
+
+```ts title="src/villages/villages.service.ts"
+import { Injectable, NotFoundException } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Injectable()
+export class VillagesService {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+
+	trouverUn(id: string): Village {
+		const village = this.villages.find((v) => v.id === id);
+		if (!village) throw new NotFoundException('Village introuvable');
+		return village;
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {4,5}
+import { Controller, Get, Param } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Get()
+	trouverTous() {
+		return this.villagesService.trouverTous();
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id') id: string) {
+		return this.villagesService.trouverUn(id);
+	}
+}
+```
+
+Es el mismo atajo de constructor que en la parte 1: `private readonly villagesService: VillagesService` declara la propiedad *y* la asigna. Pero ¿quién llama a `new VillagesController(new VillagesService())`? Tú no: lo hace NestJS. Eso es la **inyección de dependencias**: declaras en el constructor lo que tu clase necesita, y el framework se encarga de construirlo y de proporcionarlo. Registra el servicio en los `providers` de `VillagesModule`:
+
+```ts title="src/villages/villages.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+Por defecto, NestJS crea **una única instancia** de un servicio para toda la aplicación (se dice que es *singleton*): su estado se conserva de una petición a otra. Por eso, un `push` en `this.villages` durante una petición será visible en la siguiente.
+
+## Un servicio puede inyectar otro
+
+Un servicio se inyecta en otro exactamente igual que en un controlador: mediante el constructor. Pero si vive en *otro* módulo, ese módulo tiene que **exportarlo** y el tuyo tiene que **importar** ese módulo:
+
+```ts title="src/categories/categories.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from '../villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule], // para acceder a un provider exportado por VillagesModule
+	controllers: [/* … */],
+	providers: [/* … */],
+})
+export class CategoriesModule {}
+```
+
+```ts title="src/villages/villages.module.ts" {7}
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+	exports: [VillagesService], // si no, es invisible fuera de este módulo
+})
+export class VillagesModule {}
+```
+
+Si olvidas cualquiera de los dos, NestJS se niega a arrancar: te dirá con precisión qué provider no encuentra y en qué módulo lo buscaba.
+
+<Exercices partie={3} de={9} a={12}>
+
+<Exercice numero="3.9" titre="Un servicio para los productos">
+Genera `ProduitsService` (`npx nest g service produits`). Mueve a él el array y la lógica de `ProduitsController` (sección b), y luego inyecta el servicio en el controlador para que lo use. `GET /api/produits` y `GET /api/produits/:id` deben seguir funcionando exactamente igual.
+</Exercice>
+
+<Exercice numero="3.10" titre="Crear un producto y comprobar que se conserva">
+Añade un método `creer` (crear) al servicio y, en el controlador, una ruta `POST /api/produits` que lo llame, con un código de estado `201`. Crea un producto y comprueba con `GET /api/produits` que aparece: es la prueba de que el servicio siguió siendo el mismo entre las dos peticiones.
+</Exercice>
+
+<Exercice numero="3.11" titre="Un servicio que usa otro">
+En `ProduitsService`, añade un método `categories()` que devuelva la lista de categorías presentes en los productos, sin duplicados (pista: `[...new Set(...)]`). Exporta `ProduitsService` desde `ProduitsModule`. Crea un `CategoriesService` en el módulo del ejercicio 3.8 y haz que lo inyecte y lo use para que `GET /api/categories` devuelva ahora esta lista calculada, en lugar del array fijo del principio.
+</Exercice>
+
+<Exercice numero="3.12" titre="Romper la inyección a propósito">
+Quita temporalmente `ProduitsService` de los `exports` de `ProduitsModule` (deja el resto sin cambios) y vuelve a arrancar el servidor. Anota el mensaje de error exacto que NestJS muestra al arrancar: indica el servicio que falta y el módulo que lo buscaba. Vuelve a poner el export para que la aplicación arranque con normalidad.
+</Exercice>
+
+</Exercices>

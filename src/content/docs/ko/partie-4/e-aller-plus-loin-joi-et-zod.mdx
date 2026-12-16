@@ -1,0 +1,122 @@
+---
+title: "e · 더 알아보기: Joi와 Zod"
+description: "class-validator의 대안 두 가지를 살펴보고 각각의 자리를 이해하기."
+duree: 30
+prerequis: "섹션 d (설정 관리하기). 보너스 섹션이라 이후 강좌를 따라가는 데 꼭 필요하지는 않아요."
+exercices: 3
+bonus: true
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+JavaScript의 검증 라이브러리가 `class-validator`만 있는 것은 아니에요. 이 섹션에서는 널리 쓰이는 다른 두 라이브러리를 만나 봐요. 이쪽으로 갈아타자는 것이 아니라, 다른 프로젝트에서 마주쳤을 때 알아볼 수 있게 하려는 거예요.
+
+## Joi: 클래스 없는 스키마
+
+**Joi**는 클래스에 데코레이터를 붙이는 대신, 객체로 기대하는 모양을 설명해요. 이런 설명을 스키마(schema)라고 해요. **환경 변수**를 검증할 때 가장 많이 쓰이는 도구예요. `@nestjs/config`에는 전용 옵션인 `validationSchema`까지 있어요. 섹션 d에서 `class-validator`로 직접 작성한 것과 똑같은 일을 해요.
+
+```bash
+npm install joi
+```
+
+```ts title="src/app.module.ts" {3,8-11}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import Joi from 'joi';
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({
+			isGlobal: true,
+			validationSchema: Joi.object({
+				PORT: Joi.number().default(3000),
+				NOMBRE_MAX_PRODUITS: Joi.number().required(),
+			}),
+		}),
+	],
+})
+export class AppModule {}
+```
+
+`.env`에서 `NOMBRE_MAX_PRODUITS`("최대 상품 수")를 빼면 섹션 d와 같은 종류의 오류가 표현만 다르게 나와요. `Config validation error: NOMBRE_MAX_PRODUITS: "NOMBRE_MAX_PRODUITS" is required`라고요.
+
+## Zod: TypeScript를 위해 설계된 스키마
+
+**Zod**도 객체로 모양을 설명해요. 하지만 스키마에서 TypeScript 타입을 바로 **추론**해요. 클래스와 데코레이터처럼 둘을 따로 쓸 필요가 없어요.
+
+```bash
+npm install zod
+```
+
+```ts title="src/produits/dto/creer-produit.schema.ts"
+import { z } from 'zod';
+
+export const creerProduitSchema = z.object({
+	nom: z.string().min(1),
+	prix: z.number().min(0),
+	categorie: z.enum(['arme', 'armure', 'potion']),
+});
+
+export type CreerProduitDto = z.infer<typeof creerProduitSchema>;
+```
+
+`CreerProduitDto`의 모양은 어디에도 직접 적혀 있지 않아요. `z.infer<typeof creerProduitSchema>`가 스키마에서 추론해 내요. 스키마를 바꾸면 타입도 저절로 따라 바뀌어서, 둘이 어긋날 수가 없어요.
+
+`class-validator`와 달리 NestJS에는 Zod용 내장 기능이 없어요. 섹션 c에서 만든 것 같은 파이프가 필요해요.
+
+```ts title="src/common/zod-validation.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+import type { ZodType } from 'zod';
+
+@Injectable()
+export class ZodValidationPipe implements PipeTransform {
+	constructor(private readonly schema: ZodType) {}
+
+	transform(valeur: unknown) {
+		const resultat = this.schema.safeParse(valeur);
+		if (!resultat.success) {
+			throw new BadRequestException(resultat.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
+		}
+		return resultat.data;
+	}
+}
+```
+
+```ts title="src/produits/produits.controller.ts" {2}
+@Post()
+creer(@Body(new ZodValidationPipe(creerProduitSchema)) dto: CreerProduitDto) {
+	return this.produitsService.creer(dto);
+}
+```
+
+`safeParse`는 예외를 절대 던지지 않아요. `{ success: true, data }`나 `{ success: false, error }`를 반환하고, 어떻게 처리할지는 직접 정해요. 여기서는 잘못된 필드를 하나하나 알려 주는 `BadRequestException`을 던져요.
+
+## 그럼 무엇을 고를까?
+
+| | class-validator | Joi | Zod |
+|---|---|---|---|
+| 스타일 | 클래스에 붙이는 데코레이터 | 스키마(객체) | 스키마(객체) |
+| TypeScript 타입 | 클래스가 **곧** 타입 | 따로 작성 | 스키마에서 추론 |
+| NestJS 통합 | 내장(`ValidationPipe`) | 설정용으로 내장(`validationSchema`) | 없음, 파이프를 직접 작성 |
+| 가장 많이 쓰는 곳 | NestJS API의 DTO | 환경 변수 | NestJS 생태계 밖의 DTO |
+
+잘못된 선택은 없어요. 팀마다 익숙한 도구가 다를 뿐이에요. 강좌에서는 NestJS와 가장 잘 통합되는 `class-validator`를 계속 써요. 무엇보다 이것만은 기억하세요. **어떤 라이브러리를 쓰든 입력 검증은 절대 빼놓을 수 없어요**.
+
+<Exercices partie={4} de={14} a={16}>
+
+<Exercice numero="4.14" titre="Joi로 환경 변수 검증하기">
+`validerEnvironnement`(섹션 d)를 같은 일을 하는 Joi 스키마로 바꾸고 `validationSchema`에 넘기세요. 모든 값이 있는 `.env`로는 여전히 정상적으로 시작하는지, `NOMBRE_MAX_PRODUITS`가 없는 `.env`로는 그 이름이 담긴 메시지를 보여 주며 시작을 거부하는지 확인하세요.
+</Exercice>
+
+<Exercice numero="4.15" titre="상품용 Zod 스키마">
+`zod`를 설치하세요. `nom`, `prix`, `categorie`(`z.enum`으로 정해진 목록 중 하나의 값)가 있는 `creerProduitSchema`를 작성하세요. `z.infer`로 추론한 타입을 내보내세요.
+</Exercice>
+
+<Exercice numero="4.16" titre="Zod 파이프">
+위에 나온 `ZodValidationPipe`를 작성하세요. `class-validator` 대신 이 파이프를 앞의 연습 문제에서 만든 스키마와 함께 `POST /api/produits`에 적용하세요. 잘못된 상품은 자세한 설명이 담긴 `400`으로 실패하고, 올바른 상품은 정상적으로 만들어지는지 확인하세요.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,173 @@
+---
+title: "c · E2E 테스트"
+description: "Supertest로 테스트 안에서 애플리케이션에 진짜 HTTP 요청 보내기."
+projet: loup-garou
+duree: 50
+prerequis: "섹션 b (테스트 모듈과 테스트 더블)."
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+단위 테스트는 부품을 하나씩 따로 확인해요. 하지만 API에는 **라우팅**, **검증 파이프**, **상태 코드**, JSON 변환도 있어요. HTTP 요청이 애플리케이션을 통과하지 않는 한 이런 것은 전혀 테스트되지 않아요. **E2E 테스트**(*end-to-end*, 끝에서 끝까지)는 진짜 모듈로 애플리케이션을 실제로 시작하고 요청을 보내요. 요청부터 응답까지, 테스트 더블 없이요.
+
+이때 쓰는 도구가 **Supertest**예요. 애플리케이션을 포트에 띄우지 않아도 요청을 보내고 응답을 돌려받을 수 있어요. 생성된 프로젝트에는 이미 설치되어 있어요.
+
+시험해 볼 수 있도록 늑대인간 게임 엔진에 역할을 배정하는 라우트를 추가할게요.
+
+```ts title="src/moteur/distribuer-roles.dto.ts"
+import { ArrayMinSize, IsArray, IsString } from 'class-validator';
+
+export class DistribuerRolesDto {
+	@IsArray()
+	@ArrayMinSize(4)
+	@IsString({ each: true })
+	pseudos: string[];
+}
+```
+
+```ts title="src/moteur/moteur.controller.ts"
+import { Body, Controller, Post } from '@nestjs/common';
+import { DistribuerRolesDto } from './distribuer-roles.dto.js';
+import { MoteurService } from './moteur.service.js';
+
+@Controller('api/moteur')
+export class MoteurController {
+	constructor(private readonly moteur: MoteurService) {}
+
+	@Post('distribution')
+	distribuer(@Body() dto: DistribuerRolesDto) {
+		return this.moteur.distribuerRoles(dto.pseudos);
+	}
+}
+```
+
+`@ArrayMinSize(4)`는 처음 보는 `class-validator` 데코레이터예요. 엔진의 규칙과 똑같이 배열에 요소가 네 개 이상 있어야 해요. 모듈(`MoteurModule`)은 평소처럼 컨트롤러와 서비스를 선언해요.
+
+## 첫 E2E 테스트
+
+E2E 테스트는 `test/` 폴더에 두고, 이름 끝에 `.e2e-spec.ts`를 붙이고, 전용 명령어로 실행해요.
+
+```bash
+npm run test:e2e
+```
+
+생성된 프로젝트에는 Vitest 설정이 **두 개** 있어요. 하나는 `*.spec.ts`용(`npm test`), 다른 하나는 `*.e2e-spec.ts`용(`npm run test:e2e`)이에요. E2E 테스트는 더 느려서 따로 실행해요.
+
+```ts title="test/moteur.e2e-spec.ts" {11,12,13,14,22,23,24,25}
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { configurerApp } from '../src/configurer-app.js';
+import { MoteurModule } from '../src/moteur/moteur.module.js';
+
+describe('Moteur (e2e)', () => {
+	let app: INestApplication;
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [MoteurModule] }).compile();
+		app = module.createNestApplication();
+		configurerApp(app);
+		await app.init();
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('POST /api/moteur/distribution distribue les rôles', async () => {
+		const reponse = await request(app.getHttpServer())
+			.post('/api/moteur/distribution')
+			.send({ pseudos: ['a', 'b', 'c', 'd'] })
+			.expect(201);
+
+		expect(reponse.body).toHaveLength(4);
+		expect(reponse.body.filter((j: { role: string }) => j.role === 'loup-garou')).toHaveLength(1);
+	});
+});
+```
+
+- 11~14번째 줄은 `MoteurModule`로 **진짜** NestJS **애플리케이션**을 만들어요(이번에는 테스트 더블이 없어요). 애플리케이션 전체를 테스트하려면 `AppModule`을 가져오면 돼요. 여기서는 모듈 하나면 충분하고 테스트도 더 빨리 시작돼요. `afterAll`은 애플리케이션을 닫아 테스트가 깔끔하게 끝나게 해요.
+- 생성된 프로젝트는 테스트마다 애플리케이션을 다시 만들지만(`beforeEach`), 여기서는 파일마다 한 번만 만들어요(`beforeAll`). 더 빠르고, 테스트가 애플리케이션의 상태를 바꾸지 않는 한 안전해요.
+- 22~25번째 줄은 Supertest 요청이에요. `.post(url)`, `.send(corps)`("본문"), 그다음 **상태 코드**를 확인하는 `.expect(201)`이 이어져요(NestJS에서 `POST`는 기본으로 `201`을 응답해요). 응답은 JSON에서 이미 변환되어 `reponse.body`("응답")에 들어 있어요.
+
+## 오류도 테스트해요
+
+API는 무엇을 돌려주는지만큼이나 무엇을 거부하는지로도 평가받아요. 거부하는 경우를 두 개 추가하세요.
+
+```ts
+it('refuse moins de 4 joueurs avec un 400', async () => {
+	const reponse = await request(app.getHttpServer())
+		.post('/api/moteur/distribution')
+		.send({ pseudos: ['a', 'b'] })
+		.expect(400);
+
+	expect(reponse.body.message).toContain('pseudos must contain at least 4 elements');
+});
+
+it('refuse un champ en trop', async () => {
+	const reponse = await request(app.getHttpServer())
+		.post('/api/moteur/distribution')
+		.send({ pseudos: ['a', 'b', 'c', 'd'], triche: true })
+		.expect(400);
+
+	expect(reponse.body.message).toContain('property triche should not exist');
+});
+```
+
+## 함정: `main.ts`는 실행되지 않아요
+
+이 테스트는 `configurerApp(app)`("앱 설정하기")을 호출해요. 바로 아래에서 작성할 함수인데, 함정 하나 때문에 필요해요. 파트 4에서 `main.ts`에 `app.useGlobalPipes(new ValidationPipe(...))`를 추가했어요. 그런데 테스트는 `main.ts`를 전혀 거치지 않고 **자기만의 애플리케이션**을 만들어요. 그 애플리케이션에는 `ValidationPipe`가 없어요. 테스트에서 `configurerApp(app)` 호출을 지우면 마지막 두 테스트가 실패해요.
+
+```text
+Error: expected 400 "Bad Request", got 500 "Internal Server Error"
+Error: expected 400 "Bad Request", got 201 "Created"
+```
+
+검증이 없으니 너무 짧은 본문이 엔진까지 들어가고, 엔진이 자체 오류를 던져요(`500`). 남는 필드는 아무 말 없이 통과하고요. 테스트가 더 이상 프로덕션에서 돌아가는 모습 그대로의 애플리케이션을 테스트하지 않아요. 테스트가 거짓말을 하는 셈이에요.
+
+해결책은 애플리케이션의 모든 설정을 **함수 하나**에 모으고, `main.ts`와 테스트에서 똑같이 호출하는 거예요.
+
+```ts title="src/configurer-app.ts"
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+
+export function configurerApp(app: INestApplication) {
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+}
+```
+
+```ts title="src/main.ts" {4,8}
+import { NestFactory } from '@nestjs/core';
+import { ConfigService } from '@nestjs/config';
+import { AppModule } from './app.module.js';
+import { configurerApp } from './configurer-app.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	configurerApp(app);
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+이제 애플리케이션에 더하는 모든 것(예외 필터, 전역 접두사…)은 `configurerApp`에 넣어요. 그러면 테스트에도 자동으로 반영돼요.
+
+<Exercices partie={6} de={9} a={11}>
+
+<Exercice numero="6.9" titre="가격 라우트">
+`{ "prixUnitaire": 100, "quantite": 10 }`을 받아 `{ "total": 900 }`을 돌려주는 `POST /api/prix/total`을 추가하고, 섹션 a의 `PrixService`를 활용하세요. DTO는 `prixUnitaire`("단가", 0 이상의 숫자)와 `quantite`("수량", 1 이상의 정수)를 검증해요. Supertest로 E2E 테스트를 작성하세요. 일반적인 경우, 수량 0이 `400`으로 거부되는 경우, 남는 필드가 거부되는 경우예요.
+</Exercice>
+
+<Exercice numero="6.10" titre="일부러 파이프 없이 테스트하기">
+테스트에서 `configurerApp(app)`을 지우세요(아직 함수로 빼내지 않았다면 테스트에서 `ValidationPipe`를 켜지 마세요). 기대한 `400` 대신 나온 상태 코드를 적고, 이유를 한 문장으로 설명하세요. 설정을 되돌려 놓으세요.
+</Exercice>
+
+<Exercice numero="6.11" titre="앱과 테스트가 함께 쓰는 하나의 설정">
+`configurerApp`을 `src/configurer-app.ts`로 빼내고, `main.ts`**와** 테스트에서 모두 호출하세요. 실행 중인 서버가 여전히 수량 0을 거부하는지 `curl`로 확인하고, `npm run test:e2e`가 통과하는지도 확인하세요. 마지막으로 `configurerApp`에 전역 접두사 `app.setGlobalPrefix('v1')`을 추가하세요. 테스트가 `404`로 실패해요. 테스트의 URL을 어떻게 바꿔야 할까요? 그리고 `main.ts`는 왜 하나도 고칠 필요가 없을까요? 이 접두사를 그대로 두면 다음 파트들의 테스트에도 접두사를 넣어야 해요. 연습 문제를 마친 뒤에는 지워도 돼요.
+</Exercice>
+
+</Exercices>

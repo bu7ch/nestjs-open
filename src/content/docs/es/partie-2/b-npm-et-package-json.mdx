@@ -1,0 +1,90 @@
+---
+title: "b · npm y package.json"
+description: "Convertir una carpeta de scripts en un proyecto de verdad: package.json, dependencias, scripts de npm."
+duree: 30
+prerequis: "Sección a (el módulo http)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Hasta ahora has ejecutado archivos sueltos con `node fichier.js`. Un proyecto de verdad necesita un **`package.json`**: describe el proyecto, sus dependencias y cómo arrancarlo.
+
+## Crear un package.json
+
+```bash
+npm init -y
+```
+
+Esto crea un `package.json` con valores por defecto. Añádele `"type": "module"` para poder escribir `import`/`export` en simples archivos `.js`; sin eso, haría falta la extensión `.mjs`, como en la parte 1.
+
+```json title="package.json" {2}
+{
+  "name": "mon-projet",
+  "type": "module",
+  "version": "1.0.0"
+}
+```
+
+## Dependencias
+
+`npm install <paquet>` (paquete) descarga una librería en `node_modules/` y la añade al `package.json`, en `dependencies`: el código que tu aplicación necesita para funcionar.
+
+```bash
+npm install express
+```
+
+```json title="package.json"
+{
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+```
+
+El `^` permite que npm instale una versión más reciente **mientras no cambie el primer número** (aquí, `4.x.x`, nunca `5.0.0`): ese primer número aumenta cuando una librería cambia algo que rompe la compatibilidad. Con `npm install --save-dev <paquet>`, la dependencia va en cambio a `devDependencies`: lo que usas solo durante el desarrollo (como `typescript`, en la parte 1), nunca cuando el código ya se está ejecutando.
+
+`node_modules/` no se incluye en los commits: un `.gitignore` lo excluye. `package-lock.json`, en cambio, sí se incluye: fija la versión exacta de cada dependencia (y de las dependencias de estas), para que otra persona que instale tu proyecto obtenga exactamente las mismas versiones que tú.
+
+## Los scripts de npm
+
+La sección `scripts` del `package.json` da nombre a comandos que se lanzan con `npm run <nom>` (nombre):
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js"
+  }
+}
+```
+
+`npm start` es un atajo de `npm run start`. Solo unos pocos nombres tienen ese atajo (`start`, `test`, `stop` y `restart`): los demás scripts se ejecutan con `npm run`. Para desarrollar, `node --watch` (integrado en Node, nada que instalar) reinicia el servidor cada vez que modificas un archivo:
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js",
+    "dev": "node --watch serveur.js"
+  }
+}
+```
+
+<Exercices partie={2} de={5} a={7}>
+
+<Exercice numero="2.5" titre="Inicializar un proyecto">
+Crea una carpeta, ejecuta `npm init -y` y añade `"type": "module"`. Mueve a ella tu `serveur.mjs` de la sección a (renómbralo a `serveur.js`, sin la `m`, ahora que `"type": "module"` se encarga de eso). Añade un script `"start": "node serveur.js"` y lánzalo con `npm start`.
+</Exercice>
+
+<Exercice numero="2.6" titre="Leer números de versión">
+Un `package.json` contiene estas tres dependencias: `"express": "^4.18.2"`, `"chalk": "~5.3.0"`, `"dotenv": "16.4.5"`. Para cada una, responde: ¿puede `npm install` instalar en su lugar la versión siguiente?
+¿`express` en `4.19.0`? ¿`express` en `5.0.0`? ¿`chalk` en `5.3.5`? ¿`chalk` en `5.4.0`? ¿`dotenv` en `16.4.6`? (Pista: `~` solo permite los parches, el último número; una versión sin `^` ni `~` solo permite esa, exactamente.)
+</Exercice>
+
+<Exercice numero="2.7" titre="Un script de desarrollo">
+Retoma el proyecto del ejercicio 2.5. Añade un script `"dev": "node --watch serveur.js"`. Lanza `npm run dev`, modifica el mensaje que devuelve el servidor mientras está en marcha, guarda y comprueba que se reinicia solo.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,80 @@
+---
+title: "e · Testdaten"
+description: "Ein Skript, das die Datenbank mit bekannten Daten füllt und das du beliebig oft neu ausführen kannst."
+projet: loup-garou
+duree: 40
+prerequis: "Abschnitt d (Migrationen)."
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Eine frisch migrierte Datenbank ist leer. Zum Entwickeln, um eine Route zu testen oder deine Arbeit zu zeigen, brauchst du bekannte, immer gleiche Daten, die mit einem Befehl da sind – nicht zehn `POST`-Anfragen, die du jedes Mal von Hand eintippst. Dafür gibt es ein Skript für **Testdaten** (auf Englisch *seed*).
+
+Dieses Skript braucht keinen HTTP-Server: Es braucht nur deine Datenbank und deine Entities. Mit `createApplicationContext` kannst du die NestJS-Anwendung starten, **ohne** dass sie an einem Port lauscht: Die Module werden aufgebaut, die Dependency Injection funktioniert, die Verbindung zur Datenbank steht – aber es wird keine Route bereitgestellt.
+
+```ts title="src/seed.ts" {8-10,12,13,15}
+import { NestFactory } from '@nestjs/core';
+import { DataSource } from 'typeorm';
+import { AppModule } from './app.module.js';
+import { Utilisateur } from './utilisateurs/utilisateur.entity.js';
+import { Village } from './villages/village.entity.js';
+import { Participation } from './villages/participation.entity.js';
+
+if (process.env.NODE_ENV === 'production') {
+	throw new Error('Ce script efface les tables : interdit en production.');
+}
+
+const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error'] });
+const dataSource = app.get(DataSource);
+
+await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+
+const [louve, chasseur, voyante] = await dataSource.getRepository(Utilisateur).save([
+	{ pseudo: 'LouveGrise' },
+	{ pseudo: 'Chasseur42' },
+	{ pseudo: 'Voyante7' },
+]);
+const village = await dataSource.getRepository(Village).save({ nom: 'Lune Rousse' });
+await dataSource.getRepository(Participation).save([
+	{ village, utilisateur: louve, role: 'loup-garou' },
+	{ village, utilisateur: chasseur, role: 'chasseur' },
+	{ village, utilisateur: voyante, role: 'voyante' },
+]);
+
+console.log('3 utilisateurs, 1 village, 3 participations créés.');
+await app.close();
+```
+
+Ein paar Punkte sind bemerkenswert:
+
+- `app.get(DataSource)` holt die Verbindung, und `dataSource.getRepository(Utilisateur)` gibt dir dasselbe Repository wie `@InjectRepository` – ohne Umweg über einen Service. `save` akzeptiert ein **Array**: Es schreibt alle Zeilen auf einmal und gibt sie dir mit ihrer `id` zurück, und das Destructuring (Teil 1) legt sie in `louve`, `chasseur` und `voyante` ab.
+- Die Teilnahmen erhalten **Objekte** (`village`, `utilisateur`), wie in Abschnitt c: TypeORM leitet daraus die Fremdschlüssel ab.
+- `TRUNCATE … RESTART IDENTITY` leert die Tabellen **und** setzt die `id`-Zähler auf 1 zurück. Alle verknüpften Tabellen werden mit demselben Befehl geleert, sodass du dich nicht um die Reihenfolge der Fremdschlüssel kümmern musst.
+
+Dieser letzte Punkt macht das Skript **idempotent**: Ob du es zehnmal oder einmal ausführst, das Ergebnis ist genau dasselbe, eine Datenbank mit 3 Benutzern, 1 Dorf und 3 Teilnahmen. Ohne das `TRUNCATE` käme bei jeder Ausführung ein neues Dorf mit neuen Spielern dazu, und die `id`-Werte würden immer weiter wandern. Ein Testdaten-Skript, das du ohne Nachdenken neu starten kannst, ist eines, das du auch benutzen wirst.
+
+Das Skript ist aber auch **zerstörerisch**: `TRUNCATE` löscht alles, ohne Weg zurück. Daher die Absicherung am Anfang der Datei, die die Ausführung verweigert, wenn `NODE_ENV` den Wert `production` hat. Auf eine produktive Datenbank darf dieses Skript nie losgelassen werden, auch nicht aus Versehen.
+
+Binde es an ein `npm`-Skript an, das vorher das Projekt baut (wie bei den Migrationen):
+
+```json title="package.json"
+"seed": "nest build && node dist/seed.js"
+```
+
+Der Arbeitsablauf ist jetzt: `npm run migration:run`, um die Tabellen anzulegen, dann `npm run seed`, um sie zu füllen. Ist die Datenbank gefüllt, gibt `GET /api/villages/1` das Dorf mit seinen drei Teilnahmen zurück – Teil 6 verwendet diese Daten wieder, um deine API zu testen.
+
+<Exercices partie={5} de={17} a={18}>
+
+<Exercice numero="5.17" titre="Produkte für den Marktplatz">
+Schreibe `src/seed.ts`: zwei Verkäufer, vier auf sie verteilte Produkte mit je zwei oder drei Varianten und eine Bestellung mit ein paar Positionen. Füge der `package.json` das Skript `seed` hinzu, führe es aus und prüfe das Ergebnis mit `GET /api/vendeurs/1`, `GET /api/produits/1` und `GET /api/commandes/1`.
+</Exercice>
+
+<Exercice numero="5.18" titre="Ein Skript, das du wiederholen kannst">
+Mach dein Skript idempotent, mit einem `TRUNCATE … RESTART IDENTITY` über die fünf Tabellen (`lignes_commande`, `commandes`, `variantes`, `produits`, `vendeurs`). Führe es zweimal hintereinander aus und vergleiche mit `psql` die Zeilenzahl jeder Tabelle: Sie muss gleich sein, und die `id`-Werte müssen wieder bei 1 beginnen. Füge die Absicherung `NODE_ENV === 'production'` hinzu und prüfe dann mit `NODE_ENV=production node dist/seed.js`, dass es die Ausführung verweigert, ohne die Datenbank anzufassen.
+</Exercice>
+
+</Exercices>

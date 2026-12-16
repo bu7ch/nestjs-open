@@ -1,0 +1,137 @@
+---
+title: "a · 비밀번호 해싱하기"
+description: "비밀번호는 절대 저장하지 않아요. argon2로 계산한 해시값만 저장해요."
+projet: loup-garou
+duree: 45
+prerequis: "파트 6 완료(특히 섹션 a, b)."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+플레이어가 다시 로그인할 수 있으려면 서버가 비밀번호를 확인할 수 있어야 해요. 가장 먼저 떠오르는 방법은 비밀번호를 데이터베이스에 저장해 두고 비교하는 것인데, 이게 최악의 방법이에요. 데이터베이스가 유출되는 날(허술하게 보관한 백업, 보안 취약점, 나쁜 마음을 먹은 직원) **모든** 비밀번호가 그대로 읽히거든요. 게다가 많은 사람이 어디서나 같은 비밀번호를 쓰기 때문에, 피해는 여러분의 애플리케이션을 훌쩍 넘어서 퍼져요.
+
+그래서 비밀번호 자체는 절대 저장하지 않고 **해시값**만 저장해요. 해시값은 **해시** 함수의 결과예요. 해시 함수는 어떤 입력이든 고정된 길이의 문자열로 바꾸고, 한 방향으로만 작동해요. 해시값에서 비밀번호를 되찾을 수는 없어요. 로그인할 때 플레이어가 입력한 값을 해시해서 두 해시값을 비교할 수 있을 뿐이에요.
+
+해싱을 **암호화**와 혼동하지 마세요. 암호화된 텍스트는 맞는 키가 있으면 복호화할 수 있지만, 해시값은 되돌릴 수 없어요.
+
+## 비밀번호를 위한 해시 함수
+
+아무 해시 함수나 쓰면 안 돼요. 파일이 손상되지 않았는지 확인하는 함수(예: SHA-256)는 **빠르게** 설계되었는데, 이것이 바로 공격자가 원하는 점이에요. 훔친 데이터베이스만 있으면 초당 수백만 개의 비밀번호를 시험해 볼 수 있으니까요. **비밀번호용** 해시 함수는 일부러 느리고 메모리를 많이 써요. 그리고 비밀번호마다 무작위 **솔트**(salt)를 더해서, 두 계정의 비밀번호가 같아도 해시값은 달라지게 해요.
+
+오늘날 권장하는 선택은 **argon2**예요(그중에서도 `argon2id` 변형).
+
+```bash
+npm install argon2
+```
+
+:::note[npm이 보여 주는 경고]
+설치할 때 npm이 `argon2`의 설치 스크립트에 관한 경고(`allow-scripts`)를 표시할 수 있어요. 그래도 패키지는 잘 작동해요. 아래 스크립트로 확인할 수 있어요.
+:::
+
+프로젝트 밖의 별도 파일에서 시험해 보세요.
+
+```js title="hachage.mjs"
+import argon2 from 'argon2';
+
+const h1 = await argon2.hash('MotDePasse!42');
+const h2 = await argon2.hash('MotDePasse!42');
+
+console.log(h1);
+console.log(h1 === h2);
+console.log(await argon2.verify(h1, 'MotDePasse!42'));
+console.log(await argon2.verify(h1, 'autre'));
+```
+
+```text
+$argon2id$v=19$m=65536,p=4,t=3$/QW9H+KJ3RF7ugyyvcPYrA$3Av2QFyS8OeN9Ay2OagG7O2NEMtGGGpXfxgF9XrjvHI
+false
+true
+false
+```
+
+- **같은** 비밀번호를 두 번 해시하면 **서로 다른 해시값 두 개**가 나와요(`false`). 무작위 솔트 때문이에요.
+- `verify(empreinte, motDePasse)`(해시값, 비밀번호)는 `true` 또는 `false`를 반환해요. 솔트를 따로 보관할 필요는 없어요. 해시값 안에 들어 있거든요.
+- 해시값은 필요한 것이 모두 담긴 하나의 문자열이에요. `argon2id`(변형), `m=65536`(사용하는 메모리, 킬로바이트 단위로 64 MB), `t=3`(반복 횟수), `p=4`(병렬 처리 수), 그다음에 솔트, 마지막으로 해시값 자체가 와요. 매개변수가 문자열 안에 있으니, 나중에 설정을 더 강하게 바꿔도 예전 해시값이 망가지지 않아요.
+- 해싱에는 약 30밀리초가 걸려요. 로그인하는 플레이어는 느끼지 못하지만, 수백만 개를 시험하려는 사람에게는 엄청난 비용이에요.
+
+`bcrypt`도 흔히 쓰는 선택이에요. 더 오래됐지만 아이디어는 같아요. 다만 알아 둬야 할 한계가 있어요. **72바이트를 넘는 부분은 모두 무시해요.** 72번째 문자 뒤만 다른 두 비밀번호는 같은 해시값이 돼요. 실제로 확인해 보니, 72자 비밀번호 뒤에 `DIFFERENT`를 붙인 것도 원래 비밀번호 대신 통과했어요. Argon2에는 이런 결함이 없어요.
+
+## 엔티티에서
+
+해시값은 파트 5에서 만든 `Utilisateur`(사용자) 엔티티의 컬럼에 들어가요. 이 엔티티에 역할도 추가해요.
+
+```ts title="src/utilisateurs/utilisateur.entity.ts" {10,13}
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+export type Role = 'joueur' | 'admin';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	pseudo: string;
+
+	@Column({ select: false })
+	motDePasseHache: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: Role;
+}
+```
+
+- `unique: true`(10번째 줄): 두 계정이 같은 닉네임을 가질 수 없어요. 이것을 보장하는 것은 여러분의 코드가 아니라 데이터베이스예요. 섹션 b에서 다시 다뤄요.
+- `select: false`(13번째 줄): TypeORM은 기본적으로 이 컬럼을 **불러오지 않아요**. `find()`나 `findOneBy()`는 해시값 없이 사용자를 반환하므로, 실수로 JSON 응답에 해시값이 들어갈 일이 없어요. 해시값을 읽으려면 명시적으로 요청해야 하고, 우리는 로그인할 때만 그렇게 할 거예요.
+- 역할의 `type: 'varchar'`: TypeORM은 `Role` 같은 TypeScript 유니언 타입에서 컬럼 타입을 추론하지 못하고, `Data type "Object" in "Utilisateur.role" is not supported by "postgres" database`라는 메시지와 함께 시작을 거부해요. 그래서 텍스트라고 직접 알려 줘요.
+
+서비스에는 해시값을 **요청하는** 메서드 하나와 요청하지 않는 메서드 하나가 있어요.
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {14-19}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	creer(pseudo: string, motDePasseHache: string) {
+		return this.utilisateurs.save(this.utilisateurs.create({ pseudo, motDePasseHache }));
+	}
+
+	trouverAvecMotDePasse(pseudo: string) {
+		return this.utilisateurs.findOne({
+			where: { pseudo },
+			select: { id: true, pseudo: true, role: true, motDePasseHache: true },
+		});
+	}
+
+	trouverParId(id: number) {
+		return this.utilisateurs.findOneBy({ id });
+	}
+}
+```
+
+이미 행이 들어 있는 테이블에 컬럼을 추가할 때는 조심해야 해요(파트 5, 섹션 d). `utilisateurs` 테이블에도 행이 있을지 몰라요. `motDePasseHache`(해시된 비밀번호) 같은 필수 컬럼을 추가하면 `column "motDePasseHache" of relation "utilisateurs" contains null values`라는 메시지와 함께 마이그레이션이 실패해요. 예전 행에는 넣을 비밀번호가 없기 때문이에요. 개발 중이라면 테스트 데이터 스크립트로 테이블을 비우는 것이 가장 간단해요. 프로덕션이라면 컬럼을 선택 사항으로 추가하고, 행을 채운 다음, 필수로 바꿔야 해요.
+
+<Exercices partie={7} de={1} a={3}>
+
+<Exercice numero="7.1" titre="두 번 해시하기">
+`argon2`를 설치하고 이 섹션의 `hachage.mjs` 스크립트를 작성하세요. 같은 비밀번호를 두 번 해시한 결과가 서로 다른지, `verify`가 `true`와 `false`를 차례로 반환하는지 확인하세요. 그다음 해시값의 문자를 하나만 바꿔 보세요. `verify`는 무엇을 반환하나요? `'pas-un-hachage'`(해시가 아님)를 넘기면 어떻게 되나요? 해싱 한 번에 걸리는 평균 시간도 적어 두세요.
+</Exercice>
+
+<Exercice numero="7.2" titre="마켓플레이스 계정">
+`Compte`(계정) 엔티티를 만드세요. 필드는 `id`, 고유한 `email`, `select: false`인 `motDePasseHache`, 그리고 `type: 'varchar'`인 `role`이에요. `role`의 값은 `acheteur`(구매자, 기본값), `vendeur`(판매자), `admin`이에요. 마이그레이션을 생성하고 실행하세요(파트 5, 섹션 d). `\d comptes`로 컬럼이 있는지 확인하고, 리포지토리의 `find()`가 해시값을 반환하지 않는지 확인하세요.
+</Exercice>
+
+<Exercice numero="7.3" titre="해싱 강화하기">
+`argon2.hash('x', { memoryCost: 2 ** 17, timeCost: 4 })`로 비밀번호를 해시하고, 나온 해시값과 매개변수, 계산 시간을 기본 설정과 비교하세요. 예전 해시값이 여전히 `verify`를 통과하는지 확인한 다음, `argon2.needsRehash(ancienneEmpreinte, { memoryCost: 2 ** 17, timeCost: 4 })`(`ancienneEmpreinte`는 예전 해시값)가 무엇을 반환하는지 보세요. 플레이어가 다음에 로그인할 때 이것을 어디에 쓸 수 있을까요?
+</Exercice>
+
+</Exercices>

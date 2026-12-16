@@ -115,7 +115,7 @@ Add a `creer` method (the "create" method) to the service, and a `POST /api/prod
 </Exercice>
 
 <Exercice numero="3.11" titre="A service that uses another one">
-In `ProduitsService`, add a `categories()` method that returns the list of categories present in the products, without duplicates (hint: `[...new Set(...)]`). Export `ProduitsService` from `ProduitsModule`. Make `CategoriesService` (exercise 3.8) inject it and use it so that `GET /api/categories` now returns this computed list, instead of the initial fixed array.
+In `ProduitsService`, add a `categories()` method that returns the list of categories present in the products, without duplicates (hint: `[...new Set(...)]`). Export `ProduitsService` from `ProduitsModule`. Create a `CategoriesService` in the module from exercise 3.8, and make it inject and use it so that `GET /api/categories` now returns this computed list, instead of the initial fixed array.
 </Exercice>
 
 <Exercice numero="3.12" titre="Break the injection, on purpose">

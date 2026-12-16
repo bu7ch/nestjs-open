@@ -1,0 +1,80 @@
+---
+title: "e · 테스트 데이터"
+description: "정해진 데이터로 데이터베이스를 채우고, 원하는 만큼 다시 실행할 수 있는 스크립트."
+projet: loup-garou
+duree: 40
+prerequis: "섹션 d (마이그레이션)."
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+마이그레이션을 막 끝낸 데이터베이스는 비어 있어요. 개발하거나, 라우트를 시험하거나, 결과물을 보여 주려면 늘 똑같은 정해진 데이터가 명령어 하나로 준비되어야 해요. 매번 `POST`를 열 번씩 직접 입력할 수는 없으니까요. 이 역할을 하는 것이 **테스트 데이터** 스크립트예요. 영어로는 *seed*라고 해요.
+
+이 스크립트에는 HTTP 서버가 필요 없어요. 데이터베이스와 엔티티만 있으면 돼요. NestJS에서는 `createApplicationContext`로 포트를 **열지 않고** 애플리케이션을 시작할 수 있어요. 모듈이 만들어지고, 의존성 주입이 동작하고, 데이터베이스에도 연결되지만, 라우트는 하나도 제공하지 않아요.
+
+```ts title="src/seed.ts" {8-10,12,13,15}
+import { NestFactory } from '@nestjs/core';
+import { DataSource } from 'typeorm';
+import { AppModule } from './app.module.js';
+import { Utilisateur } from './utilisateurs/utilisateur.entity.js';
+import { Village } from './villages/village.entity.js';
+import { Participation } from './villages/participation.entity.js';
+
+if (process.env.NODE_ENV === 'production') {
+	throw new Error('Ce script efface les tables : interdit en production.');
+}
+
+const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error'] });
+const dataSource = app.get(DataSource);
+
+await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+
+const [louve, chasseur, voyante] = await dataSource.getRepository(Utilisateur).save([
+	{ pseudo: 'LouveGrise' },
+	{ pseudo: 'Chasseur42' },
+	{ pseudo: 'Voyante7' },
+]);
+const village = await dataSource.getRepository(Village).save({ nom: 'Lune Rousse' });
+await dataSource.getRepository(Participation).save([
+	{ village, utilisateur: louve, role: 'loup-garou' },
+	{ village, utilisateur: chasseur, role: 'chasseur' },
+	{ village, utilisateur: voyante, role: 'voyante' },
+]);
+
+console.log('3 utilisateurs, 1 village, 3 participations créés.');
+await app.close();
+```
+
+눈여겨볼 점이 몇 가지 있어요.
+
+- `app.get(DataSource)`는 연결을 가져오고, `dataSource.getRepository(Utilisateur)`는 `@InjectRepository`와 같은 리포지토리를 서비스를 거치지 않고 돌려줘요. `save`에는 **배열**도 넘길 수 있어요. 모든 행을 한 번에 저장하고 `id`를 붙여 돌려줘요. 그 결과를 구조 분해(파트 1)로 `louve`, `chasseur`, `voyante`("암늑대인간", "사냥꾼", "예언자")에 담아요.
+- 참가에는 섹션 c에서처럼 **객체**(`village`, `utilisateur`)를 넘겨요. TypeORM이 거기서 외래 키를 꺼내 써요.
+- `TRUNCATE … RESTART IDENTITY`는 테이블을 비우고 `id` 카운터를 **1로 되돌려요**. 서로 연결된 테이블을 명령 하나로 모두 비우니 외래 키의 순서를 신경 쓰지 않아도 돼요.
+
+마지막 항목 덕분에 이 스크립트는 **멱등**(idempotent)이에요. 열 번 실행해도 한 번 실행한 것과 결과가 똑같아요. 언제나 사용자 3명, 마을 1개, 참가 3개가 들어 있는 데이터베이스가 돼요. `TRUNCATE`가 없으면 실행할 때마다 새 마을과 새 플레이어가 추가되고 `id`도 계속 달라져요. 고민 없이 다시 실행할 수 있는 테스트 데이터 스크립트라야 실제로 쓰게 돼요.
+
+동시에 **파괴적인** 스크립트이기도 해요. `TRUNCATE`는 모든 것을 지우고 되돌릴 수 없어요. 그래서 파일 맨 위에 안전장치가 있어요. `NODE_ENV`가 `production`이면 실행을 거부해요. 프로덕션 데이터베이스에는 실수로라도 이 스크립트를 실행해서는 안 돼요.
+
+이 스크립트를 `npm` 스크립트에 연결하세요. 마이그레이션에서처럼 먼저 프로젝트를 빌드해요.
+
+```json title="package.json"
+"seed": "nest build && node dist/seed.js"
+```
+
+이제 작업 순서는 이래요. `npm run migration:run`으로 테이블을 만들고, `npm run seed`로 채워요. 데이터베이스가 채워지면 `GET /api/villages/1`은 마을과 참가 세 개를 돌려줘요. 파트 6에서 API를 테스트할 때 이 데이터를 다시 써요.
+
+<Exercices partie={5} de={17} a={18}>
+
+<Exercice numero="5.17" titre="마켓플레이스용 상품">
+`src/seed.ts`를 작성하세요. 판매자 두 명, 두 판매자에게 나눠 놓은 상품 네 개, 상품마다 옵션 두세 개, 그리고 항목이 몇 개 있는 주문 하나를 넣으세요. `package.json`에 `seed` 스크립트를 추가해 실행하고, `GET /api/vendeurs/1`, `GET /api/produits/1`, `GET /api/commandes/1`로 결과를 확인하세요.
+</Exercice>
+
+<Exercice numero="5.18" titre="다시 실행할 수 있는 스크립트">
+테이블 다섯 개(`lignes_commande`, `commandes`, `variantes`, `produits`, `vendeurs`)에 `TRUNCATE … RESTART IDENTITY`를 써서 스크립트를 멱등으로 만드세요. 연달아 두 번 실행하고 `psql`로 각 테이블의 행 수를 비교하세요. 수가 같아야 하고 `id`는 다시 1부터 시작해야 해요. `NODE_ENV === 'production'` 안전장치를 추가한 다음, `NODE_ENV=production node dist/seed.js`로 데이터베이스를 건드리지 않고 실행을 거부하는지 확인하세요.
+</Exercice>
+
+</Exercices>

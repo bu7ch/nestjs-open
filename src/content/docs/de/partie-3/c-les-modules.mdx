@@ -1,0 +1,52 @@
+---
+title: "c · Module"
+description: "Ein Fachgebiet in einem eigenen Modul bündeln, statt alles in AppModule zu stopfen."
+projet: loup-garou
+duree: 30
+prerequis: "Abschnitt b (dein erster Controller)."
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Solange dein Controller direkt in `AppModule` deklariert ist, sammelt sich dort irgendwann dein ganzer Code an. **Ein Modul pro Fachgebiet** verhindert das: `VillagesModule` bündelt alles, was mit Dörfern zu tun hat, und `AppModule` importiert es nur noch.
+
+```ts title="src/villages/villages.module.ts"
+import { Module } from '@nestjs/common';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [],
+})
+export class VillagesModule {}
+```
+
+```ts title="src/app.module.ts" {2,5}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from './villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule],
+	controllers: [], // VillagesController steht hier nicht mehr: Er lebt in VillagesModule
+	providers: [],
+})
+export class AppModule {}
+```
+
+`npx nest g module villages` legt diese Datei an und trägt sie bei `AppModule` unter `imports` ein – aber wenn `VillagesController` schon direkt in `AppModule` deklariert war (wie in Abschnitt b), entfernt ihn die CLI dort nicht von selbst: Das musst du von Hand tun.
+
+<Exercices partie={3} de={7} a={8}>
+
+<Exercice numero="3.7" titre="Produkte in einem eigenen Modul bündeln">
+Erzeuge `ProduitsModule` (`npx nest g module produits`). Entferne `ProduitsController` aus den `controllers` von `AppModule` und trage ihn stattdessen bei denen von `ProduitsModule` ein. Starte den Server neu: `GET /api/produits` muss weiterhin antworten.
+</Exercice>
+
+<Exercice numero="3.8" titre="Ein zweites Modul">
+Erstelle `CategoriesModule` mit einem eigenen `CategoriesController`. Füge `GET /api/categories` hinzu, das vorerst ein festes Array von Kategorienamen zurückgibt. Prüfe, dass `ProduitsModule` und `CategoriesModule` in den `imports` von `AppModule` problemlos nebeneinander stehen.
+</Exercice>
+
+</Exercices>

@@ -9,11 +9,12 @@ import MobileMenuFooter from './MobileMenuFooter.astro';
 import SidebarPersister from '@astrojs/starlight/components/SidebarPersister.astro';
 import SidebarListe from './SidebarListe.astro';
 import { numerosDExercices } from '../verifierExercices.ts';
+import { codeDe, prefixeDe } from '../langues.mjs';
 import { avecBase } from '../base.ts';
 
 const { sidebar } = Astro.locals.starlightRoute;
 const t = Astro.locals.t;
-const en = Astro.currentLocale === 'en';
+const prefixe = prefixeDe(codeDe(Astro.currentLocale));
 
 const totaux: Record<number, number> = {};
 const numerosBonus: string[] = [];
@@ -34,7 +35,7 @@ for (const page of await getCollection('docs')) {
 		continue;
 	}
 	totaux[Number(m[1])] = (totaux[Number(m[1])] ?? 0) + (page.data.exercices ?? 0);
-	const href = avecBase(`/${en ? 'en/' : ''}${page.id}/`);
+	const href = avecBase(`${prefixe}/${page.id}/`);
 	carteExercices.push(...numeros.map((numero) => ({ numero, href })));
 }
 // Chaque numéro est « partie.section » (ex. « 7.10 ») : trier en texte mettrait 7.10 avant

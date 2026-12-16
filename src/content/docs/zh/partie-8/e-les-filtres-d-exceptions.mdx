@@ -1,0 +1,215 @@
+---
+title: "e · 异常过滤器"
+description: "整个 API 使用统一的错误格式，并一劳永逸地转换数据库错误。"
+projet: loup-garou
+duree: 55
+prerequis: "a 节和 b 节（生命周期、中间件）。"
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+从第 3 部分开始，你就在抛出异常（`NotFoundException`、`BadRequestException`……），由 NestJS 把它们变成 JSON 响应。这个转换是**异常过滤器**的工作，你一直在不知不觉中使用它：那就是 NestJS 内置的过滤器。它给出的结果是：
+
+```json
+{ "message": "Village 9 introuvable", "error": "Not Found", "statusCode": 404 }
+```
+
+而遇到它不认识的错误（数据库故障、bug），则给出一条通用消息：
+
+```json
+{ "statusCode": 500, "message": "Internal server error" }
+```
+
+在真实的项目中，会出现两个局限。首先，这个格式缺少客户端（或者在生产环境中的你）想要的一些信息：没有可以用来在日志中查找错误的请求标识，没有路径，也没有时间。其次，你在好几个地方写过同一类代码：第 5 部分（练习 5.13）和第 7 部分（注册）里，都用 `try/catch` 包住 SQL 约束冲突，把它转换成 `409`。有了过滤器，这两件事都**只需做一次**。
+
+## 一个接住一切的过滤器
+
+过滤器是一个实现 `ExceptionFilter` 的类，带有一个 `catch` 方法。装饰器 `@Catch()` 说明它处理**哪些**异常：不带参数，就是全部。
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {6,16,17,30,35,40}
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import type { Response } from 'express';
+import { QueryFailedError } from 'typeorm';
+import type { RequeteAvecId } from './requete-id.middleware.js';
+
+@Catch()
+export class ToutesExceptionsFilter implements ExceptionFilter {
+	private readonly logger = new Logger('Erreurs');
+
+	catch(exception: unknown, hote: ArgumentsHost) {
+		const contexte = hote.switchToHttp();
+		const requete = contexte.getRequest<RequeteAvecId>();
+		const reponse = contexte.getResponse<Response>();
+		const { statut, message } = this.decrire(exception);
+
+		if (statut >= 500) {
+			this.logger.error(`${requete.method} ${requete.originalUrl} [${requete.requeteId}]`, exception instanceof Error ? exception.stack : String(exception));
+		}
+
+		reponse.status(statut).json({
+			statusCode: statut,
+			message,
+			chemin: requete.originalUrl,
+			horodatage: new Date().toISOString(),
+			requeteId: requete.requeteId,
+		});
+	}
+
+	private decrire(exception: unknown): { statut: number; message: string | string[] } {
+		if (exception instanceof HttpException) {
+			const corps = exception.getResponse();
+			const message = typeof corps === 'string' ? corps : ((corps as { message?: string | string[] }).message ?? exception.message);
+			return { statut: exception.getStatus(), message };
+		}
+		if (exception instanceof QueryFailedError) {
+			const code = (exception.driverError as { code?: string }).code;
+			if (code === '23505') return { statut: 409, message: 'Cette ressource existe déjà' };
+			if (code === '23503') return { statut: 409, message: 'Cette ressource est liée à d\'autres données' };
+		}
+		return { statut: 500, message: 'Erreur interne du serveur' };
+	}
+}
+```
+
+- 第 6 行：不带参数的 `@Catch()`：这个过滤器会收到**所有**异常，包括不属于 `HttpException` 的异常。
+- 第 16 和 17 行：**服务器**错误（`500` 及以上）会连同调用栈和请求标识一起写入日志，这个标识就是 b 节的中间件存放到请求上的那个。客户端错误（`404`、`400`……）则不会记录：它们是正常情况，不是事故。
+- 第 30 行：`HttpException` 保留自己的状态码和消息。对于校验错误（`ValidationPipe` 抛出的 `BadRequestException`），消息是一个由违反的规则组成的**数组**，过滤器会原样保留。
+- 第 35 行：数据库错误。SQL 错误码 `23505`（唯一约束）和 `23503`（外键）就是第 5 部分和第 7 部分见过的那两个；它们在**任何地方**都会变成 `409`，不需要每个服务各自处理。
+- 第 40 行：其余一切都是 `500`，消息**故意写得很简略**。真正的消息（表名、查询语句、连接字符串中的密码）只留在日志里，绝不出现在响应中。
+
+和 a 节的全局组件一样，它用一个特殊的令牌（token，这里指注入标识）在模块中声明，这样在测试中也存在：
+
+```ts title="src/app.module.ts"
+providers: [{ provide: APP_FILTER, useClass: ToutesExceptionsFilter }],
+```
+
+## 谁接住什么
+
+也可以用 `@UseFilters(...)` 把过滤器应用到某个路由或控制器上，并通过给 `@Catch` 传入类来限定它接住的异常。当有多个过滤器可用时，**最具体的优先**，而且只有一个会响应。我们用一个全局过滤器和一个路由过滤器 `@Catch(NotFoundException)` 验证过：
+
+| 路由 | 抛出的异常 | 谁来响应 |
+|---|---|---|
+| `/t/a`（有路由过滤器） | `NotFoundException` | 路由过滤器，全局过滤器不会被调用 |
+| `/t/b`（有路由过滤器） | 另一种 `HttpException`（418） | 全局过滤器，因为路由过滤器不认识它 |
+
+a 节已经说明，就连守卫、管道或中间件中抛出的错误，以及未知的路由（`NotFoundException`），也都会经过过滤器：正因如此，**只需一个**全局过滤器，整个 API 就有了统一的格式。
+
+## 测试
+
+过滤器是一个带有方法的类：调用它时传入一个假的 `ArgumentsHost`，由它提供假的请求和假的响应。
+
+```ts title="src/commun/toutes-exceptions.filter.spec.ts"
+const hoteDe = () => {
+	const json = vi.fn();
+	const status = vi.fn(() => ({ json }));
+	const requete = { method: 'POST', originalUrl: '/api/villages', requeteId: 'abc-123' };
+	const hote = { switchToHttp: () => ({ getRequest: () => requete, getResponse: () => ({ status }) }) } as unknown as ArgumentsHost;
+	return { hote, status, json };
+};
+
+const erreurSql = (code: string) => new QueryFailedError('INSERT …', [], Object.assign(new Error('détail SQL'), { code }));
+
+describe('ToutesExceptionsFilter', () => {
+	const filtre = new ToutesExceptionsFilter();
+
+	beforeEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('reprend le statut et le message d\'une HttpException', () => {
+		const { hote, status, json } = hoteDe();
+		filtre.catch(new NotFoundException('Village 9 introuvable'), hote);
+		expect(status).toHaveBeenCalledWith(404);
+		expect(json).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 404, message: 'Village 9 introuvable', chemin: '/api/villages', requeteId: 'abc-123' }));
+	});
+
+	it('garde la liste des règles violées par une validation', () => {
+		const { hote, json } = hoteDe();
+		filtre.catch(new BadRequestException(['nom should not be empty', 'phase must be a string']), hote);
+		expect(json).toHaveBeenCalledWith(expect.objectContaining({ message: ['nom should not be empty', 'phase must be a string'] }));
+	});
+
+	it.each([
+		['23505', 'Cette ressource existe déjà'],
+		['23503', 'Cette ressource est liée à d\'autres données'],
+	])('traduit le code SQL %s en 409', (code, message) => {
+		const { hote, status, json } = hoteDe();
+		filtre.catch(erreurSql(code), hote);
+		expect(status).toHaveBeenCalledWith(409);
+		expect(json).toHaveBeenCalledWith(expect.objectContaining({ message }));
+	});
+
+	it('répond 500 sans rien révéler d\'une erreur inattendue, et la journalise', () => {
+		const { hote, status, json } = hoteDe();
+		const journaliser = vi.spyOn(filtre['logger'], 'error').mockImplementation(() => {});
+
+		filtre.catch(new Error('mot de passe de la base : hunter2'), hote);
+
+		expect(status).toHaveBeenCalledWith(500);
+		const corps = json.mock.calls[0]?.[0];
+		expect(corps.message).toBe('Erreur interne du serveur');
+		expect(JSON.stringify(corps)).not.toContain('hunter2');
+		expect(journaliser).toHaveBeenCalledWith('POST /api/villages [abc-123]', expect.stringContaining('hunter2'));
+	});
+
+	it('ne journalise pas les erreurs du client (4xx)', () => {
+		const { hote } = hoteDe();
+		const journaliser = vi.spyOn(filtre['logger'], 'error').mockImplementation(() => {});
+		filtre.catch(new NotFoundException(), hote);
+		expect(journaliser).not.toHaveBeenCalled();
+	});
+});
+```
+
+测试 500 错误的用例验证了这条规则的两面：秘密（`hunter2`）**没有**出现在响应里，但出现在日志里，那才是它该在的地方。带有 `vi.restoreAllMocks()` 的 `beforeEach` 可不是无关紧要的细节：没有它，前一个测试的监视器会保留调用历史，最后一个测试（检查 4xx 不写日志）就会失败，报错 `expected "Mock" to not be called at all, but actually been called 1 times`，正是第 6 部分 b 节讲过的问题。
+
+端到端测试则用真实的数据库验证整体：
+
+```ts title="test/erreurs.e2e-spec.ts"
+it('met toutes les erreurs au même format, avec l\'identifiant de la requête', async () => {
+	const reponse = await http().get('/api/introuvable').set('Authorization', entete).set('X-Request-Id', 'abc-123').expect(404);
+	expect(reponse.body).toEqual({
+		statusCode: 404,
+		message: 'Cannot GET /api/introuvable',
+		chemin: '/api/introuvable',
+		horodatage: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+		requeteId: 'abc-123',
+	});
+	expect(reponse.headers['x-request-id']).toBe('abc-123');
+});
+
+it('garde le détail de chaque règle violée pour une validation (400)', async () => {
+	const reponse = await http().post('/api/villages').set('Authorization', entete).send({ nom: '' }).expect(400);
+	expect(reponse.body.message).toEqual(['nom should not be empty']);
+});
+
+it('transforme une violation d\'unicité de la base en 409, sans try/catch dans le service', async () => {
+	await http().post('/api/villages').set('Authorization', entete).send({ nom: 'Lune Rousse' }).expect(201);
+	const reponse = await http().post('/api/villages').set('Authorization', entete).send({ nom: 'Lune Rousse' }).expect(409);
+	expect(reponse.body.message).toBe('Cette ressource existe déjà');
+});
+```
+
+为了让最后一个测试有意义，村庄的名称现在必须唯一（`@Column({ unique: true })`，以及相应的迁移，见第 5 部分 d 节）：两个村庄不能同名。`creer`（创建）服务方法里**没有任何** `try/catch`，响应却依然是规规矩矩的 `409`。
+
+有一个取舍需要知道：过滤器给出的是通用消息（`Cette ressource existe déjà`，“该资源已存在”），而第 7 部分的注册给出的是 `Ce pseudo est déjà pris`（“这个昵称已被占用”）。如果明确的消息对用户很重要，可以在那个服务中保留 `try/catch`，或者让它抛出更明确的 `ConflictException`：对于所有没有手动处理的情况，过滤器仍然是最后的安全网。
+
+<Exercices partie={8} de={14} a={16}>
+
+<Exercice numero="8.14" titre="统一的错误格式">
+为你的交易平台编写 `ToutesExceptionsFilter`（所有异常的过滤器），包含 `statusCode`、`message`、`chemin`（路径）、`horodatage`（时间戳）和 `requeteId`（请求标识），并用 `APP_FILTER` 声明它。编写端到端测试：一个未知路由（完整的格式，并带有 `X-Request-Id` 中提供的标识），以及一次失败的校验，其消息数组应当保留。
+</Exercice>
+
+<Exercice numero="8.15" titre="转换数据库错误">
+让过滤器把 SQL 错误码 `23505` 和 `23503` 转换成 `409`。去掉删除已有订单的卖家时的 `try/catch`（练习 5.13），以及用已占用的邮箱注册时的 `try/catch`（练习 7.4），并确认这些路由的**端到端**测试仍然通过（服务中验证转换为 `409` 的单元测试已经没有意义了：现在由过滤器的测试来检查这个转换）。客户端收到的消息有什么变化？这可以接受吗？
+</Exercice>
+
+<Exercice numero="8.16" titre="什么都不泄露">
+用一个假的 `ArgumentsHost` 为过滤器编写单元测试：一个包含假秘密的意外错误会返回 `500` 和通用消息，其中没有秘密，而秘密出现在对 `logger.error` 的调用中。再加上 `4xx` 错误的情况，它不应该写入日志。故意漏掉 `vi.restoreAllMocks()`，记下哪个测试失败。
+</Exercice>
+
+</Exercices>

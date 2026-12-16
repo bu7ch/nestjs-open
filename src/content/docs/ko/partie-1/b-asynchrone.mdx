@@ -1,0 +1,97 @@
+---
+title: "b · 비동기: 콜백, 프로미스, async/await"
+description: "JavaScript가 비동기인 이유, 프로미스, 그리고 async/await."
+duree: 45
+prerequis: "섹션 a (모던 JavaScript)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+파일 읽기, 데이터베이스 조회, 다른 API 호출 같은 작업에는 시간이 걸려요. 백엔드 서버가 멈춰 서서 기다리기만 할 수는 없어요. 그동안 다른 요청도 처리해야 하니까요. 그래서 이런 작업은 **비동기**로 이루어져요.
+
+## 콜백과 그 문제점
+
+JavaScript에서 비동기를 다루는 첫 번째 방법은 결과가 준비되면 실행할 함수를 넘기는 거예요.
+
+```js
+chargerJoueur(id, (joueur) => {
+	console.log(joueur.pseudo);
+});
+```
+
+동작은 하지만, 비동기 호출을 여러 번 겹쳐 쓰면 금세 읽기 어려워져요. 이를 *콜백 지옥*(callback hell)이라고 불러요. 모던 JavaScript에는 더 나은 해결책이 있어요.
+
+## 프로미스
+
+**프로미스**(`Promise`)는 나중에 쓸 수 있게 될 값을 나타내요. 상태는 세 가지예요. 대기, 이행(*fulfilled*, 값이 있음), 거부(*rejected*, 오류가 있음).
+
+콜백을 받는 대신 프로미스를 반환하도록 `chargerJoueur`("플레이어 불러오기")를 다시 써 볼게요.
+
+```js
+function chargerJoueur(id) {
+	return new Promise((resolve, reject) => {
+		setTimeout(() => {
+			if (id) resolve({ id, pseudo: 'Clémence' });
+			else reject(new Error('id manquant'));
+		}, 100);
+	});
+}
+
+chargerJoueur(1)
+	.then((joueur) => console.log(joueur.pseudo))
+	.catch((erreur) => console.error(erreur.message));
+```
+
+프로미스가 이행되면 `.then()`이, 거부되면 `.catch()`가 실행돼요.
+
+## `async`/`await`
+
+`async`/`await`는 비동기 코드를 동기 코드만큼 읽기 쉽게 만들어 주는 문법이에요. `async` 함수는 항상 프로미스를 반환하고, `await`는 프로미스가 이행될 때까지 기다린 다음 계속 진행해요.
+
+```js
+async function afficherJoueur(id) {
+	try {
+		const joueur = await chargerJoueur(id);
+		console.log(joueur.pseudo);
+	} catch (erreur) {
+		console.error(erreur.message);
+	}
+}
+```
+
+`await`는 `async` 함수 안에서만 쓸 수 있어요. 오류는 동기 코드처럼 평범한 `try`/`catch`로 처리해요.
+
+## 여러 프로미스를 병렬로 실행하기
+
+서로 독립적인 프로미스를 여러 개 기다릴 때는 `await`를 줄줄이 쓰지 마세요. 하나가 끝나야 다음 것을 기다리게 돼요. `Promise.all`은 모두 동시에 실행해요.
+
+```js
+async function chargerVillage(idsJoueurs) {
+	const joueurs = await Promise.all(idsJoueurs.map((id) => chargerJoueur(id)));
+	return joueurs;
+}
+```
+
+<Exercices partie={1} de={4} a={7}>
+
+<Exercice numero="1.4" titre="프로미스 흉내 내기">
+`ms`밀리초 뒤에 이행되는 프로미스를 반환하는 `attendre(ms)`("기다리기") 함수를 작성하세요(`setTimeout`과 `resolve`를 쓰고, 값은 넘기지 않아요). 이 함수를 `.then()`과 함께 써서 1초 뒤에 메시지를 출력하세요.
+</Exercice>
+
+<Exercice numero="1.5" titre="async/await와 Promise.all">
+앞의 연습 문제를 `async`/`await`로 다시 작성하세요. 그다음 서로 다른 **두** 지연 시간(예: 500ms와 800ms)을 `Promise.all`로 **동시에** 기다리고, 전체 걸린 시간을 출력하는 함수를 작성하세요. 1300ms가 아니라 800ms에 가까워야 해요.
+</Exercice>
+
+<Exercice numero="1.6" titre="콜백을 프로미스로 바꾸기">
+이 섹션 첫 예제를 본떠 콜백을 받는 `chargerJoueur(id, callback)` 함수를 작성하세요. `setTimeout`으로 지연을 흉내 낸 다음 `callback(joueur)`를 호출해요. 이어서 `chargerJoueurPromesse(id)`를 작성하세요. 같은 일을 하지만 콜백을 받는 대신 `Promise`를 반환해요. 이런 작업을 프로미스화(promisify)라고 해요. 이 함수를 `await`와 함께 써 보세요.
+</Exercice>
+
+<Exercice numero="1.7" titre="오류 처리하기">
+앞의 연습 문제에서 만든 `chargerJoueurPromesse`를 호출하는 `async` 함수 `chargerJoueurAvecRepli(id)`("대체 값과 함께 플레이어 불러오기")를 작성하세요. 프로미스가 거부되면(예를 들어 `id`가 없어서) `try`/`catch`로 오류를 잡아, 프로그램이 죽게 두지 말고 `{ pseudo: 'Invité' }`("손님")를 대신 반환하세요.
+</Exercice>
+
+</Exercices>

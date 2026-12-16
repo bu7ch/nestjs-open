@@ -1,0 +1,206 @@
+---
+title: "a · Der Lebenszyklus"
+description: "Die genaue Reihenfolge, in der eine Anfrage Middleware, Guards, Interceptors, Pipes, Handler und Filter durchläuft."
+projet: loup-garou
+duree: 50
+prerequis: "Teile 4 und 7 (Pipes und Guards), Teil 6 (End-to-End-Tests)."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Wenn eine Anfrage eintrifft, geht sie nicht direkt an deine Controller-Methode. Sie durchläuft eine Reihe von Schichten, jede mit einer klaren Aufgabe, und die Antwort kommt auf dem Rückweg an einigen davon wieder vorbei. Hier sind die sechs Schritte, in der Reihenfolge, in der die Anfrage sie erreicht:
+
+| Schicht | Was sie sieht | Wozu sie dient |
+|---|---|---|
+| **Middleware** | die rohe HTTP-Anfrage und -Antwort | allgemeine HTTP-Aufgaben: Anfrage-ID, Protokoll |
+| **Guard** | den Ausführungskontext: welche Methode welches Controllers gleich aufgerufen wird | erlauben oder ablehnen (Authentifizierung, Rollen, Spielregeln) |
+| **Interceptor**, davor | dasselbe, dazu den Datenstrom der kommenden Antwort | messen, die Zeit begrenzen, vorbereiten |
+| **Pipe** | jeden Parameter der Methode einzeln | umwandeln und validieren (`ParseIntPipe`, `ValidationPipe`) |
+| **Handler** | deine Parameter, bereits validiert | die Methode deines Controllers |
+| **Interceptor**, danach | den Rückgabewert des Handlers | die Antwort umwandeln, protokollieren |
+
+Und wenn irgendwo eine Exception geworfen wird, fängt ein **Exception-Filter** sie auf und baut daraus die Fehlerantwort.
+
+## Drei Ebenen der Anwendung
+
+Jeder Baustein (außer der Middleware) lässt sich auf drei Ebenen anwenden: **global** (die ganze Anwendung), auf einen **Controller** oder auf eine **Route** (eine Methode). Auf derselben Anfrage können sich also mehrere Guards oder Interceptors stapeln. Die Reihenfolge geht immer vom Allgemeinen zum Speziellen: global, dann Controller, dann Route.
+
+Bei den Interceptors läuft das, was **nach** dem Handler passiert, in umgekehrter Richtung ab: Wer zuletzt hineinging, kommt zuerst heraus, wie bei ineinandergesteckten Matrjoschkas.
+
+## Die Reihenfolge, durch einen Test bewiesen
+
+Statt einem Schema zu vertrauen, beobachten wir. Der folgende Test hinterlässt in jeder Schicht und auf jeder Ebene eine Spur, schickt eine Anfrage und prüft die genaue Reihenfolge im Protokoll.
+
+```ts title="test/ordre.e2e-spec.ts"
+const journal: string[] = [];
+const noter = (evenement: string) => journal.push(evenement);
+
+@Injectable()
+class MiddlewareTrace implements NestMiddleware {
+	use(_requete: unknown, _reponse: unknown, suivant: () => void) {
+		noter('middleware');
+		suivant();
+	}
+}
+
+function fabriquerGarde(nom: string) {
+	@Injectable()
+	class Garde implements CanActivate {
+		canActivate() {
+			noter(`guard ${nom}`);
+			return true;
+		}
+	}
+	return Garde;
+}
+
+function fabriquerInterceptor(nom: string) {
+	@Injectable()
+	class Trace implements NestInterceptor {
+		intercept(_contexte: ExecutionContext, suivant: CallHandler) {
+			noter(`interceptor ${nom} : avant`);
+			return suivant.handle().pipe(tap(() => noter(`interceptor ${nom} : après`)));
+		}
+	}
+	return Trace;
+}
+
+function fabriquerPipe(nom: string) {
+	@Injectable()
+	class Trace implements PipeTransform {
+		transform(valeur: unknown) {
+			noter(`pipe ${nom}`);
+			return valeur;
+		}
+	}
+	return Trace;
+}
+```
+
+Die drei Funktionen `fabriquer…` („herstellen“) dienen nur dazu, in einer Zeile Klassen zu erzeugen, die sich allein im Namen unterscheiden. Der Controller setzt sie auf den drei Ebenen zusammen:
+
+```ts
+const GardeGlobal = fabriquerGarde('global');
+const GardeControleur = fabriquerGarde('contrôleur');
+const GardeRoute = fabriquerGarde('route');
+// … ebenso für die Interceptors (global, Controller, Route) und die Pipes (global, Parameter)
+
+@Controller('essai')
+@UseGuards(GardeControleur)
+@UseInterceptors(InterceptorControleur)
+class EssaiController {
+	@Get('ok/:id')
+	@UseGuards(GardeRoute)
+	@UseInterceptors(InterceptorRoute)
+	ok(@Param('id', PipeParametre) id: string) {
+		noter('handler');
+		return { id };
+	}
+
+	@Get('erreur')
+	@UseGuards(GardeRoute)
+	@UseInterceptors(InterceptorRoute)
+	@UseFilters(FiltreTrace)
+	erreur() {
+		noter('handler');
+		throw new HttpException('boum', 418);
+	}
+}
+
+@Module({
+	controllers: [EssaiController],
+	providers: [
+		{ provide: APP_GUARD, useClass: GardeGlobal },
+		{ provide: APP_INTERCEPTOR, useClass: InterceptorGlobal },
+		{ provide: APP_PIPE, useClass: PipeGlobal },
+	],
+})
+class EssaiModule {
+	configure(consommateur: MiddlewareConsumer) {
+		consommateur.apply(MiddlewareTrace).forRoutes('*');
+	}
+}
+```
+
+Und die beiden Tests, die die beobachtete Reihenfolge festschreiben:
+
+```ts
+it('traverse les couches dans l\'ordre, puis remonte les interceptors à l\'envers', async () => {
+	await request(app.getHttpServer()).get('/essai/ok/7').expect(200);
+	expect(journal).toEqual([
+		'middleware',
+		'guard global',
+		'guard contrôleur',
+		'guard route',
+		'interceptor global : avant',
+		'interceptor contrôleur : avant',
+		'interceptor route : avant',
+		'pipe global',
+		'pipe paramètre',
+		'handler',
+		'interceptor route : après',
+		'interceptor contrôleur : après',
+		'interceptor global : après',
+	]);
+});
+
+it('saute les « après » quand le handler lève une exception, et passe par le filtre', async () => {
+	await request(app.getHttpServer()).get('/essai/erreur').expect(418);
+	expect(journal).toEqual([
+		'middleware',
+		'guard global',
+		'guard contrôleur',
+		'guard route',
+		'interceptor global : avant',
+		'interceptor contrôleur : avant',
+		'interceptor route : avant',
+		'handler',
+		'filtre',
+	]);
+});
+```
+
+Dieses Protokoll ist die beste Dokumentation, die es gibt: Sollte NestJS diese Reihenfolge eines Tages ändern, wird dieser Test es melden.
+
+## Was das Protokoll lehrt
+
+**Guards laufen vor den Pipes.** Der Guard sieht die Routenparameter also **im Rohzustand**, vor jeder Validierung. `/api/villages/abc/votes` kommt beim Guard mit `id = 'abc'` an, einer Zeichenkette, während die `ParseIntPipe` der Methode erst später läuft. Ein Guard, der diese `id` ungeprüft verwendet, kann abstürzen: Das ist eine der Fallen aus Abschnitt c.
+
+**Eine Pipe dagegen sieht immer nur einen Parameter auf einmal**, nie die ganze Anfrage. Um anhand von Benutzer, Spielphase und ID zugleich zu entscheiden, braucht man einen Guard.
+
+**Der Fehler schließt den Rückweg kurz.** Im zweiten Test wird das `tap(() => noter('… : après'))` der Interceptors nie ausgeführt (`noter` heißt „notieren“, `après` „danach“): `tap` reagiert auf eine erfolgreiche Antwort, nicht auf eine Exception. Soll ein Interceptor auch im Fehlerfall handeln (zum Beispiel einen Fehlschlag protokollieren), muss er das ausdrücklich verlangen. Wie das geht, zeigt Abschnitt d.
+
+**Alle Exceptions landen am selben Ort.** Wir haben sechs Arten des Scheiterns getestet, mit einem globalen Filter, der notiert, was er bekommt:
+
+| Wo der Fehler geworfen wird | Bekommt der Filter ihn? |
+|---|---|
+| In einer Middleware | ja (`Error`, Statuscode `500`) |
+| In einem Guard | ja (`ForbiddenException`, Statuscode `403`) |
+| In einem Interceptor | ja (`Error`, Statuscode `500`) |
+| In einer Pipe | ja (`BadRequestException`, Statuscode `400`) |
+| Im Handler | ja (`Error`, Statuscode `500`) |
+| Route, die es nicht gibt | ja (`NotFoundException`, Statuscode `404`) |
+
+Ob der Fehler aus einem Guard, einer Pipe oder deinem eigenen Code kommt: Er läuft durch denselben Filter. Deshalb können wir in Abschnitt e alle Fehlerantworten an einer einzigen Stelle vereinheitlichen.
+
+**Registriere deine globalen Bausteine in einem Modul.** Einen globalen Guard, Interceptor oder eine globale Pipe deklarierst du mit `APP_GUARD`, `APP_INTERCEPTOR` oder `APP_PIPE` in einem Modul, so wie wir es oben für das Protokoll getan haben. Teil 7 hat gezeigt, warum: Ein Guard, der mit `app.useGlobalGuards(...)` in `main.ts` registriert wird, existiert in den Tests nicht, weil sie `main.ts` nicht durchlaufen.
+
+<Exercices partie={8} de={1} a={3}>
+
+<Exercice numero="8.1" titre="Das Ausführungsprotokoll">
+Baue den Reihenfolgetest in deinem Projekt nach, in einem isolierten Testmodul: eine Middleware, ein globaler Guard, ein globaler Interceptor (mit seinem „Danach“), eine Pipe auf einem Parameter und ein Handler. Jeder notiert in einem Array, dass er an der Reihe war. Schicke eine Anfrage und prüfe die Reihenfolge mit `toEqual`.
+</Exercice>
+
+<Exercice numero="8.2" titre="Drei Ebenen">
+Füge einen Guard und einen Interceptor auf Controller-Ebene hinzu und weitere auf Routen-Ebene. **Bevor du den Test startest**, schreibe auf, welche Reihenfolge du für den Hinweg und für den Rückweg erwartest. Vergleiche mit dem echten Protokoll: Wo hast du dich geirrt, falls es einen Unterschied gibt?
+</Exercice>
+
+<Exercice numero="8.3" titre="Wo endet die Anfrage?">
+Füge einen globalen Exception-Filter hinzu, der die Klasse der erhaltenen Exception notiert. Lass dann nacheinander eine Middleware, einen Guard, einen Interceptor, eine Pipe und den Handler fehlschlagen und rufe eine Route auf, die es nicht gibt. Fülle die Tabelle aus diesem Abschnitt mit deinen Beobachtungen: Wird der Filter jedes Mal aufgerufen, und mit welchem Statuscode?
+</Exercice>
+
+</Exercices>

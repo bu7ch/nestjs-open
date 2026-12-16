@@ -1,0 +1,90 @@
+---
+title: "b · npm 与 package.json"
+description: "把一个装着脚本的文件夹变成真正的项目：package.json、依赖、npm 脚本。"
+duree: 30
+prerequis: "a 节（http 模块）。"
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+到目前为止，你都是用 `node fichier.js` 运行单独的文件。真正的项目需要一个 **`package.json`** 文件：它描述这个项目、项目的依赖，以及启动方式。
+
+## 创建 package.json
+
+```bash
+npm init -y
+```
+
+这会创建一个带有默认值的 `package.json`。在里面加上 `"type": "module"`，这样就能在普通的 `.js` 文件里写 `import`/`export` 了。不加的话，就得像第 1 部分那样使用 `.mjs` 扩展名。
+
+```json title="package.json" {2}
+{
+  "name": "mon-projet",
+  "type": "module",
+  "version": "1.0.0"
+}
+```
+
+## 依赖
+
+`npm install <paquet>`（`<paquet>` 是包名）把一个库下载到 `node_modules/`，并把它添加到 `package.json` 的 `dependencies` 里，也就是你的应用运行时需要的代码。
+
+```bash
+npm install express
+```
+
+```json title="package.json"
+{
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+```
+
+`^` 允许 npm 安装更新的版本，**只要第一个数字不变**（这里是 `4.x.x`，绝不会是 `5.0.0`）：当一个库做了破坏兼容性的改动时，第一个数字才会增加。如果用 `npm install --save-dev <paquet>`，依赖就会放进 `devDependencies`：这里是只在开发时使用的东西（比如第 1 部分的 `typescript`），代码运行时并不需要。
+
+`node_modules/` 不要提交，用 `.gitignore` 把它排除。`package-lock.json` 则要提交：它锁定了每个依赖（以及依赖的依赖）的确切版本，这样别人安装你的项目时，得到的版本和你的完全一样。
+
+## npm 脚本
+
+`package.json` 的 `scripts` 部分给命令起名字，然后用 `npm run <nom>`（`<nom>` 是脚本名）来运行：
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js"
+  }
+}
+```
+
+`npm start` 是 `npm run start` 的简写。只有少数几个脚本名有这样的简写（`start`、`test`、`stop` 和 `restart`），其他脚本要用 `npm run` 运行。开发时，`node --watch`（Node 内置，不用安装）会在每次文件改动后重启服务器：
+
+```json title="package.json"
+{
+  "scripts": {
+    "start": "node serveur.js",
+    "dev": "node --watch serveur.js"
+  }
+}
+```
+
+<Exercices partie={2} de={5} a={7}>
+
+<Exercice numero="2.5" titre="初始化项目">
+创建一个文件夹，运行 `npm init -y`，加上 `"type": "module"`。把 a 节的 `serveur.mjs` 移进去（重命名为 `serveur.js`，不带 `m`，因为现在有 `"type": "module"` 了）。添加脚本 `"start": "node serveur.js"`，然后用 `npm start` 运行它。
+</Exercice>
+
+<Exercice numero="2.6" titre="读懂版本号">
+某个 `package.json` 包含这三个依赖：`"express": "^4.18.2"`、`"chalk": "~5.3.0"`、`"dotenv": "16.4.5"`。请逐个回答：`npm install` 能不能改为安装下面的版本？
+`express` 的 `4.19.0`？`express` 的 `5.0.0`？`chalk` 的 `5.3.5`？`chalk` 的 `5.4.0`？`dotenv` 的 `16.4.6`？（提示：`~` 只允许修订版本，也就是最后一个数字的变化；既没有 `^` 也没有 `~` 的版本，只允许恰好是这个版本。）
+</Exercice>
+
+<Exercice numero="2.7" titre="开发脚本">
+继续使用练习 2.5 的项目。添加脚本 `"dev": "node --watch serveur.js"`。运行 `npm run dev`，在服务器运行时修改它返回的消息，保存，然后检查它是否自动重启。
+</Exercice>
+
+</Exercices>

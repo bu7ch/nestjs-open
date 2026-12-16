@@ -1,0 +1,123 @@
+---
+title: "b · 리포지토리"
+description: "TypeORM 리포지토리로 행을 만들고, 읽고, 수정하고, 삭제하기."
+projet: loup-garou
+duree: 55
+prerequis: "섹션 a (PostgreSQL과 TypeORM)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+엔티티의 리포지토리에는 행을 읽고 쓰는 데 필요한 것이 모두 들어 있어요. 메서드는 모두 **비동기**예요. 데이터베이스와 통신하는 데 시간이 걸리니 프로미스를 반환해요. 파트 1, 섹션 b에서 배운 내용이 다시 쓰여요.
+
+먼저 사용자를 만드는 DTO를 추가한 다음(파트 4에서 배운 `@IsString()`과 `@IsNotEmpty()`), 서비스를 완성하세요.
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {16,22,23,28,29,33}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { CreerUtilisateurDto } from './dto/creer-utilisateur.dto.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+
+	async trouverUn(id: number) {
+		const utilisateur = await this.utilisateurs.findOneBy({ id });
+		if (!utilisateur) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+		return utilisateur;
+	}
+
+	creer(dto: CreerUtilisateurDto) {
+		const utilisateur = this.utilisateurs.create(dto);
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async modifierPseudo(id: number, pseudo: string) {
+		const utilisateur = await this.trouverUn(id);
+		utilisateur.pseudo = pseudo;
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async supprimer(id: number) {
+		const resultat = await this.utilisateurs.delete(id);
+		if (resultat.affected === 0) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+	}
+}
+```
+
+강조된 메서드를 하나씩 짚어 볼게요.
+
+- `findOneBy({ id })`는 행을 반환하고, 없으면 `null`을 반환해요. 파트 3의 메모리 배열에서처럼 이 `null`을 `404`로 바꾸는 것은 직접 해야 해요.
+- `create(dto)`는 데이터베이스를 **건드리지 않고** 엔티티의 인스턴스를 만들어요. `save(...)`가 그것을 저장하고, 방금 부여된 `id`와 함께 돌려줘요.
+- 이미 `id`가 있는 인스턴스로 `save`를 호출하면 새 행을 만들지 않고 기존 행을 **수정해요**. `modifierPseudo`("닉네임 수정")가 하는 일이 이거예요.
+- `delete(id)`가 반환하는 객체의 `affected`는 삭제된 행의 수예요. `0`이면 그 `id`를 가진 행이 없었다는 뜻이에요.
+
+컨트롤러에는 파트 3과 비교해 새로운 것이 없어요. `@Get(':id')`, `@Post()`, `@Patch(':id')`, `@Delete(':id')`가 이 메서드들을 호출하고, `id`에는 `ParseIntPipe`를 써요. `DELETE`에는 `@HttpCode(204)`를 추가하세요. "삭제했고, 돌려줄 것은 없다"는 뜻이에요.
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Delete(':id')
+@HttpCode(204)
+async supprimer(@Param('id', ParseIntPipe) id: number) {
+	await this.utilisateursService.supprimer(id);
+}
+```
+
+데이터베이스로 옮겨도 **바뀌지 않는** 것이 무엇인지 보세요. 컨트롤러는 그대로예요. `trouverTous()`("모두 찾기")는 이제 배열 대신 프로미스를 반환하지만, NestJS가 알아서 기다렸다가 응답해요. 파트 3에서 컨트롤러와 서비스를 나눈 보람이 여기 있어요. 데이터가 어디서 오는지는 서비스만 알아요.
+
+## 필터링, 정렬, 개수 제한
+
+`find`에 옵션을 넘기면 필요한 것만 가져올 수 있어요.
+
+```ts
+this.utilisateurs.find({
+	where: { pseudo: 'LouveGrise' },
+	order: { id: 'ASC' },
+	take: 10,
+});
+```
+
+`where`는 필터링하고, `order`는 정렬하고, `take`는 행의 수를 제한해요(파트 4, 섹션 c에서 `DefaultValuePipe`와 함께 쓴 `limite`가 드디어 제자리를 찾았어요). 일부 컬럼만 읽으려면 `select: { pseudo: true }`를 쓰세요.
+
+## 컬럼의 옵션
+
+`@Column()`에는 옵션 객체를 넘길 수 있어요. 단순한 경우는 이미 봤으니, 다른 두 가지를 볼게요.
+
+```ts
+@Column({ default: true })
+vivant: boolean;
+
+@Column({ type: 'numeric', precision: 10, scale: 2 })
+prix: number;
+```
+
+`default`는 값 없이 만들어진 행에 넣을 값을 정해요. `type: 'numeric'`은 정확한 십진수를 요구해요. `precision`은 전체 자릿수이고, 그중 `scale`은 소수점 아래 자릿수예요. 반올림 오차가 생기는 부동소수점 수와 달리 돈을 다루기에 알맞은 타입이에요. 한 가지 놀랄 일이 있어요. PostgreSQL은 정밀도를 절대 잃지 않으려고 이 타입을 숫자가 아니라 **문자열**(`"129.90"`)로 돌려줘요. 버그가 아니에요.
+
+<Exercices partie={5} de={5} a={8}>
+
+<Exercice numero="5.5" titre="식별자로 판매자 찾기">
+`findOneBy`와 `ParseIntPipe`를 써서 `GET /api/vendeurs/:id`를 추가하세요. 판매자가 없으면 `NotFoundException`을 던지세요. 없는 식별자는 `404`, 숫자가 아닌 식별자는 `400`이 나오는지 확인하세요.
+</Exercice>
+
+<Exercice numero="5.6" titre="판매자 이름 바꾸기">
+`nom`을 바꾸는 `PATCH /api/vendeurs/:id`를 추가하세요. 판매자를 찾고(없으면 `404`), 속성을 수정한 다음, `save`를 호출하세요. 새 이름이 데이터베이스에 저장되었는지 `GET`으로 확인하세요.
+</Exercice>
+
+<Exercice numero="5.7" titre="판매자 삭제하기">
+`@HttpCode(204)`를 붙인 `DELETE /api/vendeurs/:id`를 추가하세요. `affected`를 이용해, 삭제된 것이 없으면 `404`를 돌려주세요. 같은 `id`로 `DELETE`를 두 번째 보내면 `404`가 나오는지 확인하세요.
+</Exercice>
+
+<Exercice numero="5.8" titre="메모리를 떠나는 상품">
+`Produit`("상품") 엔티티(`id`, `nom`, `numeric` 타입의 `prix`, `categorie`)를 만들고, `ProduitsService`의 메모리 배열을 리포지토리로 바꾸세요. 파트 3과 4의 **모든** 라우트가 계속 동작해야 해요. `?limite=`를 쓰는 목록(`take`), `GET /api/produits/:id`, `GET /api/produits/categorie/:categorie`(`where`), 중복 없는 카테고리 목록(연습 문제 3.11: `select`를 쓴 `find`, 그다음 `Set`), 그리고 `NOMBRE_MAX_PRODUITS` 제한이 있고 검증을 거치는 생성이에요(힌트: `count()`). DTO에서 `variantes`를 빼세요. 5.11에서 진짜 테이블로 돌아와요(그때까지 이 필드에 대한 연습 문제 4.2, 4.5, 4.7의 확인 사항은 적용되지 않아요). 테이블 이름은 `produits`로 하고(`@Entity('produits')`), 엔티티는 `*.entity.ts` 파일에 두세요. `variantes`(5.11)와 `lignes_commande`("주문 항목", 5.12)도 똑같이 하세요. `prix`가 문자열로 돌아오는지 확인하고 이유를 적어 두세요.
+</Exercice>
+
+</Exercices>

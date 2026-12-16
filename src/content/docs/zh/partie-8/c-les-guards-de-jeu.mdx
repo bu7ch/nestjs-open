@@ -1,0 +1,274 @@
+---
+title: "c · 游戏守卫"
+description: "用读取数据库的守卫，根据游戏阶段、玩家状态及其角色来授权操作。"
+projet: loup-garou
+duree: 65
+prerequis: "b 节（中间件），第 7 部分（守卫与角色）。"
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+在第 7 部分，守卫回答的是“你是谁？”（`AuthGuard`）和“你的账户是什么类型？”（`RolesGuard`）。狼人杀的规则更细致，而且取决于**对局的状态**：
+
+- 只有**白天**才能投票；
+- 狼人只在**夜晚**袭击；
+- **死亡**的玩家不能再行动；
+- 最重要的是，必须**参加**了所说的那个村庄。
+
+这些规则都无法只凭令牌来判断：必须查看数据库。守卫可以做到，因为它和任何服务一样，通过构造函数获得依赖。
+
+## 两个装饰器，说明路由的要求
+
+和 `@Public()`、`@Roles()` 一样，它们把一条信息挂到路由上，再由守卫读取：
+
+```ts title="src/villages/guards/phase.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+import type { Phase } from '../village.entity.js';
+
+export const PHASE_CLE = 'phaseRequise';
+export const PhaseRequise = (phase: Phase) => SetMetadata(PHASE_CLE, phase);
+```
+
+```ts title="src/villages/guards/role-de-jeu.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+import type { RoleDeJeu as RoleDeJeuType } from '../participation.entity.js';
+
+export const ROLE_DE_JEU_CLE = 'roleDeJeu';
+export const RoleDeJeu = (role: RoleDeJeuType) => SetMetadata(ROLE_DE_JEU_CLE, role);
+```
+
+`Phase`（阶段）是 `Village` 的 `phase` 字段的类型 `'jour' | 'nuit'`（白天或夜晚），在第 5 部分 d 节添加；`RoleDeJeu`（游戏角色）是 `'loup-garou' | 'villageois' | 'voyante'`（狼人、村民、预言家）。注意不要把 `RoleDeJeu` 和第 7 部分的 `Role`（`joueur` 或 `admin`）混淆：前者是**对局中**的角色，后者是**账户**的类型。
+
+## 阶段守卫
+
+```ts title="src/villages/guards/phase.guard.ts" {12,20,21,23,25}
+import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Phase } from '../village.entity.js';
+import { VillagesService } from '../villages.service.js';
+import { PHASE_CLE } from './phase.decorator.js';
+
+@Injectable()
+export class PhaseGuard implements CanActivate {
+	constructor(
+		private readonly reflector: Reflector,
+		private readonly villages: VillagesService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requise = this.reflector.getAllAndOverride<Phase | undefined>(PHASE_CLE, [contexte.getHandler(), contexte.getClass()]);
+		if (!requise) return true;
+
+		const requete = contexte.switchToHttp().getRequest<RequeteAuthentifiee>();
+		const id = Number(requete.params.id);
+		if (!Number.isInteger(id)) throw new BadRequestException('Identifiant de village invalide');
+
+		const village = await this.villages.trouverSansParticipants(id);
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		if (village.phase !== requise) {
+			throw new ForbiddenException(`Ce n'est pas le moment : c'est ${village.phase === 'nuit' ? 'la nuit' : 'le jour'}`);
+		}
+		return true;
+	}
+}
+```
+
+- 第 12 行：守卫像控制器一样，通过构造函数获得 `VillagesService`。使用这个守卫的模块只需能够提供它的依赖。
+- 第 20 和 21 行：这就是 a 节提到的陷阱。守卫在方法的 `ParseIntPipe` **之前**执行，所以 `requete.params.id` 是一个未经校验的字符串。我们要自己转换并检查它。如果没有这个检查，`/api/villages/abc/votes` 会执行 `Number('abc')`，得到 `NaN`，守卫再把它传给数据库，PostgreSQL 就会回答 `invalid input syntax for type integer: "NaN"`：客户端收到的是 `500`，而不是 `400`。
+- 第 23 行：读取村庄时**不带参与者**（`trouverSansParticipants`，“查找，不含参与者”），因为这个守卫只需要知道阶段：没必要为此加载整个对局。
+- 第 25 行：拒绝时会说明原因（`Ce n'est pas le moment : c'est la nuit`，“时机不对：现在是夜晚”）。在认证时，我们故意含糊其辞，不给攻击者任何线索；而这里，游戏规则是公开的，玩家在错误的时机尝试投票，知道原因对他有好处。
+
+## 玩家守卫
+
+```ts title="src/villages/guards/joueur-vivant.guard.ts" {22,23,24,27,29}
+import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { RequeteAuthentifiee } from '../../auth/types.js';
+import type { Participation, RoleDeJeu } from '../participation.entity.js';
+import { VillagesService } from '../villages.service.js';
+import { ROLE_DE_JEU_CLE } from './role-de-jeu.decorator.js';
+
+export type RequeteDeJeu = RequeteAuthentifiee & { participation?: Participation };
+
+@Injectable()
+export class JoueurVivantGuard implements CanActivate {
+	constructor(
+		private readonly reflector: Reflector,
+		private readonly villages: VillagesService,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const requete = contexte.switchToHttp().getRequest<RequeteDeJeu>();
+		const id = Number(requete.params.id);
+		if (!Number.isInteger(id) || !requete.utilisateur) throw new BadRequestException('Requête invalide');
+
+		const participation = await this.villages.participationDe(id, requete.utilisateur.id);
+		if (!participation) throw new ForbiddenException('Tu ne participes pas à ce village');
+		if (!participation.vivant) throw new ForbiddenException('Les morts ne jouent plus');
+
+		const roleRequis = this.reflector.getAllAndOverride<RoleDeJeu | undefined>(ROLE_DE_JEU_CLE, [contexte.getHandler(), contexte.getClass()]);
+		if (roleRequis && participation.role !== roleRequis) throw new ForbiddenException(`Action réservée au rôle : ${roleRequis}`);
+
+		requete.participation = participation;
+		return true;
+	}
+}
+```
+
+它在路由对应的村庄里，查找**令牌中的**用户的参与记录（第 22 行）。可能有三种拒绝：他没有参加（第 23 行），他已经死亡（第 24 行），或者他没有路由要求的角色（第 27 行，仅当路由带有 `@RoleDeJeu` 时）。如果通过，守卫就把参与记录存放到请求上（第 29 行），后面就不必再读取一次。
+
+## 在路由上组合它们
+
+```ts title="src/villages/villages.controller.ts" {2,3,9,10,11}
+@Post(':id/votes')
+@PhaseRequise('jour')
+@UseGuards(PhaseGuard, JoueurVivantGuard)
+voter(@Param('id', ParseIntPipe) _id: number, @Body() dto: CibleDto, @UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return { votant: utilisateur.pseudo, cible: dto.cible };
+}
+
+@Post(':id/attaques')
+@PhaseRequise('nuit')
+@RoleDeJeu('loup-garou')
+@UseGuards(PhaseGuard, JoueurVivantGuard)
+attaquer(@Param('id', ParseIntPipe) _id: number, @Body() dto: CibleDto, @UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return { attaquant: utilisateur.pseudo, cible: dto.cible };
+}
+```
+
+投票需要处于白天阶段，而且玩家还活着。袭击需要处于夜晚阶段，玩家还活着，**并且**角色是狼人：“现在是夜晚，而且你是狼人”，由两个守卫和两个装饰器组合而成。`UseGuards(PhaseGuard, JoueurVivantGuard)` 会**从左到右**执行它们，排在 `AuthGuard` 等全局守卫之后：没有令牌的访客还没等到检查阶段，就会收到 `401`。
+
+路由上两个守卫的顺序会产生看得见的影响。死亡的玩家如果在**夜晚**尝试投票，会收到 `Ce n'est pas le moment : c'est la nuit`，而不是 `Les morts ne jouent plus`（“死者不能再行动”）：因为先检查的是阶段。
+
+## 不启动服务器就测试守卫
+
+守卫是一个带有方法的类：可以直接调用它，并传入一个假的 `ExecutionContext`，只提供守卫要读取的内容。
+
+```ts title="src/villages/guards/phase.guard.spec.ts"
+class RouteDeNuit {
+	@PhaseRequise('nuit')
+	action() {}
+
+	libre() {}
+}
+
+const contexteDe = (params: Record<string, string>, methode: () => void): ExecutionContext =>
+	({
+		switchToHttp: () => ({ getRequest: () => ({ params }) }),
+		getHandler: () => methode,
+		getClass: () => RouteDeNuit,
+	}) as unknown as ExecutionContext;
+
+describe('PhaseGuard', () => {
+	let guard: PhaseGuard;
+	const villages = { trouverSansParticipants: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [PhaseGuard, { provide: VillagesService, useValue: villages }],
+		}).compile();
+		guard = module.get(PhaseGuard);
+	});
+
+	it('laisse passer quand la phase du village est celle que la route exige', async () => {
+		villages.trouverSansParticipants.mockResolvedValue({ id: 1, phase: 'nuit' });
+		await expect(guard.canActivate(contexteDe({ id: '1' }, RouteDeNuit.prototype.action))).resolves.toBe(true);
+	});
+
+	it('refuse avec la phase en cours dans le message', async () => {
+		villages.trouverSansParticipants.mockResolvedValue({ id: 1, phase: 'jour' });
+		await expect(guard.canActivate(contexteDe({ id: '1' }, RouteDeNuit.prototype.action))).rejects.toThrow(
+			new ForbiddenException('Ce n\'est pas le moment : c\'est le jour'),
+		);
+	});
+
+	it('ne fait rien sur une route sans @PhaseRequise', async () => {
+		await expect(guard.canActivate(contexteDe({ id: '1' }, RouteDeNuit.prototype.libre))).resolves.toBe(true);
+		expect(villages.trouverSansParticipants).not.toHaveBeenCalled();
+	});
+
+	it('refuse un identifiant qui n\'est pas un entier, avant toute requête en base', async () => {
+		await expect(guard.canActivate(contexteDe({ id: 'abc' }, RouteDeNuit.prototype.action))).rejects.toThrow(BadRequestException);
+		expect(villages.trouverSansParticipants).not.toHaveBeenCalled();
+	});
+
+	it('répond 404 quand le village n\'existe pas', async () => {
+		villages.trouverSansParticipants.mockResolvedValue(null);
+		await expect(guard.canActivate(contexteDe({ id: '9' }, RouteDeNuit.prototype.action))).rejects.toThrow(NotFoundException);
+	});
+});
+```
+
+`RouteDeNuit`（夜晚路由）类用来制造一个真正带装饰器的方法，由真正的 `Reflector`（测试模块提供）读取它的元数据：这样测试的就是 `@PhaseRequise`（要求的阶段）本身的读取过程，而不是它的仿制品。标识符荒谬的那个测试还会验证数据库**没有**被查询。
+
+端到端测试则覆盖整体：真实的守卫、真实的数据库，以及用 `JwtService` 直接签发的真实令牌（比走一遍登录更快）：
+
+```ts title="test/jeu.e2e-spec.ts"
+const creerJoueur = async (pseudo: string) => {
+	const [{ id }] = await dataSource.query('INSERT INTO utilisateurs (pseudo) VALUES ($1) RETURNING id', [pseudo]);
+	const jeton = await app.get(JwtService).signAsync({ sub: id, pseudo, role: 'joueur' });
+	return { id: id as number, entete: `Bearer ${jeton}` };
+};
+const creerVillage = async (phase: 'jour' | 'nuit') => {
+	const [{ id }] = await dataSource.query('INSERT INTO villages (nom, phase) VALUES ($1, $2) RETURNING id', ['Lune Rousse', phase]);
+	return id as number;
+};
+const faireParticiper = (villageId: number, utilisateurId: number, role: string, vivant = true) =>
+	dataSource.query('INSERT INTO participations (role, vivant, "villageId", "utilisateurId") VALUES ($1, $2, $3, $4)', [role, vivant, villageId, utilisateurId]);
+
+it('refuse un vote de nuit, avec la raison', async () => {
+	const alice = await creerJoueur('Alice');
+	const village = await creerVillage('nuit');
+	await faireParticiper(village, alice.id, 'villageois');
+	const reponse = await http().post(`/api/villages/${village}/votes`).set('Authorization', alice.entete).send({ cible: 'Bob' }).expect(403);
+	expect(reponse.body.message).toBe('Ce n\'est pas le moment : c\'est la nuit');
+});
+
+it('refuse un villageois, et un loup de jour', async () => {
+	const alice = await creerJoueur('Alice');
+	const loup = await creerJoueur('Loup');
+	const nuit = await creerVillage('nuit');
+	await faireParticiper(nuit, alice.id, 'villageois');
+	const villageois = await http().post(`/api/villages/${nuit}/attaques`).set('Authorization', alice.entete).send({ cible: 'Loup' }).expect(403);
+	expect(villageois.body.message).toBe('Action réservée au rôle : loup-garou');
+
+	await dataSource.query("UPDATE villages SET phase = 'jour'");
+	await faireParticiper(nuit, loup.id, 'loup-garou');
+	const jour = await http().post(`/api/villages/${nuit}/attaques`).set('Authorization', loup.entete).send({ cible: 'Alice' }).expect(403);
+	expect(jour.body.message).toBe('Ce n\'est pas le moment : c\'est le jour');
+});
+
+it('répond 404 pour un village inconnu, et 400 pour un identifiant absurde', async () => {
+	const alice = await creerJoueur('Alice');
+	await http().post('/api/villages/99/votes').set('Authorization', alice.entete).send({ cible: 'Bob' }).expect(404);
+	await http().post('/api/villages/abc/votes').set('Authorization', alice.entete).send({ cible: 'Bob' }).expect(400);
+});
+```
+
+游戏状态（村庄、参与记录）直接用 SQL 设置：比重新玩一局要简短，测试也依然易读。如果去掉 `PhaseGuard` 中对整数的检查，最后一个测试就会失败，报错 `expected 400 "Bad Request", got 500 "Internal Server Error"`：a 节的陷阱，当场被抓住。
+
+<Exercices partie={8} de={7} a={10}>
+
+<Exercice numero="8.7" titre="状态守卫">
+给 `Commande`（订单）添加 `statut`（状态）列（默认为 `en_attente`（待处理），并使用第 5 部分的迁移方法）。编写 `@StatutRequis('payee')`（要求的状态：已付款）和一个守卫，它加载路由对应的订单，如果状态不符就拒绝（`403`，消息中包含当前状态）。用它保护 `POST /api/commandes/:id/expedier`（发货；路由只需返回 `200` 即可，重点是守卫），并验证 `en_attente` 的订单得到 `403`，而 `payee` 的订单可以通过。
+</Exercice>
+
+<Exercice numero="8.8" titre="隔离卖家">
+编写一个守卫来保护 `GET /api/vendeurs/:vendeurId/commandes`：已登录的账户必须是该卖家的所有者（`Vendeur` 到 `Compte` 的关系，见练习 7.14），或者是 `admin`。路由返回该卖家的订单列表（一个数组）；具体内容由你决定。卖家请求别人的订单时得到 `403`，卖家不存在则得到 `404`。用两个卖家账户和一个管理员来测试。
+</Exercice>
+
+<Exercice numero="8.9" titre="故意相信 :id">
+从守卫中去掉“`:vendeurId` 是整数”的检查。用一个荒谬的标识符（`abc`）调用路由，记下得到的状态码和服务器显示的消息。用一句话解释为什么 `ParseIntPipe` 没能保护你。最后恢复检查。
+</Exercice>
+
+<Exercice numero="8.10" titre="不启动服务器就测试守卫">
+仿照 `PhaseGuard`，为你的状态守卫编写单元测试：一个假的 `ExecutionContext`、一个真正带装饰器的方法、一个假的数据库。覆盖通过的情况、被拒绝的情况（包括消息）、没有装饰器的路由、荒谬的标识符（不查询数据库），以及找不到订单的情况。
+</Exercice>
+
+</Exercices>

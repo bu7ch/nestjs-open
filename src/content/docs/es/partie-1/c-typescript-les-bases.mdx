@@ -1,0 +1,104 @@
+---
+title: "c · TypeScript, lo básico"
+description: "Instalar TypeScript, los tipos básicos, las interfaces."
+duree: 45
+prerequis: "Sección b (lo asíncrono)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**TypeScript** añade tipos a JavaScript. No se ejecuta directamente: un compilador (`tsc`) lo transforma en JavaScript y, de paso, comprueba que se respeten los tipos. La ventaja: un error como llamar a `.toUpperCase()` sobre un número se detecta antes incluso de ejecutar el programa, no en producción. NestJS está escrito por completo en TypeScript.
+
+## Instalar TypeScript
+
+En una carpeta cualquiera, instala el compilador:
+
+```bash
+npm install --save-dev typescript
+```
+
+Luego escribe un archivo `.ts`, compílalo y ejecuta el JavaScript obtenido:
+
+```bash
+npx tsc mon-fichier.ts
+node mon-fichier.js
+```
+
+No necesitas `tsconfig.json` para estos ejercicios: sin él, `tsc` compila un solo archivo con una configuración por defecto que sirve perfectamente. Crearás uno con la CLI de NestJS, en la parte 3, y su propia configuración reemplazará a esta.
+
+## Tipos básicos
+
+```ts
+const pseudo: string = 'Clémence';
+const tour: number = 3;
+const estVivant: boolean = true;
+const joueurs: string[] = ['Clémence', 'Yanis'];
+```
+
+En la práctica, rara vez escribirás estas anotaciones en simples variables: TypeScript **infiere** el tipo a partir del valor. Las anotaciones son útiles en los parámetros de las funciones, que TypeScript no puede adivinar:
+
+```ts
+function crier(message: string): string {
+	return message.toUpperCase();
+}
+```
+
+Aquí, el `string` que va tras los dos puntos, dentro de los paréntesis, da el tipo del parámetro `message`, y el que va después de los paréntesis da el tipo de lo que devuelve la función.
+
+## Uniones y alias de tipo
+
+Una **unión** permite varios tipos posibles, con `|`:
+
+```ts
+type Role = 'loup-garou' | 'villageois' | 'voyante' | null;
+```
+
+`Role` es un **alias de tipo**: un nombre reutilizable para un tipo, en este caso una lista cerrada de valores posibles (y unas cuantas erratas menos que si `role` fuera solo `string`).
+
+## Las interfaces
+
+Una **interfaz** describe la forma de un objeto: qué campos tiene y de qué tipos.
+
+```ts
+interface Joueur {
+	pseudo: string;
+	role: Role;
+	votes?: number; // el ? hace que el campo sea opcional
+}
+
+function presenter(joueur: Joueur): string {
+	return `${joueur.pseudo} (${joueur.role ?? 'rôle inconnu'})`;
+}
+```
+
+Si llamas a `presenter({ pseudo: 'Clémence' })`, sin `role`, TypeScript se niega a compilar: `role` no es opcional en la interfaz. Es el tipo de error que prefieres ver enseguida y no en plena partida.
+
+<Exercices partie={1} de={8} a={11}>
+
+<Exercice numero="1.8" titre="Tipar una aldea">
+Escribe una interfaz `Village` (aldea) con un campo `nom` (nombre, de tipo `string`) y un campo `joueurs` (un array de `Joueur`, la interfaz de arriba). Escribe una función `compterLoups(village: Village): number` (contar los lobos) que devuelva el número de jugadores cuyo `role` sea `'loup-garou'`.
+</Exercice>
+
+<Exercice numero="1.9" titre="Corregir los tipos">
+Este archivo no compila. Corrige las anotaciones de tipo sin cambiar el comportamiento:
+
+```ts
+function ajouterVote(votes: string): number {
+  return votes + 1;
+}
+```
+</Exercice>
+
+<Exercice numero="1.10" titre="Una unión de fases">
+Declara un alias de tipo `Phase`: `'jour' | 'nuit'` (día o noche). Escribe una función `phaseSuivante(phase: Phase): Phase` (fase siguiente) que devuelva la otra fase (`'jour'` da `'nuit'`, y viceversa). Comprueba que TypeScript rechaza `phaseSuivante('matin')`.
+</Exercice>
+
+<Exercice numero="1.11" titre="Un parámetro opcional">
+Escribe una función `presenterVillage(nom: string, tour?: number): string` que devuelva `` `${nom}, tour ${tour}` `` si se proporciona `tour` (la ronda), y solo `nom` en caso contrario. Comprueba que llamarla con un solo argumento compila sin errores.
+</Exercice>
+
+</Exercices>

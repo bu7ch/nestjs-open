@@ -1,0 +1,58 @@
+---
+title: "b · 终端，你的新工具"
+description: "用命令行在文件夹之间切换并进行操作。"
+duree: 20
+prerequis: "a 节（Web 是如何工作的）。"
+exercices: 2
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+到目前为止，你大概都是用鼠标操作电脑：窗口、文件夹、双击。**终端**做的是同样的事，只不过靠输入命令来完成。刚开始会慢一些，但这是每个后端开发者都在用的工具：启动服务器、安装库、部署，全都要通过终端。
+
+打开一个终端（macOS 上是“终端”应用，Windows 上是命令提示符或 WSL）。它会显示一个**提示符**（prompt），以及你当前所在的文件夹。
+
+```bash
+pwd
+```
+
+`pwd`（*print working directory*，打印工作目录）显示当前文件夹。要查看里面有什么：
+
+```bash
+ls
+```
+
+要进入某个文件夹：
+
+```bash
+cd nom-du-dossier
+```
+
+要回到上一级：
+
+```bash
+cd ..
+```
+
+最后，要创建一个文件夹：
+
+```bash
+mkdir mon-dossier
+```
+
+这五条命令暂时够用了。其他命令你会在课程中边用边学。
+
+<Exercices partie={0} de={3} a={4} test={false}>
+
+<Exercice numero="0.3" titre="切换目录">
+打开一个终端。用 `pwd` 查看你在哪里，再用 `cd` 进入你的个人文件夹（`cd ~` 在哪儿都能用），最后用 `ls` 查看里面有什么。
+</Exercice>
+
+<Exercice numero="0.4" titre="创建目录结构">
+创建一个文件夹 `nestjs-open`，再在里面创建一个文件夹 `partie-0`。提示：`mkdir -p nestjs-open/partie-0` 一条命令就能完成这两步。
+</Exercice>
+
+</Exercices>

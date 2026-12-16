@@ -1,0 +1,84 @@
+---
+title: "g · 보너스 프로젝트: NBA 미니 대시보드"
+description: "파트 0부터 배운 모든 것을 한 번에 확인하는, 세 번째 주제의 독립 프로젝트."
+duree: 90
+prerequis: "섹션 f (중간 점검). 보너스 섹션이라 이후 강좌를 따라가는 데 꼭 필요하지는 않아요."
+exercices: 6
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+지금까지 강좌 본문에서는 늑대인간 게임을, 연습 문제에서는 마켓플레이스를 만들어 왔어요. 이 보너스 프로젝트는 주제를 바꿔 **NBA 농구** API를 다뤄요. 첫 모듈부터 검증된 설정까지 혼자 만들어요. 새로 배울 것은 없어요. 파트 0부터 본 내용을 프로젝트 하나에 모으기만 하면 돼요.
+
+강좌에서 아직 데이터베이스를 다루지 않았으니, 모든 데이터는 메모리에, 서비스 안의 배열에 둬요. 지금까지의 `VillagesService`나 `ProduitsService`와 똑같아요. 파트 5에서 이를 진짜 데이터베이스로 바꾸지만, 이 프로젝트를 하려고 그때까지 기다릴 필요는 없어요.
+
+## 출발점
+
+새 NestJS 프로젝트를 만들고(파트 3, 섹션 a), `equipes`("팀") 모듈을 추가하세요. `npx nest g resource equipes`는 모듈, 컨트롤러, 서비스를 한 번에 생성해요. "REST API"를 고르고, 미리 만들어진 CRUD 엔드포인트 생성은 거절하세요. 직접 작성할 거니까요.
+
+팀에는 식별자, 이름, 도시, 콘퍼런스가 있어요.
+
+```ts title="src/equipes/equipes.service.ts"
+import { Injectable } from '@nestjs/common';
+
+export interface Equipe {
+	id: number;
+	nom: string;
+	ville: string;
+	conference: 'Est' | 'Ouest';
+}
+
+@Injectable()
+export class EquipesService {
+	private readonly equipes: Equipe[] = [
+		{ id: 1, nom: 'Celtics', ville: 'Boston', conference: 'Est' },
+		{ id: 2, nom: 'Lakers', ville: 'Los Angeles', conference: 'Ouest' },
+		{ id: 3, nom: 'Bucks', ville: 'Milwaukee', conference: 'Est' },
+		{ id: 4, nom: 'Nuggets', ville: 'Denver', conference: 'Ouest' },
+	];
+
+	trouverTous(): Equipe[] {
+		return this.equipes;
+	}
+
+	trouverUne(id: number): Equipe | undefined {
+		return this.equipes.find((equipe) => equipe.id === id);
+	}
+}
+```
+
+여기서부터 나머지, 즉 컨트롤러와 다른 라우트, 선수 모듈은 여러분 몫이에요. 아래 연습 문제가 길잡이가 되어 줘요.
+
+<Exercices partie={4} de={17} a={22} projet={false}>
+
+<Exercice numero="4.17" titre="팀">
+`EquipesController`를 완성하세요. `GET /api/equipes`는 목록을, `GET /api/equipes/:id`는 특정 팀 하나를 돌려줘요. `:id`에 `ParseIntPipe`를 적용하고, 식별자에 해당하는 팀이 없으면 `NotFoundException`을 던지세요.
+</Exercice>
+
+<Exercice numero="4.18" titre="선수, 그리고 소속 팀과의 연결">
+같은 방식으로 `joueurs`("선수") 모듈을 만드세요. 메모리에 선수 배열을 두세요(`id`, `prenom`("이름"), `nom`("성"), `poste`("포지션"), `equipeId`). `JoueursService`에 `EquipesService`를 주입하세요(`EquipesModule`에서 서비스를 내보내고, `JoueursModule`에서 `EquipesModule`을 가져오세요). `GET /api/joueurs/:id`가 `equipeId`만이 아니라 팀 정보 전체를 안에 담은 선수를 돌려줘야 해요(예를 들어 `equipe` 키 아래에). 선수가 없으면 `404`로 응답하세요. 선수 목록을 돌려주는 `GET /api/joueurs`도 추가하세요(개수 제한은 연습 문제 4.21에서 넣어요).
+</Exercice>
+
+<Exercice numero="4.19" titre="포지션으로 필터링하기">
+`RoleValidePipe`(파트 4, 섹션 c)를 본떠 농구의 다섯 포지션을 허용하는 `PosteValidePipe`("올바른 포지션 파이프")를 작성하세요. `meneur`("포인트 가드"), `arriere`("슈팅 가드"), `ailier`("스몰 포워드"), `ailier-fort`("파워 포워드"), `pivot`("센터")이에요. 이 파이프를 쓰는 `GET /api/joueurs/poste/:poste`를 추가하고, 팀에 상관없이 그 포지션의 선수를 모두 돌려주세요.
+</Exercice>
+
+<Exercice numero="4.20" titre="검증을 거쳐 선수 추가하기">
+`CreerJoueurDto`("선수 생성 DTO")를 작성하세요. `prenom`과 `nom`(`@IsString() @IsNotEmpty()`), `poste`(앞의 연습 문제에 나온 다섯 포지션으로 `@IsIn([...])`), `equipeId`(`@IsInt()`)가 있어요. `whitelist: true`와 `forbidNonWhitelisted: true`를 넣어 `ValidationPipe`를 전역으로 켜세요. `POST /api/joueurs`는 DTO가 올바르고 `equipeId`가 실제로 있는 팀을 가리킬 때 선수를 만들어요(아니면 `BadRequestException`).
+</Exercice>
+
+<Exercice numero="4.21" titre="기본 개수 제한">
+`GET /api/joueurs`에 `?limite=...`("제한")를 추가하세요. `DefaultValuePipe(5)`와 `ParseIntPipe`를 함께 써서 앞에서부터 `limite`명의 선수만 돌려주세요. 매개변수 없이 호출하면 5명, `?limite=2`이면 2명만 돌려주는지 확인하세요.
+</Exercice>
+
+<Exercice numero="4.22" titre="설정하고 검증하는 최대 선수 수">
+`@nestjs/config`를 설치하세요. `PORT`와 `NOMBRE_MAX_JOUEURS`("최대 선수 수")가 들어 있는 `.env`를 만드세요. `JoueursService`에 `ConfigService`를 주입하고, 이미 있는 선수 수가 `NOMBRE_MAX_JOUEURS`에 도달했다면 선수 생성을 거부하세요(`BadRequestException`). `validerEnvironnement`(파트 4, 섹션 d)를 `ConfigModule.forRoot`에 추가하되 `NOMBRE_MAX_VILLAGES` 대신 `NOMBRE_MAX_JOUEURS`를 쓰세요. `.env`에서 이 변수를 빼서 서버가 시작을 거부하는지 확인한 다음 되돌려 놓으세요.
+</Exercice>
+
+</Exercices>
+
+연습 문제 여섯 개가 모두 통과했다면, 처음 보는 주제로 파트 0~4의 핵심을 혼자서 다시 만들어 낸 거예요. HTTP 서버, 서로 주입하는 모듈, 그리고 비즈니스 코드에 닿기 전에 검증되는 데이터까지요.

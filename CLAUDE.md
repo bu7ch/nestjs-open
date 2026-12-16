@@ -15,7 +15,8 @@ Cours en ligne gratuit pour apprendre NestJS en partant de zéro, sur le modèle
 
 ## Site
 
-- Français par défaut à la racine (`src/content/docs/`), anglais sous `src/content/docs/en/` (mêmes noms de fichiers, donc mêmes slugs : le bouton de langue `LangueBascule` en dépend). Le cours est traduit en entier ; `npm test` échoue si une page française n'a pas son équivalent anglais ou si les numéros d'exercices diffèrent. En anglais, le code reste identique au français (identifiants, routes, chaînes : les tests du dépôt d'exercices en dépendent), seuls le texte et les commentaires sont traduits ; les renvois s'écrivent « exercise 5.13 », « part 7, section c ».
+- Six langues, déclarées dans `src/langues.mjs` : français par défaut à la racine (`src/content/docs/`), puis anglais, espagnol, allemand, coréen et chinois simplifié sous `src/content/docs/{en,es,de,ko,zh}/` (mêmes noms de fichiers, donc mêmes slugs : le menu de langue `LangueBascule` en dépend). Le français fait foi. Attention : le dossier du chinois est `zh`, son attribut `lang` (et son fichier i18n) `zh-CN`.
+- **Toute modification d'une page française se reporte dans les cinq traductions**, selon les règles, formules de renvoi et lexique de `docs/traduction.md`. Le code reste identique au français (identifiants, routes, chaînes : les tests du dépôt d'exercices en dépendent), seuls le texte et les commentaires sont traduits. `npm test` échoue si une page manque, si les exercices ou le code diffèrent, si un renvoi est cassé ou si une chaîne d'interface manque.
 - Les parties sont déclarées dans le tableau `parties` de `src/parties.mjs` (partagé par la sidebar et l'accueil, avec le regroupement en étapes).
 - URL du dépôt GitHub (lien d'en-tête, « Modifier cette page ») : `GITHUB` dans `src/site.mjs`.
 - Composant d'exercices : `src/components/Exercices.astro` + `Exercice.astro` (une case à cocher par exercice, état dans `localStorage`, clé `nestjs-open:exercice:<numéro>`) :
@@ -34,12 +35,12 @@ Cours en ligne gratuit pour apprendre NestJS en partant de zéro, sur le modèle
     npm install
     npm run dev      # http://localhost:4321
     npm run build    # doit passer sans erreur avant de considérer une tâche terminée
-    npm test         # tests du garde-fou des exercices (node --test, sans dépendance)
+    npm test         # tests des garde-fous : exercices, renvois, traductions (node --test, sans dépendance)
 
 ## Conventions
 
 - Textes du site en français, tutoiement, phrases courtes, pas de jargon non expliqué.
-- Toute chaîne d'interface existe en français et en anglais.
+- Toute chaîne d'interface existe dans les six langues (`src/content/i18n/*.json`).
 - Accessibilité : cibles tactiles ≥ 44 px, contraste texte ≥ 4.5:1, vrais `<button>` / `<a>` / `<label>`.
 
 ## Development

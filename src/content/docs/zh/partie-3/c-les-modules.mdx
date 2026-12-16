@@ -1,0 +1,52 @@
+---
+title: "c · 模块"
+description: "把一个领域的代码放进它自己的模块，而不是全堆在 AppModule 里。"
+projet: loup-garou
+duree: 30
+prerequis: "b 节（你的第一个控制器）。"
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+如果控制器都直接声明在 `AppModule` 里，所有代码最后都会堆在那里。**每个领域一个模块**可以避免这种情况：`VillagesModule` 集中了与村庄有关的一切，`AppModule` 只需要导入它。
+
+```ts title="src/villages/villages.module.ts"
+import { Module } from '@nestjs/common';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [],
+})
+export class VillagesModule {}
+```
+
+```ts title="src/app.module.ts" {2,5}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from './villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule],
+	controllers: [], // VillagesController 不在这里了：它现在属于 VillagesModule
+	providers: [],
+})
+export class AppModule {}
+```
+
+`npx nest g module villages` 会创建这个文件，并把它加到 `AppModule` 的 `imports` 里。但如果 `VillagesController` 之前已经直接声明在 `AppModule` 中（就像 b 节那样），CLI 不会自动把它移走，得由你手动删掉。
+
+<Exercices partie={3} de={7} a={8}>
+
+<Exercice numero="3.7" titre="把产品放进自己的模块">
+生成 `ProduitsModule`（`npx nest g module produits`）。从 `AppModule` 的 `controllers` 中移除 `ProduitsController`，改为加到 `ProduitsModule` 的 `controllers` 里。重新启动服务器：`GET /api/produits` 应当仍然有响应。
+</Exercice>
+
+<Exercice numero="3.8" titre="第二个模块">
+创建 `CategoriesModule`，带有它自己的 `CategoriesController`。添加 `GET /api/categories`，目前先返回一个固定的分类名称数组。检查 `ProduitsModule` 和 `CategoriesModule` 在 `AppModule` 的 `imports` 中能够共存。
+</Exercice>
+
+</Exercices>

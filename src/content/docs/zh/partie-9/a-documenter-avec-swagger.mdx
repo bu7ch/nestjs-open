@@ -1,0 +1,191 @@
+---
+title: "a · 用 Swagger 编写文档"
+description: "从你的代码生成、经过测试的文档，任何开发者都可以在浏览器里试用。"
+projet: loup-garou
+duree: 50
+prerequis: "第 4 部分（DTO 与校验），第 7 部分（令牌认证），第 6 部分（端到端测试）。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+你的 API 现在有了村庄、参与记录和认证。前端开发者要使用它，就必须知道：有哪些路由，它们接受哪些参数，返回什么，可能出现哪些错误。只要这些信息还只存在于你的脑子里或代码里，他每次都得来问你。
+
+**OpenAPI** 是一种描述 HTTP API 的标准格式（一个 JSON 文件）。**Swagger UI** 是一个网页，它读取这个文件，把它变得易读，并在每个路由上提供一个“Try it out”（试一试）按钮。`@nestjs/swagger` 模块**根据你的代码**（控制器和 DTO）生成这个文件。因此，原则上，文档说的不会和 API 实际做的不一样。
+
+## 安装与发布
+
+```bash
+npm install @nestjs/swagger
+```
+
+这个模块依赖 `class-validator` 和 `class-transformer`，它们在第 4 部分就已经安装了。我们把它的配置单独放进一个函数，就像第 6 部分的 `configurerApp`，这样测试也能调用它：
+
+```ts title="src/configurer-swagger.ts"
+import { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+
+export function configurerSwagger(app: INestApplication) {
+	const config = new DocumentBuilder()
+		.setTitle('API Loup-Garou')
+		.setDescription('Villages, participations et classement.')
+		.setVersion('2.0')
+		.addBearerAuth()
+		.build();
+	const document = SwaggerModule.createDocument(app, config);
+	SwaggerModule.setup('docs', app, document);
+	return document;
+}
+```
+
+```ts title="src/main.ts" {3,4}
+const app = await NestFactory.create(AppModule);
+configurerApp(app);
+configurerSwagger(app);
+await app.listen(process.env.PORT ?? 3000);
+```
+
+启动应用：界面在 `http://localhost:3000/docs`，原始的 OpenAPI 文件在 `http://localhost:3000/docs-json`。`addBearerAuth()` 会添加一个 **Authorize** 按钮，可以在那里粘贴 JWT 令牌（第 7 部分）：之后每次试用时，Swagger UI 都会在 `Authorization: Bearer …` 头中发送它。
+
+有两件事要马上知道，我们都在真实项目中验证过：
+
+- **顺序很重要。** 必须在应用启动**之前**调用 `configurerSwagger`。如果在 `app.init()` 之后调用，它会生成文档，但 `/docs` 会返回 `404`。在 `main.ts` 中，放在 `listen` 之前就没问题；在测试中，要在 `init` 之前调用（下文会这样做）。
+- **`/docs` 不受你的 `AuthGuard` 保护。** 即使有第 7 部分的全局守卫，界面和文件在没有令牌时也都返回 `200`。这很正常：Swagger 自己注册路由，不经过控制器。文档是否应该公开，由你决定。一个简单的办法：只有当 `process.env.NODE_ENV !== 'production'` 时才调用 `configurerSwagger`。
+
+## 描述路由
+
+即使没有任何装饰器，Swagger 也已经能列出你的路由及其参数。但它不知道这些路由做什么，也不知道返回什么。我们用装饰器来帮助它：
+
+```ts title="src/villages/villages.controller.ts" {1,2,8,9}
+@ApiTags('villages')
+@ApiBearerAuth()
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly service: VillagesService) {}
+
+	@Get(':id')
+	@ApiOperation({ summary: 'Détail d\'un village' })
+	@ApiOkResponse({ type: VillageReponseDto })
+	trouver(@Param('id', ParseIntPipe) id: number) {
+		return this.service.trouver(id);
+	}
+}
+```
+
+- 第 1 行：`@ApiTags` 在界面中把路由分组。
+- 第 2 行：`@ApiBearerAuth` 表示这个控制器的路由需要令牌（它只负责**写文档**：真正提供保护的是你的 `AuthGuard`）。不要把它加在标有 `@Public()` 的路由上。
+- 第 8 和 9 行：一段摘要，以及成功响应的类型。
+
+响应类型是一个类，用 `@ApiProperty` 来描述：
+
+```ts title="src/villages/dto/village-reponse.dto.ts"
+export class VillageReponseDto {
+	@ApiProperty({ example: 12 }) id: number;
+	@ApiProperty({ example: 'Village de Tercelieu' }) nom: string;
+	@ApiProperty({ enum: ['jour', 'nuit'], example: 'jour' }) phase: 'jour' | 'nuit';
+	@ApiProperty({ type: String, format: 'date-time' }) creeLe: Date;
+}
+```
+
+为什么要用一个与 `Village` 实体分开的类？因为响应是与客户端之间的**契约**，而实体是数据库的实现细节。如果明天你给 `Village` 添加一个内部列，文档没有必要提到它。
+
+**输入** DTO（`POST` 的请求体、查询参数）也是一样：
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	@ApiProperty({ description: 'Nom affiché du village', minLength: 3, maxLength: 40, example: 'Village de Tercelieu' })
+	@IsString()
+	@MinLength(3)
+	@MaxLength(40)
+	nom: string;
+
+	@ApiProperty({ enum: ['jour', 'nuit'], default: 'jour' })
+	@IsIn(['jour', 'nuit'])
+	phase: 'jour' | 'nuit' = 'jour';
+}
+```
+
+没有 `@ApiProperty`，这个类在文档中会显示为 `"properties": {}`：它存在，但是空的，Swagger UI 会显示要发送的请求体为 `{}`。`class-validator` 的装饰器（`@MinLength` 等）对文档**没有**影响：它们负责校验，但不负责描述。所以 `minLength: 3` 要写两遍（下文有一种避免重复的办法）。
+
+**继承**另一个 DTO 的 DTO，也会继承它的文档：`ListerVillagesDto extends PaginationDto`（c 节和 d 节）会在界面中显示 `page` 和 `limite`（每页数量），不需要重新抄一遍。
+
+## CLI 插件：方便，但也是双刃剑
+
+Nest 的 CLI 可以在编译时替你补上这些装饰器：它会读取 TypeScript 类型、`class-validator` 的装饰器和注释。在 `nest-cli.json` 中启用它：
+
+```json title="nest-cli.json" {5}
+{
+	"collection": "@nestjs/schematics",
+	"sourceRoot": "src",
+	"compilerOptions": {
+		"plugins": [{ "name": "@nestjs/swagger", "options": { "introspectComments": true } }]
+	}
+}
+```
+
+这样，一个完全没有 `@ApiProperty` 的 DTO：
+
+```ts
+export class CreerVillageDto {
+	/** 村庄显示的名称 */
+	@IsString() @MinLength(3) @MaxLength(40)
+	nom: string;
+
+	@IsIn(['jour', 'nuit'])
+	phase: 'jour' | 'nuit' = 'jour';
+}
+```
+
+在 `nest build` 之后，会得到 `nom`（名称）的 schema（描述取自注释，`minLength: 3` 和 `maxLength: 40` 取自装饰器），以及 `phase`（阶段）的 schema（带有 `default` 和 `enum`）。
+
+陷阱在于：**插件只在 CLI 编译时执行。** Vitest 自己编译你的代码（第 6 部分），不经过 CLI。同一个 DTO 在测试中会得到 `{"type":"object","properties":{}}`：是空的。因此，把文档与参考版本作比较的测试（见下文），看到的文档会和正在运行的应用**不同**。在本课程中，我们手写 `@ApiProperty`：虽然更长，但结果在哪里都一样。如果你能接受只在编译后的代码上测试文档，这个插件仍然是一种选择。
+
+## 测试文档
+
+文档是 API 的一部分，和其他部分一样要测试。我们在测试中生成文档（前面说过，要在 `init` 之前），然后验证重要的内容：
+
+```ts title="test/swagger.e2e-spec.ts"
+beforeAll(async () => {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	configurerApp(app);
+	document = configurerSwagger(app);
+	await app.init();
+});
+
+it('décrit les routes', () => {
+	expect(Object.keys(document.paths)).toContain('/api/villages/{id}');
+	expect(document.paths['/api/villages/{id}']?.get?.summary).toBe('Détail d\'un village');
+});
+
+it('déclare l\'authentification par jeton', () => {
+	expect(document.components?.securitySchemes).toHaveProperty('bearer');
+});
+
+it('sert l\'interface sur /docs et le JSON sur /docs-json, sans jeton', async () => {
+	await request(app.getHttpServer()).get('/docs').expect(200);
+	const json = await request(app.getHttpServer()).get('/docs-json').expect(200);
+	expect(json.body.info.title).toBe('API Loup-Garou');
+});
+```
+
+这一部分的最后一节会更进一步：把整个文档固定在一个文件里，让 API 的**任何**改动在代码审查时都看得见。
+
+<Exercices partie={9} de={1} a={3}>
+
+<Exercice numero="9.1" titre="发布交易平台的文档">
+安装 `@nestjs/swagger`，为你的交易平台编写 `configurerSwagger`（标题、描述、令牌认证），并在 `main.ts` 中调用它。打开 `/docs`，点击 **Authorize**，粘贴从登录路由得到的令牌（第 7 部分），然后在界面上试用一个受保护的路由。
+</Exercice>
+
+<Exercice numero="9.2" titre="描述商品目录的数据">
+用 `@ApiProperty` 创建一个 `ProduitReponseDto`（给出每个字段的描述和示例，包括价格），并用 `@ApiOkResponse` 把它接到商品目录的路由上。给你的控制器加上 `@ApiTags` 和 `@ApiBearerAuth`，但 `@Public()` 路由除外。然后故意去掉某个 DTO 的 `@ApiProperty`，查看 `/docs-json`，记下它的 schema 变成了什么。
+</Exercice>
+
+<Exercice numero="9.3" titre="测试文档">
+编写一个端到端测试，在 `app.init()` 之前生成文档，并验证：标题、三个路由的存在、认证方案，以及 `/docs` 在没有令牌时也能响应。然后把对 `configurerSwagger` 的调用移到 `app.init()` **之后**，记下 `/docs` 返回什么。最后，决定你的交易平台采用什么策略（生产环境中文档是否公开），并用 `NODE_ENV` 来实现。
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,45 @@
+---
+title: "c · Git과 VS Code 설치하기"
+description: "Git으로 코드 변경을 추적하고, VS Code로 코드를 편집하기."
+duree: 30
+prerequis: "섹션 b (터미널)."
+exercices: 2
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+강좌의 모든 파트에서 쓰게 될 두 가지 도구예요.
+
+## Git
+
+**Git**은 코드의 이력을 보관해요. **커밋**(commit)은 어느 한 순간의 프로젝트를 찍은 사진과 같고, 언제든 다시 찾아볼 수 있어요. [git-scm.com](https://git-scm.com)에서 설치한 다음 확인해 보세요.
+
+```bash
+git --version
+```
+
+Git이 커밋에 서명을 남기려면 여러분이 누구인지 알아야 해요.
+
+```bash
+git config --global user.name "내 이름"
+git config --global user.email "my@email.com"
+```
+
+## VS Code
+
+**VS Code**는 무료 코드 편집기예요. 터미널이 내장되어 있고, 이 강좌에서 중요한 TypeScript를 잘 지원해요. [code.visualstudio.com](https://code.visualstudio.com/)에서 설치하세요.
+
+<Exercices partie={0} de={5} a={6} test={false}>
+
+<Exercice numero="0.5" titre="Git 설정하기">
+Git을 설치하고 `git config --global`로 이름과 이메일을 등록하세요. `git config --global user.name`으로 확인해 보세요.
+</Exercice>
+
+<Exercice numero="0.6" titre="첫 커밋">
+연습 문제 0.4에서 만든 `nestjs-open` 폴더에서 `git init`을 실행하세요. 텍스트 한 줄이 들어 있는 `notes.md` 파일을 만든 다음, `git add notes.md`와 `git commit -m "Premier commit"`("첫 커밋")으로 첫 커밋을 남겨 보세요.
+</Exercice>
+
+</Exercices>

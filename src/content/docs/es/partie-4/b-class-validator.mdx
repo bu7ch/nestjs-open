@@ -1,0 +1,88 @@
+---
+title: "b · class-validator"
+description: "Comprobar de verdad la forma de un DTO, en tiempo de ejecución, con decoradores."
+projet: loup-garou
+duree: 40
+prerequis: "Sección a (los DTO)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**class-validator** añade reglas a un DTO en forma de decoradores: una vez más, el mismo principio que en la parte 1. Lo acompaña **class-transformer**, que transforma el JSON en bruto recibido en una verdadera instancia de tu clase, para que los decoradores tengan algo que inspeccionar.
+
+```bash
+npm install class-validator class-transformer
+```
+
+```ts title="src/villages/dto/creer-village.dto.ts" {1,4,5,8,9}
+import { IsArray, IsInt, IsString, Min } from 'class-validator';
+
+export class CreerVillageDto {
+	@IsInt()
+	@Min(3)
+	nombreDeJoueurs: number;
+
+	@IsArray()
+	@IsString({ each: true })
+	rolesEnJeu: string[];
+}
+```
+
+Estos decoradores no bastan por sí solos: hay que decirle a NestJS que los haga cumplir. Es el papel de `ValidationPipe`, que se activa una sola vez para toda la aplicación:
+
+```ts title="src/main.ts" {2,6}
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	app.useGlobalPipes(new ValidationPipe());
+	await app.listen(process.env.PORT ?? 3000);
+}
+await bootstrap();
+```
+
+A partir de ahí, una aldea creada con `nombreDeJoueurs: 1` recibe un `400`, con el detalle de cada regla incumplida:
+
+```json
+{
+	"message": ["nombreDeJoueurs must not be less than 3"],
+	"error": "Bad Request",
+	"statusCode": 400
+}
+```
+
+## Campos opcionales, campos sobrantes
+
+`@IsOptional()` libera a un campo de los demás decoradores cuando está ausente, pero los sigue aplicando si está presente. `whitelist: true`, en las opciones de `ValidationPipe`, quita en silencio los campos que no tienen ningún decorador en el DTO; `forbidNonWhitelisted: true` los rechaza directamente en lugar de ignorarlos:
+
+```ts
+app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+```
+
+Sin eso, un cliente podría colar un campo que tu DTO no espera, sin que nada lo señale.
+
+<Exercices partie={4} de={4} a={7}>
+
+<Exercice numero="4.4" titre="Validar los productos">
+Instala `class-validator` y `class-transformer`. Añade `@IsString() @IsNotEmpty()` a `nom`, `@IsNumber() @Min(0)` a `prix` y `@IsIn([...])` a `categorie`, con una lista fija de categorías permitidas. Activa `ValidationPipe` globalmente en `main.ts`. Repite las dos peticiones del ejercicio 4.3: ahora deben fallar con un `400` y la lista de reglas incumplidas.
+</Exercice>
+
+<Exercice numero="4.5" titre="Un campo opcional">
+Haz que `variantes` sea opcional con `@IsOptional()` (conserva `@IsArray()` y `@IsString({ each: true })` al lado). Comprueba que se acepta un producto creado sin este campo, y que un producto creado con él sigue pasando la validación.
+</Exercice>
+
+<Exercice numero="4.6" titre="Rechazar los campos sobrantes">
+Activa `whitelist: true` y `forbidNonWhitelisted: true`. Envía un `POST /api/produits` válido, con un campo de más que no existe en tu DTO (por ejemplo `"remise": 50`, un descuento). Comprueba que ahora se rechaza, con un mensaje que lo nombra.
+</Exercice>
+
+<Exercice numero="4.7" titre="Validar cada elemento de un array">
+Envía `"variantes": ["S", 42, "L"]` (un número colado entre las cadenas). Comprueba que `@IsString({ each: true })` lo detecta y rechaza la petición: la opción `each: true` se aplica a cada elemento del array, no al array en sí.
+</Exercice>
+
+</Exercices>

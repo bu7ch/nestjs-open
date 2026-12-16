@@ -1,0 +1,113 @@
+---
+title: "d · 管理配置"
+description: ".env、ConfigService，以及在启动时校验环境变量。"
+projet: loup-garou
+duree: 35
+prerequis: "c 节（管道）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+从第 3 部分开始，`main.ts` 就直接读取 `process.env.PORT`。这样能用，但没有任何地方说明你的应用需要哪些环境变量，缺了某个变量时也没有提醒。`@nestjs/config` 能让这件事变得有条理。
+
+```bash
+npm install @nestjs/config
+```
+
+```bash title=".env"
+PORT=3000
+NOMBRE_MAX_VILLAGES=50
+```
+
+`ConfigModule.forRoot({ isGlobal: true })` 在启动时读取这个文件，并让 `ConfigService` 可以在应用的任何地方注入：
+
+```ts title="src/app.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+
+@Module({
+	imports: [ConfigModule.forRoot({ isGlobal: true }), /* … */],
+})
+export class AppModule {}
+```
+
+```ts title="src/main.ts" {3,7,8}
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	app.useGlobalPipes(new ValidationPipe());
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+`ConfigService` 同样可以注入到服务里，和其他 provider 完全一样。你的代码里再也不需要直接碰 `process.env` 了：
+
+```ts title="src/villages/villages.service.ts" {3,6}
+@Injectable()
+export class VillagesService {
+	constructor(private readonly config: ConfigService) {}
+
+	creer(dto: CreerVillageDto) {
+		const maximum = this.config.get<number>('NOMBRE_MAX_VILLAGES');
+		// …
+	}
+}
+```
+
+## 校验环境变量
+
+如果 `.env` 不完整，启动时不会有任何提示，直到很久以后遇到第一个意料之外的 `undefined` 才会出错。`ConfigModule.forRoot` 的 `validate` 选项用 b 节的装饰器，**提前**把一切都检查好：
+
+```ts title="src/config/variables-environnement.ts"
+import { IsNumber, Min } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+
+class VariablesEnvironnement {
+	@IsNumber()
+	PORT: number = 3000;
+
+	@IsNumber()
+	@Min(1)
+	NOMBRE_MAX_VILLAGES: number;
+}
+
+export function validerEnvironnement(config: Record<string, unknown>) {
+	const validees = plainToInstance(VariablesEnvironnement, config, { enableImplicitConversion: true });
+	const erreurs = validateSync(validees, { skipMissingProperties: false });
+	if (erreurs.length > 0) throw new Error(erreurs.toString());
+	return validees;
+}
+```
+
+```ts title="src/app.module.ts" {2}
+ConfigModule.forRoot({ isGlobal: true, validate: validerEnvironnement }),
+```
+
+从 `.env` 中删掉 `NOMBRE_MAX_VILLAGES`（“村庄数量上限”），服务器就会拒绝启动，而不是正常启动，然后在很久以后处理某个请求时才失败。
+
+<Exercices partie={4} de={11} a={13}>
+
+<Exercice numero="4.11" titre="交易平台的 .env">
+安装 `@nestjs/config`，把 `ConfigModule.forRoot({ isGlobal: true })` 加到 `AppModule`。创建一个 `.env`，包含 `PORT` 和 `NOMBRE_MAX_PRODUITS`（“产品数量上限”）。让 `main.ts` 通过 `ConfigService` 读取 `PORT`，而不是直接用 `process.env.PORT`。
+</Exercice>
+
+<Exercice numero="4.12" titre="限制产品的创建">
+把 `ConfigService` 注入 `ProduitsService`。在创建产品的方法里，如果现有产品的数量已经达到 `NOMBRE_MAX_PRODUITS`，就拒绝创建（抛出 `BadRequestException`）。用一个很小的值（例如 `1`）检查：一旦达到上限，创建就会失败。由于你的交易平台里已经有几个产品了，所以紧接着的第一次创建就会失败，而不是第二次。
+</Exercice>
+
+<Exercice numero="4.13" titre="故意触发校验失败">
+把上面的 `validerEnvironnement`（“校验环境变量”）加到 `ConfigModule.forRoot`，用 `NOMBRE_MAX_PRODUITS` 代替 `NOMBRE_MAX_VILLAGES`。暂时从 `.env` 中删掉 `NOMBRE_MAX_PRODUITS`，重新启动服务器：记下启动时的确切错误信息。再把变量加回去，让应用重新正常启动。
+</Exercice>
+
+</Exercices>

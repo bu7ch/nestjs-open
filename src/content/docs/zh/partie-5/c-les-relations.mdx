@@ -1,0 +1,190 @@
+---
+title: "c · 关联关系"
+description: "把表连接起来，加载关联的数据，并理解数据库会拒绝什么。"
+projet: loup-garou
+duree: 65
+prerequis: "b 节（Repository）。"
+exercices: 5
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+一个村庄有多名玩家，每名玩家有一个角色。我们不把所有东西都塞进一张表，而是给**村庄**建一张表，给**用户**建一张表，再建第三张表 `participations`（“参与记录”），它表达的是“这个用户在这个村庄里玩，担任这个角色，是生是死”。`participations` 的每一行都包含两个**外键**：一个村庄的编号和一个用户的编号。
+
+外键是这样一列：它的值必须对应另一张表中某一行的 `id`。TypeORM 会根据两个互相呼应的装饰器替你创建它：
+
+- `@ManyToOne`：“多”的一方。**带有外键列的就是它**：一个村庄对应多条参与记录。
+- `@OneToMany`：“一”的一方，也就是反方向。它不创建任何列，只是让你能从村庄读取参与记录。
+
+```ts title="src/villages/village.entity.ts" {2,12,13}
+import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';
+import type { Participation } from './participation.entity.js';
+
+@Entity('villages')
+export class Village {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	nom: string;
+
+	@OneToMany('Participation', 'village')
+	participations: Participation[];
+}
+```
+
+```ts title="src/villages/participation.entity.ts" {2,16,17,19,20}
+import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
+import type { Village } from './village.entity.js';
+import { Utilisateur } from '../utilisateurs/utilisateur.entity.js';
+
+@Entity('participations')
+export class Participation {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column()
+	role: string;
+
+	@Column({ default: true })
+	vivant: boolean;
+
+	@ManyToOne('Village', 'participations', { onDelete: 'CASCADE' })
+	village: Village;
+
+	@ManyToOne(() => Utilisateur)
+	utilisateur: Utilisateur;
+}
+```
+
+有两个细节需要解释。
+
+**引号里的名字，以及 `import type` 的用法**。`Village` 知道 `Participation`，`Participation` 也知道 `Village`：两个文件互相导入。如果用普通的导入加上 `() => Village` 来写，服务器会在启动时崩溃，报错 `ReferenceError: Cannot access 'Village' before initialization`（初始化之前无法访问 'Village'），因为每个文件都在等另一个先加载完。解决办法是：用**名字**（`'Village'`）来指代另一个实体，并用 `import type` 导入它。这种导入只在编译时存在，不会出现在生成的 JavaScript 里。这样就没有真正的导入，也就没有循环了。至于 `Utilisateur`（“用户”），它不知道 `Participation`：关系只在一方声明，普通导入就够了。
+
+**选项 `onDelete: 'CASCADE'` 的作用**：下文会再讲到它。
+
+## 加载关联的数据
+
+默认情况下，TypeORM 只加载所查询的那张表的列。如果还想得到关联的数据，就要用 `relations` 选项说明：
+
+```ts title="src/villages/villages.service.ts" {13,24,33,34}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Village } from './village.entity.js';
+import { Participation } from './participation.entity.js';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+
+@Injectable()
+export class VillagesService {
+	constructor(
+		@InjectRepository(Village) private readonly villages: Repository<Village>,
+		@InjectRepository(Participation) private readonly participations: Repository<Participation>,
+		private readonly utilisateursService: UtilisateursService,
+	) {}
+
+	creer(nom: string) {
+		const village = this.villages.create({ nom });
+		return this.villages.save(village);
+	}
+
+	async trouverUn(id: number) {
+		const village = await this.villages.findOne({
+			where: { id },
+			relations: { participations: { utilisateur: true } },
+		});
+		if (!village) throw new NotFoundException(`Village ${id} introuvable`);
+		return village;
+	}
+
+	async rejoindre(villageId: number, utilisateurId: number, role: string) {
+		const village = await this.villages.findOneBy({ id: villageId });
+		if (!village) throw new NotFoundException(`Village ${villageId} introuvable`);
+		const utilisateur = await this.utilisateursService.trouverUn(utilisateurId);
+		const participation = this.participations.create({ village, utilisateur, role });
+		return this.participations.save(participation);
+	}
+}
+```
+
+这个服务使用了 `UtilisateursService`。后者在另一个模块里，所以 `UtilisateursModule` 必须**导出**它，`VillagesModule` 必须**导入** `UtilisateursModule`，和第 3 部分 d 节完全一样。`VillagesModule` 还要声明自己的两个实体：
+
+```ts title="src/villages/villages.module.ts"
+@Module({
+	imports: [TypeOrmModule.forFeature([Village, Participation]), UtilisateursModule],
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+控制器提供 `POST /api/villages`、`GET /api/villages/:id` 和 `POST /api/villages/:id/rejoindre`（“加入”，请求体为 `utilisateurId` 和 `role`），并像第 4 部分那样使用经过校验的 DTO。有一个村庄和两名玩家时，`GET /api/villages/1` 返回：
+
+```json
+{
+	"id": 1,
+	"nom": "Lune Rousse",
+	"participations": [
+		{ "id": 1, "role": "loup-garou", "vivant": true, "utilisateur": { "id": 2, "pseudo": "LouveGrise" } },
+		{ "id": 2, "role": "voyante", "vivant": true, "utilisateur": { "id": 3, "pseudo": "Chasseur42" } }
+	]
+}
+```
+
+如果没有 `relations` 选项，`participations` 这个键根本不会出现：`rejoindre` 用 `findOneBy` 读取村庄，所以它的响应里就没有这个键。
+
+## 数据库会拒绝什么
+
+试着删除一个正在某个村庄里玩的用户。响应是 `500` 错误，服务器显示：
+
+```text
+update or delete on table "utilisateurs" violates foreign key constraint "FK_…" on table "participations"
+```
+
+这不是你代码里的 bug，而是 PostgreSQL 在**保护数据的完整性**。删除这个用户，就会留下一些参与记录，指向已经不存在的行，所以数据库不让你这么做。反过来也一样：为不存在的用户创建参与记录会失败（`insert or update on table … violates foreign key constraint`）。
+
+拒绝是默认行为。如果它不合理，就选择别的方式：这正是 `Participation.village` 上 `onDelete: 'CASCADE'` 的作用。删除一个村庄，它的所有参与记录也会随之消失。这很合理，因为没有了村庄，参与记录就毫无意义。但不要习惯性地到处使用它：玩家离开游戏时，是否自动删除他的历史记录，就是一个需要仔细权衡的决定。
+
+不过，用 `500` 来表示拒绝并不合适：客户端并没有弄坏什么，它只是请求了一件数据不允许的事。SQL 错误码 `23503` 表示这种违规，你可以捕获它，并返回 `409 Conflict`：
+
+```ts {1,6-7}
+import { QueryFailedError } from 'typeorm';
+
+try {
+	await this.utilisateurs.delete(id);
+} catch (erreur) {
+	if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23503') {
+		throw new ConflictException('Cet utilisateur participe à un village : suppression impossible');
+	}
+	throw erreur;
+}
+```
+
+最后的 `throw erreur` 很重要：其他任何错误都必须原样继续向上抛出。
+
+<Exercices partie={5} de={9} a={13}>
+
+<Exercice numero="5.9" titre="卖家的产品">
+把 `Produit` 和 `Vendeur` 关联起来：产品一方用 `@ManyToOne`（带 `onDelete: 'CASCADE'`），卖家一方用 `@OneToMany`。添加 `POST /api/vendeurs/:id/produits`，创建属于这个卖家的产品（卖家不存在时返回 `404`），使用第 4 部分的 DTO。数据库里已有的产品没有卖家，这很正常。用 `\d produits` 查看 TypeORM 添加的 `vendeurId` 列。
+</Exercice>
+
+<Exercice numero="5.10" titre="卖家及其产品">
+用 `relations` 选项，让 `GET /api/vendeurs/:id` 同时返回该卖家的产品。和不带这个选项时的响应比较一下：`produits` 键消失了。
+</Exercice>
+
+<Exercice numero="5.11" titre="规格">
+规格现在变成一张表：创建实体 `Variante`（“规格”，包含 `id`、`nom`，以及带 `default: 0` 的 `stock`，即“库存”），与 `Produit` 关联（`@ManyToOne`，带 `onDelete: 'CASCADE'`）。添加 `POST /api/produits/:id/variantes`（产品不存在时返回 `404`），并让 `GET /api/produits/:id` 返回产品的规格。别忘了两个实体互相导入时的那个启动错误。
+</Exercice>
+
+<Exercice numero="5.12" titre="订单及其明细">
+创建 `Commande`（“订单”，包含 `id`，以及用 `@CreateDateColumn()` 的 `dateCommande`，即“下单日期”）和 `LigneCommande`（“订单明细”，包含 `id`、`quantite`，即“数量”），后者与所属订单（`onDelete: 'CASCADE'`）和一个 `Variante` 关联。在 `Commande` 上用 `{ cascade: true }` 声明 `lignes`（“明细”）：这样 `save` 会一次性写入订单和它的所有明细。`POST /api/commandes` 接收 `{ "lignes": [{ "varianteId": 1, "quantite": 2 }] }`（用 `@ValidateNested` 完整校验嵌套数组超出了这一部分的范围；但由于启用了 `forbidNonWhitelisted`，你的 DTO 至少要用 `@IsArray()` 声明 `lignes`，否则请求会被拒绝）。`GET /api/commandes/:id` 返回订单及其明细、每条明细的规格，以及每个规格所属的产品。
+</Exercice>
+
+<Exercice numero="5.13" titre="故意破坏完整性">
+订购一个不存在的规格（`"varianteId": 999`）：记下服务器的确切错误信息。然后下一个真实的订单，再尝试删除所订产品的卖家：记下错误，并解释数据库为什么拒绝。最后，捕获这种违规（错误码 `23503`），让删除卖家时返回 `409 Conflict` 和清楚的消息，同时不破坏未知卖家的 `404`。
+</Exercice>
+
+</Exercices>

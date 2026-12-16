@@ -1,0 +1,136 @@
+---
+title: "b · 给 API 加上版本"
+description: "改变响应，又不弄坏现有的客户端：在 URL 中标明版本，并声明旧版已弃用。"
+projet: loup-garou
+duree: 45
+prerequis: "a 节（文档）；第 6 部分（端到端测试）。"
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+你的 API 有客户端：一个前端，也许还有一个移动应用，也许还有另一个服务。一旦你改变某个路由返回的内容，它们可能会同时全部出问题。下一节恰好就要这样做：`GET /api/villages` 现在返回一个村庄**数组**，而分页列表必须返回一个**对象**（村庄，加上关于这一页的信息）。使用 `villages.map(...)` 的客户端就会崩溃。
+
+## 什么会弄坏客户端，什么不会
+
+| 改动 | 会弄坏现有的客户端吗？ |
+|---|---|
+| 在响应中添加字段 | 不会（客户端会忽略它不认识的内容） |
+| 添加路由 | 不会 |
+| 添加**可选**参数 | 不会 |
+| 移除或重命名字段 | **会** |
+| 改变字段的类型（`number` → `string`） | **会** |
+| 用对象包住数组 | **会** |
+| 添加**必填**参数 | **会** |
+
+只要你做的都是表格前半部分的改动，就不需要版本。对于其他改动，我们在旧版旁边发布一个**新版本**，给客户端留出迁移的时间，然后再移除旧版。
+
+## 标明版本的三种方式
+
+NestJS 提供三种方式：放在 **URL** 中（`/v2/api/villages`）、放在**请求头**中（`X-API-Version: 2`），或放在**媒体类型**中（`Accept: application/json;v=2`）。我们选择 URL：它在哪里都看得见（日志、浏览器、文档），而且一个链接就能完整地包含它。请求头方式则有一个陷阱，我们实测过，见下文。
+
+起点有一处要小心：现有的客户端调用的是 `/api/villages`，**没有**版本。它们不应该需要做任何改动。所以我们启用版本控制时，把 `VERSION_NEUTRAL` 设为默认版本：
+
+```ts title="src/configurer-app.ts" {7}
+import { VersioningType, VERSION_NEUTRAL } from '@nestjs/common';
+
+export function configurerApp(app: INestApplication) {
+	app.use(helmet());
+	app.enableCors({ origin: ['http://localhost:5173'] });
+	app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+	app.enableVersioning({ type: VersioningType.URI, defaultVersion: VERSION_NEUTRAL });
+}
+```
+
+没有 `@Version` 的路由是“中立”的：它在原来的 URL 上响应，和以前完全一样。如果你写的是 `defaultVersion: '1'`，同一个路由就会移到 `/v1/api/villages`，而 `/api/villages` 会返回 `404`：部署的那一天，你所有现有的客户端都会出问题。
+
+## 一个路由，两个版本
+
+```ts title="src/villages/villages.controller.ts" {4,5,10}
+@Get()
+@ApiOperation({ summary: 'Liste tous les villages (ancienne version, sans pagination)', deprecated: true })
+@ApiOkResponse({ type: [VillageReponseDto] })
+@Header('Deprecation', 'true')
+@Header('Sunset', 'Wed, 31 Dec 2031 23:59:59 GMT')
+listerV1() {
+	return this.service.toutes();
+}
+
+@Version('2')
+@Get()
+@ApiOperation({ summary: 'Liste les villages' })
+lister() {
+	return this.service.toutes(); // 下一节会让它有所变化
+}
+```
+
+- 第一个方法没有 `@Version`：它是旧版，地址还是平常的 `/api/villages`。
+- 第 4 和 5 行：两个响应头会提醒客户端。`Deprecation: true` 表示“这个路由已弃用”；`Sunset`（RFC 8594 标准）给出一个日期，从那天起它就可能消失。只有这类警告是客户端程序能自己读取的：你发的通知（电子邮件、版本说明）只能提醒人。
+- `deprecated: true` 会让 Swagger UI 给这个路由加上删除线，并把这一信息写入 OpenAPI 文件。
+- 第 10 行：新版本。`@Version('2')` 把它放在 **`/v2/api/villages`** 下。`v2` 出现在 `api/` **之前**，因为本课程把 `api/` 写在了控制器的路径里：URL 就是 `version + chemin du contrôleur`（版本 + 控制器路径）。
+
+Swagger 文档包含两个路径：`/api/villages`（带删除线）和 `/v2/api/villages`。
+
+### 没有变化的路由
+
+还有一个陷阱。村庄详情（`GET /api/villages/:id`）也是中立的，而中立的路由**不会**在某个版本下响应：`/v2/api/villages/3` 会得到 `404`。这样一来，迁移到 v2 的客户端就得混用带 `/v2` 和不带 `/v2` 的 URL。我们要明确说明这个路由同时存在于两边：
+
+```ts title="src/villages/villages.controller.ts" {1}
+@Version([VERSION_NEUTRAL, '2'])
+@Get(':id')
+trouver(@Param('id', ParseIntPipe) id: number) {
+	return this.service.trouver(id);
+}
+```
+
+这样，它在 `/api/villages/3` 和 `/v2/api/villages/3` 上都会响应。而 `/v1/api/villages/3` 仍然是 `404`：第 1 版从来没有前缀，也不会给它加上。
+
+## 测试两个版本
+
+```ts title="test/villages.e2e-spec.ts"
+it('v1 (sans version) renvoie un tableau et annonce sa fin de vie', async () => {
+	const r = await http().get('/api/villages').set('Authorization', entete).expect(200);
+	expect(Array.isArray(r.body)).toBe(true);
+	expect(r.headers['deprecation']).toBe('true');
+	expect(r.headers['sunset']).toContain('2031');
+});
+
+it('v2 n\'annonce rien', async () => {
+	const r = await http().get('/v2/api/villages').set('Authorization', entete).expect(200);
+	expect(r.headers['deprecation']).toBeUndefined();
+});
+
+it('le détail répond sans version comme en v2, mais pas en v1 explicite', async () => {
+	await http().get('/api/villages/1').set('Authorization', entete).expect(200);
+	await http().get('/v2/api/villages/1').set('Authorization', entete).expect(200);
+	await http().get('/v1/api/villages/1').set('Authorization', entete).expect(404);
+});
+```
+
+## 为什么不用请求头？
+
+我们在一个小型测试项目中用 `VersioningType.HEADER`（请求头 `X-API-Version`）做了同样的试验，发现了两个意外：
+
+- **声明的顺序决定结果。** 中立的路由能匹配请求的**所有**版本。如果它写在 `@Version('2')` 路由之前，那么带有 `X-API-Version: 2` 的请求得到的仍然是中立路由的响应。使用 URL 时，两个路由的地址不同，不会互相干扰。
+- **`defaultVersion: '1'` 还不够。** 没有带请求头的请求会得到 `404`，而我们期望的是第 1 版。
+
+这不是请求头方式的缺陷（很多 API 都在用），只是需要更加小心地测试。对第一个 API 来说，URL 是最容易预料的方式。
+
+<Exercices partie={9} de={4} a={6}>
+
+<Exercice numero="9.4" titre="商品目录的 v2">
+在你的交易平台上，用 `VERSION_NEUTRAL` 启用基于 URL 的版本控制。`GET /api/produits` 保持原样（没有编号的版本），再添加 `GET /v2/api/produits`，目前返回同样的内容。编写端到端测试：两个 URL 都返回 `200`，而 `/v1/api/produits` 返回 `404`。
+</Exercice>
+
+<Exercice numero="9.5" titre="宣布旧版即将停用">
+在旧路由上添加 `Deprecation` 和 `Sunset` 响应头（未来的一个固定日期，例如 2031 年 12 月 31 日），并在 Swagger 中把它标为 `deprecated: true`。编写两个测试：v1 会发送这些响应头，v2 一个也不发送。在 `/docs` 中确认 v1 带有删除线，并且两个路径都出现了。
+</Exercice>
+
+<Exercice numero="9.6" titre="没有变化的路由">
+确认第 3 部分写的、没有版本的 `GET /api/produits/:id` 仍然能响应。用测试验证 `/v2/api/produits/1` 返回 `404`，然后用 `@Version([VERSION_NEUTRAL, '2'])` 修正，并证明两个地址都返回 `200`，而 `/v1/api/produits/1` 仍然是 `404`。在测试的注释中说明为什么最后这种情况是正常的。
+</Exercice>
+
+</Exercices>

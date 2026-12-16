@@ -1,0 +1,86 @@
+---
+title: "c · 파이프"
+description: "ValidationPipe 뒤에 있는 일반적인 원리: 인자를 변환하고 검증하기."
+projet: loup-garou
+duree: 35
+prerequis: "섹션 b (class-validator)."
+exercices: 3
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+사실 `ValidationPipe`는 더 일반적인 개념의 한 가지 예예요. **파이프**(pipe)는 인자가 메서드에 도착하기 전에 그 인자를 변환하거나 검증해요. 요청 본문 전체뿐 아니라 매개변수 하나에만 적용할 수도 있어요.
+
+## NestJS가 제공하는 파이프
+
+`ParseIntPipe`는 URL 매개변수(항상 문자열이에요)를 숫자로 바꾸고, 숫자가 아니면 `400`으로 요청을 거부해요.
+
+```ts
+import { Controller, Get, Param, ParseIntPipe } from '@nestjs/common';
+
+@Get(':id')
+trouverUn(@Param('id', ParseIntPipe) id: number) {
+	// 여기서 id는 이미 number예요. 보장돼요
+}
+```
+
+이 파이프가 없으면 `id`는 숫자 `1`이 아니라 문자열 `"1"`이에요. `/api/villages/abc`도 그대로 메서드까지 들어오고, 잘못된 값인지는 직접 알아내야 해요.
+
+## 나만의 파이프 작성하기
+
+파이프는 `PipeTransform`을 구현하는 클래스이고, 메서드는 `transform` 하나뿐이에요.
+
+```ts title="src/villages/pipes/role-valide.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+
+const ROLES = ['loup-garou', 'villageois', 'voyante'] as const;
+
+@Injectable()
+export class RoleValidePipe implements PipeTransform {
+	transform(valeur: string) {
+		if (!ROLES.includes(valeur as (typeof ROLES)[number])) {
+			throw new BadRequestException(`Rôle inconnu : ${valeur}`);
+		}
+		return valeur;
+	}
+}
+```
+
+```ts
+@Get('role/:role')
+trouverParRole(@Param('role', RoleValidePipe) role: string) {
+	// role은 반드시 'loup-garou', 'villageois', 'voyante' 중 하나예요
+}
+```
+
+## 기본값
+
+`DefaultValuePipe`는 매개변수가 없을 때 쓸 값을 정해요. 선택적인 쿼리 문자열에 유용하고, 다른 파이프와 함께 쓸 수 있어요.
+
+```ts
+import { DefaultValuePipe, Query } from '@nestjs/common';
+
+@Get()
+trouverTous(@Query('limite', new DefaultValuePipe(10), ParseIntPipe) limite: number) {
+	// limite가 없으면 10, 있으면 그 값을 숫자로 바꾼 값이에요
+}
+```
+
+<Exercices partie={4} de={8} a={10}>
+
+<Exercice numero="4.8" titre="ParseIntPipe">
+`GET /api/produits/:id`의 `id` 매개변수에 `ParseIntPipe`를 적용하세요. `/api/produits/1`은 여전히 동작하고, `/api/produits/abc`는 이제 `400`으로 실패하는지 확인하세요. `if`는 하나도 쓰지 않았어요.
+</Exercice>
+
+<Exercice numero="4.9" titre="직접 만든 파이프">
+위의 `RoleValidePipe`("올바른 역할 파이프")를 본떠 `CategorieValidePipe`("올바른 카테고리 파이프")를 작성하세요. 카테고리 목록은 섹션 b의 DTO와 똑같이 하세요. 이 파이프를 쓰는 라우트 `GET /api/produits/categorie/:categorie`를 추가하고, 그 카테고리의 상품을 돌려주세요.
+</Exercice>
+
+<Exercice numero="4.10" titre="기본 개수 제한">
+`GET /api/produits`에 `?limite=...`("제한")를 추가하세요. `DefaultValuePipe(10)`과 `ParseIntPipe`를 함께 써서 앞에서부터 `limite`개의 상품만 돌려주세요. 매개변수 없이 호출하면 최대 10개, `?limite=1`이면 하나만 돌려주는지 확인하세요.
+</Exercice>
+
+</Exercices>

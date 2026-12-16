@@ -1,0 +1,98 @@
+---
+title: "c · Express, ein echtes Framework"
+description: "Derselbe Server mit Express: Routing, Parameter, JSON-Body."
+duree: 45
+prerequis: "Abschnitt b (npm und package.json)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**Express** ist ein minimalistisches HTTP-Framework: Es kann nichts, was das Modul `http` nicht auch schon konnte, aber es befreit dich vom Routing von Hand, vom Zerlegen der URL und vom stückweisen Lesen des Bodys.
+
+```bash
+npm install express
+```
+
+```js title="serveur.js"
+import express from 'express';
+
+const app = express();
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+app.get('/api/villages', (req, res) => {
+	res.json(villages);
+});
+
+app.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+Vergleiche das mit Abschnitt a: kein `req.method === 'GET' && req.url === '...'` mehr, kein `JSON.stringify` und kein Header, den du von Hand setzen musst – `app.get(chemin, gestionnaire)` (Pfad, Handler) und `res.json(valeur)` (Wert) erledigen das alles.
+
+## Parameter in der URL
+
+Ein Pfadabschnitt mit vorangestelltem `:` steht dir in `req.params` zur Verfügung:
+
+```js
+app.get('/api/villages/:id', (req, res) => {
+	const village = villages.find((v) => v.id === req.params.id);
+	if (!village) {
+		res.status(404).json({ message: 'Village introuvable' });
+		return;
+	}
+	res.json(village);
+});
+```
+
+Der Query-String (`?tri=nom`) dagegen landet in `req.query`:
+
+```js
+app.get('/api/villages', (req, res) => {
+	const resultat = req.query.tri === 'nom' ? [...villages].sort((a, b) => a.nom.localeCompare(b.nom)) : villages;
+	res.json(resultat);
+});
+```
+
+## Den Body einer Anfrage lesen
+
+Standardmäßig liest Express den Body von Anfragen nicht – du musst es ausdrücklich verlangen, mit der Middleware `express.json()` (um Middlewares geht es in Abschnitt d).
+
+```js
+app.use(express.json());
+
+app.post('/api/villages', (req, res) => {
+	const village = req.body; // schon ein JavaScript-Objekt, schon geparst
+	villages.push(village);
+	res.status(201).json(village);
+});
+```
+
+Ohne `express.json()` wäre `req.body` `undefined`: Du musst die Stücke der Anfrage nicht mehr wie in Abschnitt a selbst sammeln, aber du musst dieses Verhalten ausdrücklich einschalten.
+
+<Exercices partie={2} de={8} a={11}>
+
+<Exercice numero="2.8" titre="Ein minimaler Express-Server">
+Installiere Express im Projekt aus Abschnitt b. Schreibe `GET /api/villages`, das das Array mit `res.json()` als JSON zurückgibt.
+</Exercice>
+
+<Exercice numero="2.9" titre="Eine Route mit Parameter">
+Füge `GET /api/villages/:id` hinzu. Wenn kein Dorf passt, antworte mit `404`, und zwar mit `res.status(404).json({ message: 'Village introuvable' })`.
+</Exercice>
+
+<Exercice numero="2.10" titre="Ein Dorf erstellen">
+Füge `app.use(express.json())` hinzu und dann `POST /api/villages`: Hänge `req.body` an das Array im Arbeitsspeicher an und gib es mit dem Status `201` zurück.
+</Exercice>
+
+<Exercice numero="2.11" titre="Nach Namen filtern">
+Erweitere die bestehende Route um `GET /api/villages?nom=Lune`: Wenn `nom` in `req.query` steht, gib nur die Dörfer zurück, deren Name diesen Text enthält (Groß- und Kleinschreibung spielt keine Rolle).
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,124 @@
+---
+title: "a · 백엔드에 필요한 모던 JavaScript"
+description: "const/let, 화살표 함수, 구조 분해, 스프레드, 모듈."
+duree: 40
+prerequis: "파트 0 완료: 터미널, Git, VS Code, Node.js 설치."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+JavaScript는 처음 나온 뒤로 많이 달라졌어요. 이 섹션에서는 강좌 내내 만나게 될 문법을 다뤄요. 언어 전체가 아니라, 명확한 백엔드 코드를 쓰는 데 필요한 만큼만 배워요.
+
+## `const`와 `let`
+
+`var`는 잊으세요. 유효 범위(scope) 문제를 일으키는데, `const`와 `let`을 쓰면 피할 수 있어요. 기본으로 `const`를 쓰고, 변수의 값이 바뀌어야 할 때만 `let`을 쓰세요.
+
+```js
+const nom = 'Lune Rousse'; // 다시 할당하지 않아요
+let tour = 1; // 앞으로 값이 증가해요
+tour = tour + 1;
+```
+
+## 화살표 함수
+
+화살표 함수(*arrow function*)는 일반 함수보다 짧게 쓸 수 있어요. 특히 인자로 넘기는 작은 함수에 잘 어울려요.
+
+```js
+// 일반 함수
+function estUnLoup(joueur) {
+	return joueur.role === 'loup-garou';
+}
+
+// 같은 일을 하는 화살표 함수
+const estUnLoup = (joueur) => joueur.role === 'loup-garou';
+```
+
+인자가 하나이고 반환하는 표현식도 하나라면 괄호와 `return`을 생략할 수 있어요. `.filter()`나 `.map()` 같은 메서드와 함께 쓸 때 편리해요.
+
+```js
+const joueurs = [
+	{ pseudo: 'Clémence', role: 'loup-garou' },
+	{ pseudo: 'Yanis', role: null },
+	{ pseudo: 'Oscar', role: 'loup-garou' },
+];
+
+const loups = joueurs.filter((j) => j.role === 'loup-garou');
+const pseudos = joueurs.map((j) => j.pseudo);
+```
+
+## 구조 분해
+
+매번 `objet.champ`("객체.필드")처럼 쓰지 않고도 객체의 필드나 배열의 요소를 꺼낼 수 있어요.
+
+```js
+const village = { nom: 'Lune Rousse', joueurs: ['Clémence', 'Yanis', 'Maëlle'] };
+const { nom, joueurs } = village;
+
+const [premier, deuxieme] = joueurs;
+```
+
+구조 분해를 하면서 필드 이름을 바꿀 수도 있어요. 예를 들어 `{ joueurs: liste }`처럼요. 함수 안에서 `joueurs`("플레이어들")라는 이름을 이미 쓰고 있을 때 유용해요.
+
+기본값도 줄 수 있어요. 선택적인 필드에 유용해요.
+
+```js
+function presenter({ pseudo, role = 'rôle inconnu' }) {
+	return `${pseudo} (${role})`;
+}
+```
+
+여기서 백틱으로 감싼 **템플릿 리터럴**도 눈여겨보세요. `${...}`로 값을 끼워 넣어요. `+`로 문자열을 잇는 것보다 읽기 쉬워요.
+
+## 스프레드와 모듈
+
+스프레드(`...`)는 객체나 배열의 내용을 다른 객체나 배열에 복사해요. 원본을 건드리지 않고 값을 바꿀 때 흔히 쓰는 방법이에요.
+
+```js
+const optionsParDefaut = { phase: 'jour', tour: 1 };
+const partieEnCours = { ...optionsParDefaut, tour: 3 };
+// { phase: 'jour', tour: 3 }
+```
+
+마지막으로, 코드는 여러 파일로 나뉘고 `import`와 `export`로 연결돼요.
+
+```js title="villages.mjs"
+export function creerVillage(nom) {
+	return { nom, joueurs: [] };
+}
+```
+
+```js title="main.mjs"
+import { creerVillage } from './villages.mjs';
+
+const village = creerVillage('Lune Rousse');
+```
+
+`.mjs` 확장자는 이 파일이 `import`/`export`를 쓴다고 Node에 분명히 알려 줘요. 그냥 `.js` 확장자를 쓰면 `Cannot use import statement outside a module` 오류가 나요.
+
+<Exercices partie={1} de={1} a={3}>
+
+<Exercice numero="1.1" titre="모던 JavaScript로 리팩터링하기">
+다음 함수를 `const`, 화살표 함수, 구조 분해, 템플릿 리터럴을 써서 다시 작성하세요.
+
+```js
+function decrire(joueur) {
+  var pseudo = joueur.pseudo;
+  var role = joueur.role;
+  return pseudo + ' est ' + (role || 'un rôle encore inconnu');
+}
+```
+</Exercice>
+
+<Exercice numero="1.2" titre="작은 모듈 만들기">
+`.mjs` 파일 두 개를 만드세요. `village.mjs`에서는 `ajouterJoueur(village, pseudo)`("플레이어 추가") 함수를 내보내세요. 이 함수는 원본을 바꾸지 않고, 플레이어가 추가된 **새로운** 마을을 반환해요(`joueurs` 배열에 스프레드를 쓰세요). `main.mjs`에서는 이 함수를 가져오고, 원래 마을이 바뀌지 않았는지 `console.log`로 확인하세요.
+</Exercice>
+
+<Exercice numero="1.3" titre="나머지 매개변수와 기본값">
+`compterVotes(cible = 'personne', ...votes)`("투표 세기") 함수를 작성하세요. `cible`("대상")은 기본값이 있는 닉네임이고, `...votes`는 그 뒤에 오는 모든 인자를 배열로 모아요. 이것을 **나머지 매개변수**(rest)라고 해요. 함수는 `votes`에 `cible`이 몇 번 나오는지 반환해요. 인자 없이 `compterVotes()`를 호출해도 오류가 나지 않는지 확인하세요.
+</Exercice>
+
+</Exercices>

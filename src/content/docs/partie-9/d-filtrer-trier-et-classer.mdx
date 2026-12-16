@@ -132,7 +132,7 @@ async classement(@Query() { page, limite }: PaginationDto) {
 
 Plusieurs choses changent par rapport à la liste des villages :
 
-- **`getRawMany` au lieu de `getMany`.** Le résultat n'est plus une entité, c'est une ligne calculée (`pseudo`, `parties`, `survies`). on utilise `offset` et `limit` (les équivalents de `skip` et `take` pour des lignes brutes) et **on compte à part** le nombre de joueurs classés.
+- **`getRawMany` au lieu de `getMany`.** Le résultat n'est plus une entité, c'est une ligne calculée (`pseudo`, `parties`, `survies`). On utilise `offset` et `limit` (les équivalents de `skip` et `take` pour des lignes brutes) et **on compte à part** le nombre de joueurs classés.
 - **`::int`.** PostgreSQL renvoie `COUNT` sous forme de texte (`'3'`), à cause de sa taille possible ; on le convertit pour que le JSON contienne un nombre.
 - **`COUNT(*) FILTER (WHERE p.vivant)`** compte seulement les lignes vivantes du groupe : une seule requête donne parties **et** survies.
 - **Le classement a trois critères** (survies, puis parties, puis identifiant) : deux joueurs à égalité sont toujours dans le même ordre, donc les pages restent stables.

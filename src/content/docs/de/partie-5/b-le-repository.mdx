@@ -1,0 +1,123 @@
+---
+title: "b · Das Repository"
+description: "Zeilen erstellen, lesen, ändern und löschen, mit dem Repository von TypeORM."
+projet: loup-garou
+duree: 55
+prerequis: "Abschnitt a (PostgreSQL und TypeORM)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Das Repository einer Entity bietet alles, was du brauchst, um ihre Zeilen zu lesen und zu schreiben. Alle seine Methoden sind **asynchron**: Sie sprechen mit der Datenbank, das braucht Zeit, also geben sie eine Promise zurück – Teil 1, Abschnitt b kommt dir hier wieder zugute.
+
+Füge zuerst ein DTO hinzu, um einen Benutzer zu erstellen (Teil 4: `@IsString()` und `@IsNotEmpty()`), und vervollständige dann den Service:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {16,22,23,28,29,33}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { CreerUtilisateurDto } from './dto/creer-utilisateur.dto.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+
+	async trouverUn(id: number) {
+		const utilisateur = await this.utilisateurs.findOneBy({ id });
+		if (!utilisateur) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+		return utilisateur;
+	}
+
+	creer(dto: CreerUtilisateurDto) {
+		const utilisateur = this.utilisateurs.create(dto);
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async modifierPseudo(id: number, pseudo: string) {
+		const utilisateur = await this.trouverUn(id);
+		utilisateur.pseudo = pseudo;
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async supprimer(id: number) {
+		const resultat = await this.utilisateurs.delete(id);
+		if (resultat.affected === 0) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+	}
+}
+```
+
+Jede hervorgehobene Methode verdient ein paar Worte:
+
+- `findOneBy({ id })` gibt die Zeile zurück oder `null`, wenn es sie nicht gibt – dieses `null` musst du selbst in ein `404` verwandeln, wie beim Array im Arbeitsspeicher in Teil 3.
+- `create(dto)` baut eine Instanz der Entity, **ohne** die Datenbank anzufassen. `save(...)` schreibt sie und gibt sie dir mit ihrer frisch vergebenen `id` zurück.
+- Rufst du `save` für eine Instanz auf, die schon eine `id` hat, legt es keine neue Zeile an: Es **aktualisiert** die vorhandene. Genau das macht `modifierPseudo` („Spitznamen ändern“).
+- `delete(id)` gibt ein Objekt zurück, dessen `affected` die gelöschten Zeilen zählt: `0` heißt, dass keine diese `id` hatte.
+
+Der Controller bringt gegenüber Teil 3 nichts Neues: `@Get(':id')`, `@Post()`, `@Patch(':id')` und `@Delete(':id')` rufen diese Methoden auf, mit `ParseIntPipe` für die `id`. Bei `DELETE` ergänzt du `@HttpCode(204)`: „gelöscht, nichts zurückzugeben“.
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Delete(':id')
+@HttpCode(204)
+async supprimer(@Param('id', ParseIntPipe) id: number) {
+	await this.utilisateursService.supprimer(id);
+}
+```
+
+Beachte, was sich durch den Umstieg auf die Datenbank **nicht ändert**: Der Controller ist gleich geblieben. `trouverTous()` gibt jetzt eine Promise statt eines Arrays zurück, und NestJS wartet von selbst darauf, bevor es antwortet. Darin liegt der Nutzen der Trennung von Controller und Service aus Teil 3: Nur der Service weiß, woher die Daten kommen.
+
+## Filtern, sortieren, begrenzen
+
+`find` nimmt Optionen entgegen, damit du nur das abrufst, was du brauchst:
+
+```ts
+this.utilisateurs.find({
+	where: { pseudo: 'LouveGrise' },
+	order: { id: 'ASC' },
+	take: 10,
+});
+```
+
+`where` filtert, `order` sortiert, `take` begrenzt die Anzahl der Zeilen (das `limite` der `DefaultValuePipe` aus Teil 4, Abschnitt c findet hier endlich seinen Platz). Und um nur bestimmte Spalten zu lesen, gibt es `select: { pseudo: true }`.
+
+## Spalten haben Optionen
+
+`@Column()` nimmt ein Objekt mit Optionen entgegen. Den einfachen Fall kennst du schon; hier sind zwei weitere:
+
+```ts
+@Column({ default: true })
+vivant: boolean;
+
+@Column({ type: 'numeric', precision: 10, scale: 2 })
+prix: number;
+```
+
+`default` gibt den Zeilen einen Wert, die ohne ihn erstellt werden. `type: 'numeric'` verlangt eine exakte Dezimalzahl mit insgesamt `precision` Ziffern, davon `scale` nach dem Komma – der richtige Typ für Geld, anders als eine Gleitkommazahl, die rundet. Eine Überraschung wartet auf dich: PostgreSQL gibt diesen Typ als **String** zurück (`"129.90"`), nicht als Zahl, damit nie Genauigkeit verloren geht. Das ist kein Bug.
+
+<Exercices partie={5} de={5} a={8}>
+
+<Exercice numero="5.5" titre="Ein Verkäufer anhand seiner ID">
+Füge `GET /api/vendeurs/:id` mit `findOneBy` und `ParseIntPipe` hinzu. Antworte mit einer `NotFoundException`, wenn der Verkäufer nicht existiert. Prüfe, dass eine unbekannte ID ein `404` ergibt und eine ID, die keine Zahl ist, ein `400`.
+</Exercice>
+
+<Exercice numero="5.6" titre="Einen Verkäufer umbenennen">
+Füge `PATCH /api/vendeurs/:id` hinzu, das `nom` ändert: Suche den Verkäufer (mit einem `404`, wenn es ihn nicht gibt), ändere seine Eigenschaft und rufe dann `save` auf. Prüfe mit einem `GET`, dass der neue Name wirklich in der Datenbank steht.
+</Exercice>
+
+<Exercice numero="5.7" titre="Einen Verkäufer löschen">
+Füge `DELETE /api/vendeurs/:id` mit `@HttpCode(204)` hinzu und stütze dich auf `affected`, um ein `404` zurückzugeben, wenn nichts gelöscht wurde. Prüfe, dass ein zweites `DELETE` mit derselben `id` ein `404` ergibt.
+</Exercice>
+
+<Exercice numero="5.8" titre="Die Produkte verlassen den Arbeitsspeicher">
+Erstelle die Entity `Produit` (`id`, `nom`, `prix` als `numeric`, `categorie`) und ersetze das Array im Arbeitsspeicher von `ProduitsService` durch ihr Repository. **Alle** Routen aus den Teilen 3 und 4 müssen weiterhin funktionieren: die Liste mit `?limite=` (`take`), `GET /api/produits/:id`, `GET /api/produits/categorie/:categorie` (`where`), die Liste der Kategorien ohne Duplikate (Übung 3.11: `find` mit `select`, dann `Set`) und das validierte Erstellen mit seinem Limit `NOMBRE_MAX_PRODUITS` (Tipp: `count()`). Entferne `variantes` aus dem DTO: Die Varianten kommen in 5.11 als echte Tabelle zurück (die Prüfungen aus den Übungen 4.2, 4.5 und 4.7 zu diesem Feld gelten bis dahin nicht mehr). Nenne die Tabelle `produits` (`@Entity('produits')`) und lege die Entity in eine Datei `*.entity.ts`; mach es bei `variantes` (5.11) und `lignes_commande` (5.12) genauso. Prüfe, dass `prix` als String zurückkommt, und notiere, warum.
+</Exercice>
+
+</Exercices>

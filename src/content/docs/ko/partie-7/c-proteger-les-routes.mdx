@@ -1,0 +1,243 @@
+---
+title: "c · 라우트 보호하기"
+description: "애플리케이션 전체에서 토큰을 확인하는 가드를 만들고, 공개 라우트만 예외로 둬요."
+projet: loup-garou
+duree: 65
+prerequis: "섹션 b(회원 가입과 로그인)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+이제 클라이언트에게 토큰이 있어요. 남은 일은 토큰을 요구하는 거예요. 보호할 라우트마다 `Authorization` 헤더를 읽고, 토큰을 확인하고, 문제가 있으면 컨트롤러 메서드가 실행되기도 전에 요청을 거부해야 해요. 이것이 **가드**(guard)가 하는 일이에요.
+
+가드는 `CanActivate`를 구현하는 클래스예요. NestJS는 컨트롤러보다 **먼저** 가드를 호출해요. 가드가 `true`를 반환하면 요청이 계속 진행되고, 예외를 던지면 그 예외의 상태 코드로 거기서 멈춰요. 파트 2의 미들웨어와 같은 아이디어(라우트 앞에 끼어드는 코드)지만, 더 체계적이에요. 예를 들어 가드는 어떤 컨트롤러의 어떤 메서드가 호출될지 알고 있어요.
+
+## 기본적으로 안전하게
+
+보호할 컨트롤러마다 `@UseGuards(AuthGuard)`를 붙일 수도 있어요. 하지만 라우트 하나를 깜빡하면, 아무런 경고도 없이 모두에게 공개될 위험이 있어요. 그래서 논리를 뒤집어요. 가드는 **애플리케이션 전체**에 적용하고, 열어 둘 라우트에 명시적으로 표시를 해요.
+
+이 표시는 `SetMetadata`로 직접 만든 데코레이터로 해요. `SetMetadata`는 메서드나 클래스에 정보를 붙여 줘요.
+
+```ts title="src/auth/public.decorator.ts"
+import { SetMetadata } from '@nestjs/common';
+
+export const EST_PUBLIC = 'estPublic';
+export const Public = () => SetMetadata(EST_PUBLIC, true);
+```
+
+가드가 요청 객체에 저장할 내용은 작은 타입 두 개로 설명해요.
+
+```ts title="src/auth/types.ts"
+import type { Request } from 'express';
+import type { Role } from '../utilisateurs/utilisateur.entity.js';
+
+export interface PayloadJwt {
+	sub: number;
+	pseudo: string;
+	role: Role;
+}
+
+export interface UtilisateurCourantDonnees {
+	id: number;
+	pseudo: string;
+	role: Role;
+}
+
+export type RequeteAuthentifiee = Request & { utilisateur?: UtilisateurCourantDonnees };
+```
+
+`import type`이 다시 나왔어요. 이 타입들은 컴파일할 때만 존재하고, import한 타입이 데코레이터가 붙은 시그니처에 쓰이면 TypeScript가 이 형식을 요구해요(파트 5, 섹션 c).
+
+## 가드
+
+```ts title="src/auth/auth.guard.ts" {15,16,19,20,23,24}
+import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { EST_PUBLIC } from './public.decorator.js';
+import type { PayloadJwt, RequeteAuthentifiee } from './types.js';
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+	constructor(
+		private readonly jwt: JwtService,
+		private readonly reflector: Reflector,
+	) {}
+
+	async canActivate(contexte: ExecutionContext): Promise<boolean> {
+		const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+		if (estPublic) return true;
+
+		const requete = contexte.switchToHttp().getRequest<RequeteAuthentifiee>();
+		const [type, jeton] = requete.headers.authorization?.split(' ') ?? [];
+		if (type !== 'Bearer' || !jeton) throw new UnauthorizedException('Jeton manquant');
+
+		try {
+			const payload = await this.jwt.verifyAsync<PayloadJwt>(jeton);
+			requete.utilisateur = { id: payload.sub, pseudo: payload.pseudo, role: payload.role };
+		} catch {
+			throw new UnauthorizedException('Jeton invalide ou expiré');
+		}
+		return true;
+	}
+}
+```
+
+- 15, 16번째 줄: `Reflector`가 `@Public()` 표시를 읽어요. 먼저 메서드에서, 그다음 클래스에서 찾아요(`getAllAndOverride`). 공개 라우트는 아무 확인 없이 통과해요.
+- 19, 20번째 줄: 토큰은 `Authorization: Bearer <jeton>` 형태여야 해요(`jeton` 자리에 토큰이 들어가요). 아니면 `401`이에요.
+- 23번째 줄: `verifyAsync`는 서명 **그리고** 만료 시각을 검사하고, 섹션 b의 표에 있는 에러 중 하나를 던져요. 응답에서는 원인을 구분하지 않아요. 클라이언트에게는 `Jeton invalide ou expiré`(유효하지 않거나 만료된 토큰)면 충분해요.
+- 24번째 줄: 모두 정상이면 가드가 **신원 정보를 요청 객체에 저장해요**. 컨트롤러 메서드는 거기서 그 정보를 읽을 수 있어요.
+
+가드를 모든 곳에 적용하려면 `AuthModule`에 `APP_GUARD`라는 특별한 프로바이더로 등록해요.
+
+```ts title="src/auth/auth.module.ts" {1,9}
+import { APP_GUARD } from '@nestjs/core';
+// … 다른 import
+
+@Module({
+	imports: [UtilisateursModule, JwtModule.registerAsync({ /* … */ })],
+	controllers: [AuthController],
+	providers: [
+		AuthService,
+		{ provide: APP_GUARD, useClass: AuthGuard },
+	],
+})
+export class AuthModule {}
+```
+
+`APP_GUARD`를 쓰면 `AuthGuard`는 **전역** 가드가 되면서도 의존성 주입을 그대로 쓸 수 있어요(`JwtService`와 `Reflector`를 주입받아요). 열어 두어야 하는 라우트 두 개에는 표시를 해요.
+
+```ts title="src/auth/auth.controller.ts" {1,5}
+@Public()
+@Post('inscription')
+inscrire(@Body() dto: InscriptionDto) { /* … */ }
+
+@Public()
+@Post('connexion')
+@HttpCode(200)
+connecter(@Body() dto: ConnexionDto) { /* … */ }
+```
+
+## 누가 호출했는지 알기
+
+컨트롤러 메서드는 현재 사용자가 누구인지 알아야 할 때가 많아요. 요청 객체를 직접 다루는 대신 **매개변수 데코레이터**를 작성해요.
+
+```ts title="src/auth/utilisateur-courant.decorator.ts"
+import { createParamDecorator, ExecutionContext } from '@nestjs/common';
+import type { RequeteAuthentifiee } from './types.js';
+
+export const UtilisateurCourant = createParamDecorator((_donnees: unknown, contexte: ExecutionContext) => {
+	return contexte.switchToHttp().getRequest<RequeteAuthentifiee>().utilisateur;
+});
+```
+
+```ts title="src/auth/auth.controller.ts"
+@Get('moi')
+moi(@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	return this.authService.profil(utilisateur.id);
+}
+```
+
+`profil`(프로필)은 특별한 `select` 없이 `trouverParId`(id로 찾기)로 데이터베이스에서 사용자를 다시 읽어요. 섹션 a의 `select: false` 덕분에 `motDePasseHache`는 불러오지 않으니, 응답에 나타날 일이 절대 없어요. `curl`로 확인한 결과예요.
+
+```text
+GET /api/auth/moi                                     → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer abc)        → 401 {"message":"Jeton invalide ou expiré", …}
+GET /api/auth/moi  (Authorization: Basic <토큰>)      → 401 {"message":"Jeton manquant", …}
+GET /api/auth/moi  (Authorization: Bearer <진짜 토큰>) → 200 {"id":1,"pseudo":"LouveGrise","role":"joueur"}
+```
+
+## E2E 테스트하기
+
+가드는 파트 6, 섹션 c에서처럼 진짜 요청으로 테스트해요. 파트 6의 테스트를 본보기로 삼아요. `configurerApp`(앱 설정하기), 테스트용 데이터베이스, 그리고 테스트마다 먼저 실행하는 `TRUNCATE`까지 그대로예요.
+
+```ts title="test/auth.e2e-spec.ts"
+describe('Auth (e2e)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	const http = () => request(app.getHttpServer());
+	const inscrire = (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') =>
+		http().post('/api/auth/inscription').send({ pseudo, motDePasse });
+	const connecter = async (pseudo = 'LouveGrise', motDePasse = 'MotDePasse!42') => {
+		const reponse = await http().post('/api/auth/connexion').send({ pseudo, motDePasse });
+		return reponse.body.accessToken as string;
+	};
+
+	// beforeAll: 애플리케이션 + dataSource, beforeEach: TRUNCATE, afterAll: app.close()
+
+	describe('GET /api/auth/moi', () => {
+		it('refuse une requête sans jeton', async () => {
+			await http().get('/api/auth/moi').expect(401);
+		});
+
+		it('renvoie le profil avec un jeton valide, sans le hachage', async () => {
+			await inscrire();
+			const jeton = await connecter();
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+			expect(reponse.body).toEqual({ id: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+
+		it('refuse un jeton falsifié', async () => {
+			await inscrire();
+			const [entete, , signature] = (await connecter()).split('.');
+			const faux = Buffer.from(JSON.stringify({ sub: 1, pseudo: 'LouveGrise', role: 'admin' })).toString('base64url');
+			await http().get('/api/auth/moi').set('Authorization', `Bearer ${entete}.${faux}.${signature}`).expect(401);
+		});
+
+		it('refuse un jeton expiré', async () => {
+			await inscrire();
+			const expire = await app.get(JwtService).signAsync({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' }, { expiresIn: -10 });
+			const reponse = await http().get('/api/auth/moi').set('Authorization', `Bearer ${expire}`).expect(401);
+			expect(reponse.body.message).toBe('Jeton invalide ou expiré');
+		});
+	});
+});
+```
+
+위조된 토큰은 진짜 토큰의 헤더와 서명을 그대로 갖고 있지만, 내용에는 `role: 'admin'`이라고 적혀 있어요. 서명이 막아야 할 공격이 바로 이것이고, 이 테스트는 서명이 실제로 막아 낸다는 것을 증명해요.
+
+이 테스트를 작성하면서 실제로 만난 함정 세 가지를 알아 두면 좋아요.
+
+**요청 중간에 낀 `await`.** 이렇게 작성하면,
+
+```ts
+await http().get('/api/auth/moi').set('Authorization', await connecter()).expect(200);
+```
+
+테스트는 `Error: ECONNREFUSED: Connection refused`로 실패해요. Supertest는 요청이 **만들어지는** 순간(`http().get(…)`) 포트를 열고, **전송 중인** 요청이 하나도 없으면 바로 닫아요. 만들어졌지만 아직 보내지 않은 요청은 세지 않아요. `connecter()`(로그인하기)를 기다리는 동안 로그인 요청이 끝나면서 포트를 닫아 버리고, 첫 번째 요청에는 서버가 없어져요. 규칙은 이래요. 위의 테스트처럼 토큰을 **먼저** 받아서 변수에 담고, 그다음에 요청을 만드세요.
+
+**`main.ts`에서 선언한 가드.** `APP_GUARD` 대신 `main.ts`에서 `app.useGlobalGuards(...)`로 가드를 등록하면, 인증을 확인하는 테스트가 모두 실패해요.
+
+```text
+Error: expected 401 "Unauthorized", got 500 "Internal Server Error"
+Error: expected 200 "OK", got 500 "Internal Server Error"
+```
+
+테스트는 `main.ts`를 거치지 않고 자체 애플리케이션을 만들어요(파트 6, 섹션 c). 그래서 거기에는 가드가 없고, 요청은 신원 정보 없이 컨트롤러에 도달하고, 컨트롤러는 `utilisateur.id`를 읽다가 에러를 내요. 반면 `APP_GUARD`는 **모듈**에서 선언하므로 테스트를 포함해 어디에나 있어요. `APP_GUARD`를 선호해야 하는 이유예요.
+
+**거부당하는 `TRUNCATE`.** 다른 테이블이 외래 키로 `utilisateurs`를 참조하면(파트 5의 participations 테이블처럼) `TRUNCATE TABLE utilisateurs`는 `cannot truncate a table referenced in a foreign key constraint`로 실패해요. 관련된 테이블을 모두 같은 명령어에 적으세요. `TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY`처럼요.
+
+<Exercices partie={7} de={8} a={11}>
+
+<Exercice numero="7.8" titre="전역 가드">
+`AuthGuard`와 `@Public()` 데코레이터를 작성하고, 가드를 `APP_GUARD`로 등록하세요. 회원 가입과 로그인을 공개 라우트로 표시하세요. `curl`로 `GET /api/produits`(그리고 마켓플레이스의 다른 모든 라우트)가 이제 토큰 없이는 `401`로 응답하는지 확인하세요. 파트 6의 테스트가 이제 실패할 텐데, 정상이에요. 먼저 로그인하도록 테스트를 고치세요.
+</Exercice>
+
+<Exercice numero="7.9" titre="나는 누구일까요?">
+`@CompteCourant()`(현재 계정) 데코레이터와, 데이터베이스에서 읽은 `{ id, email, role }`을 반환하는 `GET /api/auth/moi` 라우트를 작성하세요. 엔티티에 필드를 추가하더라도 응답에 `motDePasseHache`가 절대 들어가지 않는지 확인하세요.
+</Exercice>
+
+<Exercice numero="7.10" titre="가드를 E2E로 테스트하기">
+`moi`(나) 라우트의 E2E 테스트를 작성하세요. 토큰이 없을 때, 위조된 토큰일 때(내용은 수정하고 서명은 그대로), 만료된 토큰일 때(`expiresIn: -10`), 유효한 토큰일 때를 다뤄요. 그다음 일부러 Supertest의 함정을 재현해 보세요. `.set('Authorization', …)` 안에 `await connecter()`를 넣고, 정확한 에러를 적은 다음, 토큰을 변수로 빼서 고치세요.
+</Exercice>
+
+<Exercice numero="7.11" titre="일부러 main.ts에 가드 넣기">
+`APP_GUARD`를 `main.ts`의 `app.useGlobalGuards(app.get(AuthGuard))`로 바꾸세요(그러면 가드는 `AuthModule`의 평범한 프로바이더가 돼요). `npm run test:e2e`를 실행하고, `401` 대신 나온 상태 코드를 적고, 이유를 설명하세요. `APP_GUARD`로 되돌려 놓으세요.
+</Exercice>
+
+</Exercices>

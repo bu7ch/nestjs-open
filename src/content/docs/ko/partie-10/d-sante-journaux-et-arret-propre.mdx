@@ -1,0 +1,383 @@
+---
+title: "d · 상태 확인, 로그, 정상 종료"
+description: "사실대로 알려 주는 상태 확인 라우트, 요청 식별자가 담긴 JSON 로그, 처리 중인 요청을 끝까지 마치게 하는 SIGTERM."
+projet: loup-garou
+duree: 65
+prerequis: "섹션 c; 파트 8, 섹션 b, e (식별자 미들웨어, 예외 필터)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+프로덕션에 올라가면 API 앞에는 더 이상 아무도 없어요. 그러면 평소에 콘솔을 보면서 답하던 질문 세 가지가 남아요. 상태는 괜찮을까요? 새벽 3시 12분에 무슨 일이 있었을까요? 업데이트하려고 다시 시작하면 진행 중인 게임은 어떻게 될까요? 이 섹션에서는 **프로그램**이 읽을 수 있는 답을 만들어요. 오케스트레이터(Docker Compose, 나중에 파트 12에서는 Kubernetes), 로그를 모으는 도구, 컨테이너를 멈추는 시스템이 그 프로그램이에요.
+
+## 살아 있음과 준비됨
+
+파트 8의 `/sante`("건강 상태") 라우트는 서버가 돌아가기만 하면 `{ "statut": "ok" }`로 응답해요. 쓸모 있지만 이것만으로는 부족해요. 서버는 잘 돌아가는데 데이터베이스 연결은 끊겼을 수도 있으니까요. 질문을 두 가지로 나눠요.
+
+- **살아 있음**(*liveness*): 프로세스가 응답하나요? 아니라면 **다시 시작하는** 것이 의미가 있어요.
+- **준비됨**(*readiness*): 데이터베이스와 Redis까지 갖추고 요청을 처리할 수 있나요? 아니라면 **트래픽을 그만 보내야** 해요. 하지만 다시 시작해도 소용없어요. 고장 난 것은 이 프로세스가 아니니까요.
+
+이 둘을 섞는 것은 흔한 실수예요. "살아 있음" 라우트가 데이터베이스를 확인하면, PostgreSQL에 장애가 났을 때 아무것도 고치지 못하면서 API만 끝없이 다시 시작하게 돼요. 그래서 `/sante`는 그대로 두고(살아 있음, 아무것도 확인하지 않음), `/sante/pret`("준비됨")를 추가해요.
+
+```bash
+npm install @nestjs/terminus
+```
+
+`@nestjs/terminus`는 미리 만들어진 확인 기능(TypeORM 데이터베이스, 메모리, 디스크 등)과 이것들을 일관되게 조합하는 방법을 제공해요.
+
+```ts title="src/sante/sante.controller.ts" {9,10,11,29-33}
+import { Controller, Get, Inject, UseFilters } from '@nestjs/common';
+import { HealthCheck, HealthCheckService, HealthIndicatorService, TypeOrmHealthIndicator } from '@nestjs/terminus';
+import { SkipThrottle } from '@nestjs/throttler';
+import { Redis } from 'ioredis';
+import { Public } from '../auth/public.decorator.js';
+import { REDIS } from '../redis/redis.module.js';
+import { SanteFilter } from './sante.filter.js';
+
+@Public()
+@SkipThrottle()
+@UseFilters(SanteFilter)
+@Controller('sante')
+export class SanteController {
+	constructor(
+		private readonly sante: HealthCheckService,
+		private readonly base: TypeOrmHealthIndicator,
+		private readonly indicateurs: HealthIndicatorService,
+		@Inject(REDIS) private readonly redis: Redis,
+	) {}
+
+	@Get()
+	vivant() {
+		return { statut: 'ok' };
+	}
+
+	@Get('pret')
+	@HealthCheck()
+	pret() {
+		return this.sante.check([
+			() => this.base.pingCheck('base').withTimeout(1000),
+			() => this.indicateurs.check('redis').attempt(async () => {
+				await this.redis.ping();
+			}).withTimeout(1000),
+		]);
+	}
+}
+```
+
+```ts title="src/sante/sante.module.ts"
+import { Module } from '@nestjs/common';
+import { TerminusModule } from '@nestjs/terminus';
+import { SanteController } from './sante.controller.js';
+
+@Module({
+	imports: [TerminusModule],
+	controllers: [SanteController],
+})
+export class SanteModule {}
+```
+
+`AppModule`에서 `SanteModule`을 import하고, 파트 8의 예전 `sante` 컨트롤러는 지우세요.
+
+- 29행부터 33행까지: `check`는 확인을 실행하고 결과를 모아요. `pingCheck`는 데이터베이스에 최소한의 쿼리(`SELECT 1`)를 보내요. Redis에는 미리 만들어진 확인 기능이 없어서, 함수를 실행하는 `attempt`를 써요. 함수가 오류를 던지면 Redis는 `down`으로 표시돼요. `withTimeout(1000)`은 1초 넘게 걸리는 응답도 실패로 쳐요. 응답에 10초가 걸리는 데이터베이스는 준비된 게 아니니까요.
+- 9행부터 11행까지: 클래스 전체에 붙은 데코레이터 세 개예요. 각각 우리가 실제로 겪은 문제를 하나씩 해결해요. 아래에서 자세히 설명할게요.
+
+모두 정상이면 `/sante/pret`는 `200`으로 응답해요.
+
+```json
+{
+  "status": "ok",
+  "info": { "base": { "responseTime": 2, "status": "up" }, "redis": { "responseTime": 1, "status": "up" } },
+  "error": {},
+  "details": { "base": { "responseTime": 2, "status": "up" }, "redis": { "responseTime": 1, "status": "up" } }
+}
+```
+
+`docker compose kill db`를 실행한 뒤에는 원인과 함께 `503`이 와요.
+
+```json
+{
+  "status": "error",
+  "info": { "redis": { "responseTime": 4, "status": "up" } },
+  "error": { "base": { "message": "getaddrinfo ENOTFOUND db", "responseTime": 96, "status": "down" } },
+  "details": { "…": "…" }
+}
+```
+
+그동안에도 `/sante`는 계속 `200`으로 응답해요. 프로세스는 멀쩡하니까요. 섹션 c의 헬스 체크는 `/sante/pret`를 호출해요. 데이터베이스가 멈추고 30초쯤 지나면(10초 간격으로 세 번 실패) `docker compose ps`가 API를 `unhealthy`로 표시하지만, 다시 시작하지는 않아요. 데이터베이스가 돌아오면 API는 저절로 다시 `healthy`가 되고, 마을도 그대로 남아 있어요(볼륨 덕분이에요).
+
+## 함정 세 개, 데코레이터 세 개
+
+9행부터 11행까지가 없을 때 잘못된 동작 세 가지를 관찰했어요.
+
+**예외 필터가 자세한 내용을 삼켜요.** 확인이 실패하면 Terminus는 보고서 전체가 담긴 `ServiceUnavailableException`을 던져요. 파트 8의 `ToutesExceptionsFilter`는 모든 예외를 잡아서 `message`만 남기는데, 여기에는 그 값이 없어요. 데이터베이스가 끊긴 상태의 결과는 이래요.
+
+```json
+{ "statusCode": 503, "message": "Service Unavailable Exception", "chemin": "/sante/pret", "…": "…" }
+```
+
+무엇이 멈췄는지 알 수가 없어요. 파트 8에서 봤듯이, 적용할 수 있는 필터가 여러 개면 **가장 구체적인 것이 이겨요**. 이 예외만 처리하는 필터를 컨트롤러에 붙이면 보고서를 그대로 돌려줘요.
+
+```ts title="src/sante/sante.filter.ts"
+import { ArgumentsHost, Catch, ExceptionFilter, ServiceUnavailableException } from '@nestjs/common';
+import type { Response } from 'express';
+
+@Catch(ServiceUnavailableException)
+export class SanteFilter implements ExceptionFilter {
+	catch(exception: ServiceUnavailableException, hote: ArgumentsHost) {
+		hote.switchToHttp().getResponse<Response>().status(503).json(exception.getResponse());
+	}
+}
+```
+
+보고서에는 구성 요소의 이름과 오류(`getaddrinfo ENOTFOUND db`)가 나오고, 비밀번호나 SQL 쿼리는 없어요. 그래도 상태 확인 라우트가 인터넷에서 접근된다면, 이런 세부 내용을 공개해도 될지 생각해 보세요.
+
+**요청 속도 제한이 상태 확인에도 적용돼요.** 파트 7의 전역 가드는 `/sante` 호출도 세요(응답에 `X-RateLimit-Limit` 헤더가 있었어요). 오케스트레이터가 10초마다 라우트를 호출하는 것은 남용이 아니에요. 더 큰 문제는 카운터를 Redis로 옮긴 뒤에 생겼어요. Redis가 멈추면 `/sante`가 `500`으로 응답했어요. 라우트에 닿기도 전에 가드가 실패했기 때문이에요. "살아 있음" 라우트가 Redis 때문에 "죽었다"고 말한 거죠. 위에서 설명한 바로 그 실수예요. `@SkipThrottle()`을 붙이면 제한에서 빠져요.
+
+**미들웨어에서는 절반만 제외돼요.** 파트 8에서는 10초마다 오는 호출로 로그가 가득 차지 않도록 `RequeteIdMiddleware`에서 `/sante`를 제외했어요. 하지만 `exclude`는 경로를 **정확히** 비교해요. 그래서 `/sante/pret`에는 식별자가 붙고 로그도 한 줄 남았어요. 세 가지 표기를 시험해 봤어요.
+
+| `exclude(…)` | `/sante` | `/sante/pret` |
+|---|---|---|
+| `{ path: 'sante', … }`(파트 8) | 제외됨 | 로그에 남음 |
+| `'sante/{*reste}'` | 로그에 남음 | 제외됨 |
+| `{ path: 'sante{/*reste}', method: RequestMethod.GET }` | 제외됨 | 제외됨 |
+
+중괄호는 뒷부분을 **선택 사항**으로 만들어요. `sante` 뒤에 `/`와 나머지가 있어도 되고 없어도 돼요. 예전 표기인 `'sante/*'`는 NestJS 12가 쓰는 Express 5에서 경고(`Unsupported route path: "/sante/*"`)를 일으키고, `/sante`를 제외하지도 않아요.
+
+```ts title="src/app.module.ts"
+consumer.apply(RequeteIdMiddleware).exclude({ path: 'sante{/*reste}', method: RequestMethod.GET }).forRoutes('*');
+```
+
+### 테스트하기
+
+```ts title="test/sante.e2e-spec.ts"
+describe('Santé (e2e)', () => {
+	let app: INestApplication;
+	const journal = vi.fn();
+	const http = () => request(app.getHttpServer());
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+		app = module.createNestApplication();
+		app.useLogger({ log: journal, warn: vi.fn(), error: vi.fn() });
+		configurerApp(app);
+		await app.init();
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('vivant : 200 sans jeton, sans rien vérifier', async () => {
+		const reponse = await http().get('/sante').expect(200);
+		expect(reponse.body).toEqual({ statut: 'ok' });
+	});
+
+	it('prêt : 200 quand la base et Redis répondent', async () => {
+		const reponse = await http().get('/sante/pret').expect(200);
+		expect(reponse.body).toMatchObject({ status: 'ok', info: { base: { status: 'up' }, redis: { status: 'up' } } });
+	});
+
+	it('n\'est ni limité, ni identifié, ni journalisé', async () => {
+		const reponse = await http().get('/sante/pret');
+		expect(reponse.headers['x-ratelimit-limit']).toBeUndefined();
+		expect(reponse.headers['x-request-id']).toBeUndefined();
+		expect(journal).not.toHaveBeenCalledWith(expect.stringContaining('/sante'), expect.anything(), 'HTTP');
+	});
+
+	it('prêt : 503 et le détail quand la base est coupée ; vivant reste à 200', async () => {
+		await app.get(DataSource).destroy();
+		const reponse = await http().get('/sante/pret').expect(503);
+		expect(reponse.body).toMatchObject({ status: 'error', error: { base: { status: 'down' } }, info: { redis: { status: 'up' } } });
+		await http().get('/sante').expect(200);
+		await app.get(DataSource).initialize();
+	});
+});
+```
+
+PostgreSQL을 멈추지 않고 데이터베이스 장애를 흉내 내려고, 마지막 테스트는 애플리케이션의 연결을 **닫은**(`destroy`) 다음, 이어지는 테스트에 방해되지 않도록 다시 열어요(`initialize`).
+
+## JSON 로그
+
+개발할 때는 네가 로그를 읽어요. 프로덕션에서는 도구가 읽어요. 로그를 모으고, 색인을 만들고, "식별자 `abc-123`의 모든 오류"를 검색할 수 있게 해 줘요. `GET /api/villages 200 3 ms [abc-123]` 같은 텍스트 한 줄에서는 어느 정보가 어디 있는지 추측해야 해요. **JSON** 한 줄에서는 정보마다 이름이 있어요. NestJS의 로거는 JSON으로 쓸 줄 알아요.
+
+```ts title="src/journal.ts"
+import { ConsoleLogger } from '@nestjs/common';
+
+export function creerLogger(production: boolean) {
+	return new ConsoleLogger({
+		json: production,
+		logLevels: production ? ['log', 'warn', 'error', 'fatal'] : ['verbose', 'debug', 'log', 'warn', 'error', 'fatal'],
+	});
+}
+```
+
+```ts title="src/main.ts" {2,3}
+async function bootstrap() {
+	const production = process.env.NODE_ENV === 'production';
+	const app = await NestFactory.create(AppModule, { logger: creerLogger(production) });
+	configurerApp(app);
+	if (!production) configurerSwagger(app);
+	app.enableShutdownHooks();
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+```
+
+- `json: production`: 프로덕션에서는 JSON, 네 컴퓨터에서는 평소의 색깔 있는 텍스트로 써요.
+- `logLevels`: 기록할 **레벨**이에요. 가장 수다스러운 것부터 가장 심각한 것까지 `verbose`, `debug`, `log`, `warn`, `error`, `fatal` 순서예요. 프로덕션에서는 `verbose`와 `debug`를 꺼요. 네 컴퓨터에서 문제를 찾을 때 쓰는 레벨이고, 켜 두면 나머지가 묻혀 버려요.
+- 로거는 `NestFactory.create`에 넘겨요. 네 코드의 모든 `new Logger(...)`와 NestJS 자체의 로거가 이것을 써요.
+
+요청 식별자가 메시지 속 텍스트로만 남지 않고 독립된 **필드**가 되도록, 파트 8의 `RequeteIdMiddleware`가 로거에 두 번째 인수를 넘겨요.
+
+```ts title="src/commun/requete-id.middleware.ts" {3-9}
+reponse.on('finish', () => {
+	const duree = Math.round(performance.now() - debut);
+	this.logger.log(`${requete.method} ${requete.originalUrl} ${reponse.statusCode} ${duree} ms [${id}]`, {
+		requeteId: id,
+		methode: requete.method,
+		url: requete.originalUrl,
+		statut: reponse.statusCode,
+		dureeMs: duree,
+	});
+});
+```
+
+`docker compose logs api`에서 읽은 실제 로그 한 줄이에요.
+
+```json
+{"level":"log","pid":1,"timestamp":1790342248329,"message":"POST /api/villages 201 7 ms [abc-123]","context":"HTTP","params":{"requeteId":"abc-123","methode":"POST","url":"/api/villages","statut":201,"dureeMs":7}}
+```
+
+이벤트마다 한 줄이고, 레벨, 시각(1970년부터 센 밀리초), 컨텍스트(`new Logger('HTTP')`에 준 이름인 `HTTP`), 그리고 `params` 아래의 매개변수가 있어요. 파트 8의 `ToutesExceptionsFilter`가 기록하는 `500` 오류에는 호출 스택이 담긴 `stack` 필드도 있어요. `pid`는 `1`이에요. 컨테이너 안에서는 `node`가 첫 번째 프로세스거든요(아래에서 다시 다뤄요).
+
+두 번째 인수가 생기면서 로거를 호출하는 방식이 달라졌고, 파트 8의 테스트(`toHaveBeenCalledWith(…, 'HTTP')`)가 실패해요. 이제 가짜 로거는 메시지, 매개변수, `'HTTP'`까지 인수 **세 개**를 받아요. 단언을 고쳐요.
+
+```ts title="test/requete-id.e2e-spec.ts"
+await vi.waitFor(() => {
+	expect(journal).toHaveBeenCalledWith(
+		expect.stringMatching(/^GET \/inconnue 404 \d+ ms \[abc-123\]$/),
+		expect.objectContaining({ requeteId: 'abc-123', statut: 404 }),
+		'HTTP',
+	);
+});
+```
+
+로그 형식은 로거가 표준 출력에 쓰는 내용을 가로채면 애플리케이션 없이도 테스트할 수 있어요.
+
+```ts title="src/journal.spec.ts"
+import { creerLogger } from './journal.js';
+
+describe('creerLogger', () => {
+	let ecrit: string[];
+
+	beforeEach(() => {
+		ecrit = [];
+		vi.spyOn(process.stdout, 'write').mockImplementation((texte) => {
+			ecrit.push(String(texte));
+			return true;
+		});
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('en production, écrit une ligne JSON par message, avec le contexte et les paramètres', () => {
+		creerLogger(true).log('GET /api/villages 200 3 ms [abc-123]', { requeteId: 'abc-123', statut: 200 }, 'HTTP');
+
+		expect(ecrit).toHaveLength(1);
+		expect(JSON.parse(ecrit[0]!)).toEqual({
+			level: 'log',
+			pid: process.pid,
+			timestamp: expect.any(Number),
+			message: 'GET /api/villages 200 3 ms [abc-123]',
+			context: 'HTTP',
+			params: { requeteId: 'abc-123', statut: 200 },
+		});
+	});
+
+	it('en production, ignore les niveaux debug et verbose', () => {
+		const logger = creerLogger(true);
+		logger.debug('détail', 'Test');
+		logger.verbose('encore plus de détail', 'Test');
+		expect(ecrit).toHaveLength(0);
+	});
+
+	it('en développement, écrit du texte, pas du JSON', () => {
+		creerLogger(false).log('bonjour', 'Test');
+		expect(() => JSON.parse(ecrit[0]!)).toThrow();
+		expect(ecrit[0]).toContain('bonjour');
+	});
+});
+```
+
+`process.stdout.write`를 감시해도 파트 8의 문제(`Logger.prototype`을 감시하면 NestJS가 망가졌어요)는 생기지 않아요. 로거는 건드리지 않고, 로거가 쓰는 곳만 건드리니까요.
+
+## 연결을 끊지 않고 종료하기
+
+컨테이너를 멈출 때(`docker compose stop`, 배포, 서버 재시작) Docker는 컨테이너의 첫 번째 프로세스에 **`SIGTERM`** 신호를 보내고 기다려요. 그래도 돌아가고 있으면, 어떤 프로그램도 가로챌 수 없는 **`SIGKILL`** 신호로 죽여요. 그 사이에 애플리케이션은 새 요청을 거부하고, 처리 중인 요청을 **끝까지 마치고**, 데이터베이스와 Redis 연결을 닫고, 멈춰야 해요.
+
+NestJS는 `app.enableShutdownHooks()`(섹션 a)로 이 일을 해요. 직접 보려고, 오래 걸리는 처리를 흉내 내고 **마지막에** 데이터베이스를 읽는 라우트를 만들어요.
+
+```ts title="src/demo.controller.ts"
+@Controller('api/demo')
+export class DemoController {
+	constructor(private readonly dataSource: DataSource) {}
+
+	@Get('lente')
+	async lente() {
+		await new Promise((resoudre) => setTimeout(resoudre, 5000));
+		const [{ total }] = await this.dataSource.query('SELECT count(*)::int AS total FROM villages');
+		return { termine: true, villages: total };
+	}
+}
+```
+
+그리고 **훅**으로 신호가 도착한 순간에 메시지를 남겨요. 훅은 애플리케이션 생애의 정해진 시점에 NestJS가 호출하는 메서드예요. Redis 모듈의 `onApplicationShutdown`도 훅이에요.
+
+```ts title="src/app.module.ts"
+export class AppModule implements NestModule, BeforeApplicationShutdown {
+	private readonly logger = new Logger('Arret');
+
+	beforeApplicationShutdown(signal?: string) {
+		this.logger.log(`Signal ${signal} reçu : fin des requêtes en cours, puis arrêt`);
+	}
+	// … configure(consumer)는 예전 그대로
+}
+```
+
+`GET /api/demo/lente`를 호출하고(공개 라우트가 아니라서 토큰이 필요해요), 1초 뒤에 컨테이너를 멈춰요(`docker stop`, `docker compose stop`도 같은 일을 해요). 측정 결과는 이래요.
+
+| 상황 | 느린 요청 | 종료 |
+|---|---|---|
+| `enableShutdownHooks()`, `CMD ["node", "dist/main.js"]` | **완료: 5.02초 만에 `200`**, 데이터베이스 읽기 포함 | 4.1초, 종료 코드 `0` |
+| `enableShutdownHooks()` 없음 | 완료: `200` | **10.2초**, 코드 `137`(`SIGKILL`로 종료됨) |
+| 있음, 하지만 `docker stop -t 2`(제한 시간 2초) | 끊김: `Empty reply from server` | 2.2초, 코드 `137` |
+| 있음, 하지만 `CMD ["npm", "run", "start:prod"]` | 완료: `200` | 4.7초, 코드 `1`, 그리고 `npm error` 줄들 |
+
+기억할 점은 이래요.
+
+- **`enableShutdownHooks()` 있음:** 로그에 `Signal SIGTERM reçu…`("SIGTERM 신호 받음")가 나오고, 서버는 새 연결을 더는 받지 않아요(Docker 밖에서 신호 직후에 보낸 요청은 거부됐어요. 의도한 동작이에요. 다른 컨테이너가 받아야 하니까요). 처리 중인 요청은 **SQL 쿼리까지 포함해** 끝까지 진행돼요. 데이터베이스 연결은 마지막 응답을 보낸 뒤에야 `onApplicationShutdown` 훅(TypeORM의 훅과 섹션 c의 Redis 모듈의 훅)이 닫아요. 그러고 나서 프로세스가 정상적으로 끝나요.
+- **없음:** 결과가 뜻밖이에요. 컨테이너 안에서 `node`는 1번 프로세스이고, Linux는 이 프로세스를 특별하게 다뤄요. 프로세스가 어떻게 반응할지 정해 두지 않은 신호는 **무시돼요**. 그래서 `SIGTERM`은 아무 효과가 없고, Docker는 10초를 기다린 다음 `SIGKILL`로 모두 죽여요. 여기서는 5초짜리 요청이 끝날 시간이 있었지만, 종료할 때마다 10초가 들고, 더 긴 요청은 그대로 끊겨요. 컨테이너 밖에서는 반대예요. 같은 `SIGTERM`이 `node`를 즉시 죽였고, curl은 아무 응답도 받지 못했어요.
+- **기다리는 시간이 중요해요.** Docker는 `SIGKILL`을 보내기 전에 기본적으로 10초를 기다려요. 요청이 더 오래 걸릴 수 있다면 `docker-compose.yml`의 `api` 서비스에 `stop_grace_period: 30s`를 넣어 시간을 늘리세요.
+- **`npm`으로 실행하지 않아요.** `npm run start:prod`를 쓰면 `npm`이 첫 번째 프로세스가 돼요. `npm`은 신호를 `node`에 잘 전달하지만, 코드 `1`로 끝나고 JSON이 아닌 줄(`npm error signal SIGTERM`, `npm error command sh -c node dist/main`)을 남겨요. 감시 도구는 이것을 비정상 종료로 봐요. 그래서 섹션 b에서 `CMD ["node", "dist/main.js"]`를 썼고, 로그에 `pid: 1`이 나오는 거예요.
+
+<Exercices partie={10} de={10} a={12}>
+
+<Exercice numero="10.10" titre="살아 있음과 준비됨">
+`@nestjs/terminus`를 설치하고 마켓플레이스에 `GET /sante/pret`(데이터베이스와 Redis)를 추가하세요. 연습 문제 8.6의 `GET /sante`는 그대로 두고, `SanteFilter`, `@SkipThrottle()`, 미들웨어의 `sante{/*reste}` 제외를 함께 적용하세요. `test/sante.e2e-spec.ts`를 작성하세요. `/sante/pret`는 `status: 'ok'`와 함께 `200`으로 응답하고 `X-RateLimit-Limit`와 `X-Request-Id` 헤더가 없어야 해요(이 테스트는 `THROTTLE_ACTIF=true`로 실행하세요. 제한이 꺼져 있으면 헤더가 없다는 사실이 아무것도 증명하지 못해요). `DataSource`에 `destroy()`를 호출한 뒤에는 `error.base.status`가 `down`인 `503`이 오고, `/sante`는 계속 `200`이어야 해요. 앞서 8.13에서 만든 봉투 형식에 주의하세요. `200` 응답은 `data` 아래에 오지만(`reponse.body.data.status`), 필터를 거치는 `503`은 그렇지 않아요. `compose.yaml`(연습 문제 10.7)의 헬스 체크에 `/sante/pret`를 되돌려 놓으세요.
+</Exercice>
+
+<Exercice numero="10.11" titre="JSON 로그">
+`creerLogger`를 추가하고 `NestFactory.create`에 넘기세요. `RequeteIdMiddleware`(연습 문제 8.4)가 `requeteId`, `methode`, `url`, `statut`, `dureeMs` 매개변수를 넘기게 한 다음, 연습 문제 8.5의 테스트를 고치세요. 이 테스트는 고치기 전에 실패해야 해요. `src/journal.spec.ts`를 작성하세요(프로덕션에서는 `context`와 `params`가 있는 JSON 한 줄, 프로덕션의 `debug`는 아무것도 없음, 개발 환경에서는 텍스트). 마지막으로 Compose로 실행한 뒤 `curl -H 'X-Request-Id: essai-10-11' http://localhost:3000/api/produits`를 보내고, `docker compose logs api | grep essai-10-11`로 그 줄을 찾아보세요.
+</Exercice>
+
+<Exercice numero="10.12" titre="연결을 끊지 않고 멈추기">
+마켓플레이스에 `GET /api/demo/longue`를 추가하세요. 5초를 기다린 다음 데이터베이스의 상품 수를 세고 `{ termine: true, produits: N }`을 반환해요(연습 문제 8.12의 타임아웃 인터셉터는 적용하지 마세요). Compose에서 이 라우트를 호출하고 1초 뒤에 `docker compose stop api`를 실행하세요. 요청은 `200`을 받고, 로그에는 네 `BeforeApplicationShutdown` 메시지가 있어야 해요. `enableShutdownHooks()` 없이 다시 해 보고, 종료에 걸린 시간과 종료 코드(`docker inspect --format '{{.State.ExitCode}}'`)를 기록하세요. 끝으로 `docker compose stop -t 2 api`로 다시 해 보세요. 이번에는 요청이 끊기고 curl이 `Empty reply from server`를 출력해야 해요. 모두 원래대로 되돌리고, `api` 서비스에 `stop_grace_period: 30s`를 추가하세요.
+</Exercice>
+
+</Exercices>

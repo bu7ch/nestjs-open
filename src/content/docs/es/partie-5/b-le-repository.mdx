@@ -1,0 +1,123 @@
+---
+title: "b · El repositorio"
+description: "Crear, leer, modificar y eliminar filas con el repositorio de TypeORM."
+projet: loup-garou
+duree: 55
+prerequis: "Sección a (PostgreSQL y TypeORM)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+El repositorio de una entidad ofrece todo lo necesario para leer y escribir sus filas. Todos sus métodos son **asíncronos**: hablan con la base de datos, lo cual lleva tiempo, así que devuelven una promesa. La parte 1, sección b, vuelve a serte útil.
+
+Primero añade un DTO para crear un usuario (parte 4: `@IsString()` y `@IsNotEmpty()`) y luego completa el servicio:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {16,22,23,28,29,33}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { CreerUtilisateurDto } from './dto/creer-utilisateur.dto.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+
+	async trouverUn(id: number) {
+		const utilisateur = await this.utilisateurs.findOneBy({ id });
+		if (!utilisateur) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+		return utilisateur;
+	}
+
+	creer(dto: CreerUtilisateurDto) {
+		const utilisateur = this.utilisateurs.create(dto);
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async modifierPseudo(id: number, pseudo: string) {
+		const utilisateur = await this.trouverUn(id);
+		utilisateur.pseudo = pseudo;
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async supprimer(id: number) {
+		const resultat = await this.utilisateurs.delete(id);
+		if (resultat.affected === 0) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+	}
+}
+```
+
+Cada método resaltado merece unas palabras:
+
+- `findOneBy({ id })` devuelve la fila, o `null` si no existe. Te toca a ti transformar ese `null` en un `404`, como con el array en memoria de la parte 3.
+- `create(dto)` fabrica una instancia de la entidad **sin** tocar la base de datos. `save(...)` la escribe y te la devuelve con su `id` recién asignado.
+- Si la instancia ya tiene un `id`, `save` no crea una fila nueva: **actualiza** la existente. Es lo que hace `modifierPseudo` (modificar el apodo).
+- `delete(id)` devuelve un objeto cuyo `affected` cuenta las filas eliminadas: `0` significa que ninguna tenía ese `id`.
+
+El controlador no aporta nada nuevo respecto a la parte 3: `@Get(':id')`, `@Post()`, `@Patch(':id')` y `@Delete(':id')` llaman a estos métodos, con `ParseIntPipe` en el `id`. Para `DELETE`, añade `@HttpCode(204)`: «eliminado, nada que devolver».
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Delete(':id')
+@HttpCode(204)
+async supprimer(@Param('id', ParseIntPipe) id: number) {
+	await this.utilisateursService.supprimer(id);
+}
+```
+
+Fíjate en lo que **no cambia** con este paso a la base de datos: el controlador sigue igual. `trouverTous()` devuelve ahora una promesa en lugar de un array, y NestJS la espera por sí solo antes de responder. Esa es la ventaja de la separación controlador/servicio de la parte 3: solo el servicio sabe de dónde vienen los datos.
+
+## Filtrar, ordenar, limitar
+
+`find` acepta opciones para obtener solo lo que necesitas:
+
+```ts
+this.utilisateurs.find({
+	where: { pseudo: 'LouveGrise' },
+	order: { id: 'ASC' },
+	take: 10,
+});
+```
+
+`where` filtra, `order` ordena y `take` limita el número de filas (el `limite` del `DefaultValuePipe` de la parte 4, sección c, por fin encuentra su lugar). Y para leer solo algunas columnas: `select: { pseudo: true }`.
+
+## Las columnas tienen opciones
+
+`@Column()` acepta un objeto de opciones. Ya conoces el caso sencillo; aquí tienes otros dos:
+
+```ts
+@Column({ default: true })
+vivant: boolean;
+
+@Column({ type: 'numeric', precision: 10, scale: 2 })
+prix: number;
+```
+
+`default` da un valor a las filas creadas sin él. `type: 'numeric'` pide un decimal exacto, con `precision` cifras en total, de las cuales `scale` son decimales. Es el tipo adecuado para el dinero, a diferencia de un número de punto flotante, que redondea. Te espera una sorpresa: PostgreSQL devuelve este tipo como **cadena** (`"129.90"`), no como número, para no perder nunca precisión. No es un bug.
+
+<Exercices partie={5} de={5} a={8}>
+
+<Exercice numero="5.5" titre="Un vendedor por su identificador">
+Añade `GET /api/vendeurs/:id`, con `findOneBy` y `ParseIntPipe`. Devuelve una `NotFoundException` si el vendedor no existe. Comprueba que un identificador desconocido da un `404` y que un identificador que no es un número da un `400`.
+</Exercice>
+
+<Exercice numero="5.6" titre="Renombrar un vendedor">
+Añade `PATCH /api/vendeurs/:id`, que cambia el `nom`: busca el vendedor (con un `404` si no existe), modifica su propiedad y llama a `save`. Comprueba con un `GET` que el nuevo nombre está en la base de datos.
+</Exercice>
+
+<Exercice numero="5.7" titre="Eliminar un vendedor">
+Añade `DELETE /api/vendeurs/:id` con `@HttpCode(204)`, apoyándote en `affected` para devolver un `404` si no se ha eliminado nada. Comprueba que un segundo `DELETE` sobre el mismo `id` da un `404`.
+</Exercice>
+
+<Exercice numero="5.8" titre="Los productos salen de la memoria">
+Crea la entidad `Produit` (`id`, `nom`, `prix` en `numeric`, `categorie`) y reemplaza el array en memoria de `ProduitsService` por su repositorio. **Todas** las rutas de las partes 3 y 4 deben seguir funcionando: la lista con `?limite=` (`take`), `GET /api/produits/:id`, `GET /api/produits/categorie/:categorie` (`where`), la lista de categorías sin duplicados (ejercicio 3.11: `find` con `select` y luego `Set`) y la creación validada con su límite `NOMBRE_MAX_PRODUITS` (pista: `count()`). Quita `variantes` del DTO: volverán en el 5.11, en forma de una tabla de verdad (hasta entonces, las comprobaciones de los ejercicios 4.2, 4.5 y 4.7 sobre este campo dejan de aplicarse). Llama a la tabla `produits` (`@Entity('produits')`) y pon la entidad en un archivo `*.entity.ts`; haz lo mismo con `variantes` (5.11) y `lignes_commande` (líneas de pedido, 5.12). Comprueba que `prix` vuelve como cadena y anota por qué.
+</Exercice>
+
+</Exercices>

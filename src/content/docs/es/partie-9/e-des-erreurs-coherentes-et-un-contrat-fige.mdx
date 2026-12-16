@@ -1,0 +1,192 @@
+---
+title: "e · Errores coherentes, un contrato fijado"
+description: "Errores de validación aprovechables campo por campo, documentados, y un archivo de referencia que hace visible cualquier cambio de la API."
+projet: loup-garou
+duree: 50
+prerequis: "Sección a (documentación) y parte 8, sección e (el filtro de excepciones global)."
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Una API limpia se reconoce por sus errores tanto como por sus respuestas correctas. En la parte 8 les diste a **todos** los errores el mismo formato:
+
+```json
+{ "statusCode": 404, "message": "Village 9999 introuvable", "chemin": "/api/villages/9999", "horodatage": "…", "requeteId": "abc-1" }
+```
+
+Quedan dos defectos. En una validación fallida, `message` es un array de frases en inglés (`"limite must not be greater than 100"`): un formulario del front-end no sabe **qué campo** mostrar en rojo. Y nada de esto está en la documentación: un cliente no sabe qué errores esperar.
+
+## Decir qué campo tiene el problema
+
+El `ValidationPipe` acepta una función, `exceptionFactory`, que fabrica la excepción a partir de la lista de errores. Conservamos el array plano de la parte 8 (para no romper nada) y añadimos un detalle **por campo**:
+
+```ts title="src/commun/erreurs.ts"
+export function erreursDeValidation(erreurs: ValidationError[]) {
+	const champs = erreurs.map((e) => ({ champ: e.property, erreurs: Object.values(e.constraints ?? {}) }));
+	return new BadRequestException({ message: champs.flatMap((c) => c.erreurs), champs });
+}
+```
+
+```ts title="src/configurer-app.ts" {2}
+app.useGlobalPipes(new ValidationPipe({
+	whitelist: true, forbidNonWhitelisted: true, exceptionFactory: erreursDeValidation,
+}));
+```
+
+El filtro de la parte 8 solo copia `message`: hay que enseñarle a transmitir `champs` («campos») cuando la excepción lo lleva.
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {6,9,10}
+export interface ErreurDeChamp {
+	champ: string;
+	erreurs: string[];
+}
+
+private decrire(exception: unknown): { statut: number; message: string | string[]; champs?: ErreurDeChamp[] } {
+	if (exception instanceof HttpException) {
+		const corps = exception.getResponse();
+		const objet = typeof corps === 'string' ? { message: corps } : (corps as { message?: string | string[]; champs?: ErreurDeChamp[] });
+		return { statut: exception.getStatus(), message: objet.message ?? exception.message, champs: objet.champs };
+	}
+	// … errores de base de datos y errores inesperados, sin cambios
+}
+```
+
+Y en `catch`, la respuesta añade `champs` **solo si existe**:
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {3}
+reponse.status(statut).json({
+	statusCode: statut, message, chemin: requete.originalUrl, horodatage: new Date().toISOString(), requeteId: requete.requeteId,
+	...(champs && { champs }),
+});
+```
+
+Una petición `?limite=500&page=0` recibe entonces:
+
+```json
+{
+  "statusCode": 400,
+  "message": ["page must not be less than 1", "limite must not be greater than 100"],
+  "champs": [
+    { "champ": "page", "erreurs": ["page must not be less than 1"] },
+    { "champ": "limite", "erreurs": ["limite must not be greater than 100"] }
+  ],
+  "chemin": "/v2/api/villages?limite=500&page=0",
+  "horodatage": "…",
+  "requeteId": "abc-1"
+}
+```
+
+Un error que no es de validación (un `404`, un `401`) **no** tiene el campo `champs`: los tests de la parte 8, que comparan exactamente el cuerpo de un `404`, siguen pasando. Un parámetro que no se esperaba da también un detalle aprovechable: `?colonne=x` devuelve `{ champ: 'colonne', erreurs: ['property colonne should not exist'] }`.
+
+Este formato no es el único posible. Existe un estándar, `application/problem+json` (RFC 9457), con sus propios nombres de campos. El formato propio tiene la ventaja de ser el tuyo desde la parte 8; lo esencial es tener **uno solo**, en todas partes.
+
+## Documentar los errores
+
+Un esquema para la respuesta de error, y un decorador que lo asocia a las rutas según los estados que pueden devolver:
+
+```ts title="src/commun/erreurs.ts"
+export class ErreurDto {
+	@ApiProperty({ example: 404 }) statusCode: number;
+	@ApiProperty({ oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], example: 'Village 9 introuvable' })
+	message: string | string[];
+	@ApiProperty({ example: '/api/villages/9' }) chemin: string;
+	@ApiProperty({ type: String, format: 'date-time' }) horodatage: string;
+	@ApiPropertyOptional({ description: 'Identifiant à communiquer pour retrouver l\'erreur dans les journaux' }) requeteId?: string;
+	@ApiPropertyOptional({ type: [ErreurDeChampDto], description: 'Présent pour les erreurs de validation : une entrée par champ' }) champs?: ErreurDeChampDto[];
+}
+
+const DESCRIPTIONS: Record<number, string> = {
+	400: 'Requête invalide (paramètre ou corps refusé)',
+	401: 'Jeton manquant, invalide ou expiré',
+	403: 'Action interdite',
+	404: 'Ressource introuvable',
+	409: 'Conflit avec l\'état actuel (doublon, ressource liée)',
+};
+
+export const ApiErreurs = (...statuts: number[]) =>
+	applyDecorators(
+		ApiExtraModels(ErreurDto),
+		...statuts.map((status) => ApiResponse({ status, description: DESCRIPTIONS[status], schema: { $ref: getSchemaPath(ErreurDto) } })),
+	);
+```
+
+(`ErreurDeChampDto` es la pequeña clase `{ champ, erreurs }` del mismo archivo.) `message` está documentado con `oneOf`: es una cadena en la mayoría de los errores, un array en una validación. En una ruta:
+
+```ts
+@Get(':id')
+@ApiOperation({ summary: 'Détail d\'un village' })
+@ApiOkResponse({ type: VillageReponseDto })
+@ApiErreurs(400, 401, 404)
+trouver(@Param('id', ParseIntPipe) id: number) { /* … */ }
+```
+
+Un estado solo debe figurar en la lista si puede darse **de verdad**: aquí `400` porque `ParseIntPipe` rechaza un `id` no numérico, `401` por el guard global, `404` porque lo lanza el servicio.
+
+## Los tests
+
+```ts title="test/erreurs.e2e-spec.ts"
+it('validation : message à plat ET détail par champ', async () => {
+	const r = await http().get('/v2/api/villages?limite=500&page=0').set('Authorization', entete).set('X-Request-Id', 'abc-1').expect(400);
+	expect(r.body).toMatchObject({ statusCode: 400, requeteId: 'abc-1' });
+	expect(r.body.champs).toEqual(expect.arrayContaining([
+		{ champ: 'page', erreurs: ['page must not be less than 1'] },
+		{ champ: 'limite', erreurs: ['limite must not be greater than 100'] },
+	]));
+});
+
+it('paramètre inconnu : rejeté avec le nom du champ', async () => {
+	const r = await http().get('/v2/api/villages?tri=nom&colonne=x').set('Authorization', entete).expect(400);
+	expect(r.body.champs).toEqual([{ champ: 'colonne', erreurs: ['property colonne should not exist'] }]);
+});
+
+it('un 404 n\'a pas de champs', async () => {
+	const r = await http().get('/api/villages/9999').set('Authorization', entete).expect(404);
+	expect(r.body.champs).toBeUndefined();
+});
+
+it('la documentation annonce ces erreurs', () => {
+	const reponses = document.paths['/api/villages/{id}']?.get?.responses as Record<string, unknown>;
+	expect(Object.keys(reponses)).toEqual(expect.arrayContaining(['200', '400', '401', '404']));
+	expect(document.components?.schemas).toHaveProperty('ErreurDto');
+});
+```
+
+## Fijar el contrato
+
+Ya tienes una documentación generada. Queda un riesgo: que alguien renombre un campo o quite un parámetro, y que **la documentación cambie sin que nadie se dé cuenta**, hasta el día en que se rompa un cliente. La solución: guardar el documento completo en un archivo de referencia, y hacer que un test falle en cuanto haya una diferencia.
+
+```ts title="test/swagger.e2e-spec.ts"
+it('le contrat est figé dans un fichier : toute modification de l\'API doit y être visible', async () => {
+	await expect(JSON.stringify(document, null, 2)).toMatchFileSnapshot('./openapi.snapshot.json');
+});
+```
+
+La primera ejecución crea `test/openapi.snapshot.json` (12 KB para nuestra API): lo incluimos en un commit. A partir de ahí, cada ejecución compara. Lo hemos probado: renombrar `id` como `identifiant` en `VillageReponseDto` hizo fallar este test (`Snapshot … mismatched`); volver a poner `id` hizo que pasara de nuevo. Cuando un cambio es **intencionado**, volvemos a ejecutar los tests con `-u`, que reescribe el archivo:
+
+```bash
+npx vitest run --config vitest.config.e2e.ts -u
+```
+
+El verdadero beneficio está en la revisión de código. Un cambio de la API aparece ahora como una modificación de `openapi.snapshot.json` en el diff de la pull request, con todas las letras: un campo que desaparece, un estado que cambia, un parámetro que pasa a ser obligatorio. Quien revisa ya no tiene que adivinarlo leyendo código, y **es el momento de preguntarse «¿este cambio rompe algo?»** (la tabla de la sección b) y, por lo tanto, «¿hace falta una nueva versión?».
+
+Una condición para que funcione: el documento debe ser el **mismo** en los tests y en la aplicación en marcha. Por eso elegimos los `@ApiProperty` escritos a mano y no el plugin del CLI (sección a): con Vitest, el plugin no se ejecuta, y el archivo de referencia describiría esquemas vacíos.
+
+<Exercices partie={9} de={13} a={15}>
+
+<Exercice numero="9.13" titre="Un detalle por campo">
+Añade `exceptionFactory` a tu `ValidationPipe` y haz que tu filtro transmita `champs`. Escribe los tests: dos campos no válidos en una misma petición dan dos entradas en `champs`, un parámetro desconocido aparece nombrado en `champs`, y un `404` no tiene `champs`. Comprueba que tus tests de la parte 8 (ejercicio 8.14) siguen pasando; si alguno compara exactamente las claves de un error `400`, hazlo más flexible: ahora `champs` forma parte de ellas.
+</Exercice>
+
+<Exercice numero="9.14" titre="Documentar los errores">
+Escribe `ErreurDto` y `ApiErreurs` para tu marketplace, aplícalo a tres rutas listando solo los estados que pueden darse de verdad, y escribe un test sobre el documento: los estados esperados están presentes, `ErreurDto` está en `components.schemas`. Quita `ApiExtraModels` del decorador y anota en qué se convierte el esquema en `/docs-json`.
+</Exercice>
+
+<Exercice numero="9.15" titre="Fijar el contrato">
+Añade el test `toMatchFileSnapshot` para el documento de tu marketplace e incluye el archivo en un commit. Renombra un campo de un DTO de respuesta: el test debe fallar. Vuelve a ejecutarlo con `-u`, lee el diff del archivo y escribe una frase que diga si el cambio rompe algún cliente y, en ese caso, qué harías (sección b).
+</Exercice>
+
+</Exercices>

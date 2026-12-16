@@ -1,0 +1,191 @@
+---
+title: "a · Swagger로 문서화하기"
+description: "코드에서 생성하고 테스트까지 거친 문서. 어떤 개발자든 브라우저에서 바로 시험해 볼 수 있어요."
+projet: loup-garou
+duree: 50
+prerequis: "파트 4(DTO와 검증), 파트 7(토큰 인증), 파트 6(E2E 테스트)."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+이제 API에는 마을, 참가 정보, 인증이 있어요. 프런트엔드 개발자가 이 API를 쓰려면 어떤 라우트가 있는지, 어떤 매개변수를 받는지, 무엇을 반환하는지, 어떤 에러를 예상해야 하는지 알아야 해요. 이 정보가 여러분의 머릿속이나 코드 안에만 있다면, 매번 여러분에게 물어보게 돼요.
+
+**OpenAPI**는 HTTP API를 설명하는 표준 형식(JSON 파일)이에요. **Swagger UI**는 이 파일을 읽어서 보기 좋게 보여 주는 웹 페이지이고, 라우트마다 "Try it out"(시험해 보기) 버튼이 있어요. `@nestjs/swagger` 모듈은 컨트롤러와 DTO, 즉 **여러분의 코드에서** 이 파일을 만들어요. 그래서 원칙적으로 문서가 API의 실제 동작과 다른 이야기를 할 수 없어요.
+
+## 설치하고 공개하기
+
+```bash
+npm install @nestjs/swagger
+```
+
+이 모듈은 파트 4에서 이미 설치한 `class-validator`와 `class-transformer`를 사용해요. 파트 6의 `configurerApp`처럼 설정을 함수로 분리해서 테스트에서도 호출할 수 있게 해요.
+
+```ts title="src/configurer-swagger.ts"
+import { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+
+export function configurerSwagger(app: INestApplication) {
+	const config = new DocumentBuilder()
+		.setTitle('API Loup-Garou')
+		.setDescription('Villages, participations et classement.')
+		.setVersion('2.0')
+		.addBearerAuth()
+		.build();
+	const document = SwaggerModule.createDocument(app, config);
+	SwaggerModule.setup('docs', app, document);
+	return document;
+}
+```
+
+```ts title="src/main.ts" {3,4}
+const app = await NestFactory.create(AppModule);
+configurerApp(app);
+configurerSwagger(app);
+await app.listen(process.env.PORT ?? 3000);
+```
+
+애플리케이션을 실행하세요. 인터페이스는 `http://localhost:3000/docs`에, 원본 OpenAPI 파일은 `http://localhost:3000/docs-json`에 있어요. `addBearerAuth()`는 JWT 토큰(파트 7)을 붙여 넣을 수 있는 **Authorize** 버튼을 추가해요. 그다음부터 Swagger UI는 시험할 때마다 `Authorization: Bearer …` 헤더에 토큰을 담아 보내요.
+
+지금 바로 알아 둘 것이 두 가지 있어요. 실제 프로젝트에서 확인한 내용이에요.
+
+- **순서가 중요해요.** `configurerSwagger`(Swagger 설정하기)는 애플리케이션이 시작되기 **전에** 호출해야 해요. `app.init()` 다음에 호출하면 문서는 생성되지만 `/docs`는 `404`로 응답해요. `main.ts`에서는 `listen` 앞에 두면 문제없고, 테스트에서는 `init` 전에 호출해요(아래에서 해 볼 거예요).
+- **여러분의 `AuthGuard`는 `/docs`를 보호하지 않아요.** 파트 7의 전역 가드가 있어도 인터페이스와 파일은 토큰 없이 `200`으로 응답해요. 정상이에요. Swagger가 컨트롤러 밖에서 자기 라우트를 직접 등록하기 때문이에요. 문서를 공개할지는 여러분이 정하세요. 간단한 방법은 `process.env.NODE_ENV !== 'production'`일 때만 `configurerSwagger`를 호출하는 거예요.
+
+## 라우트 설명하기
+
+데코레이터가 하나도 없어도 Swagger는 라우트와 매개변수를 나열해요. 하지만 라우트가 무엇을 하고 무엇을 반환하는지는 몰라요. 데코레이터로 알려 줘요.
+
+```ts title="src/villages/villages.controller.ts" {1,2,8,9}
+@ApiTags('villages')
+@ApiBearerAuth()
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly service: VillagesService) {}
+
+	@Get(':id')
+	@ApiOperation({ summary: 'Détail d\'un village' })
+	@ApiOkResponse({ type: VillageReponseDto })
+	trouver(@Param('id', ParseIntPipe) id: number) {
+		return this.service.trouver(id);
+	}
+}
+```
+
+- 1번째 줄: `@ApiTags`는 인터페이스에서 라우트를 묶어 줘요.
+- 2번째 줄: `@ApiBearerAuth`는 이 컨트롤러의 라우트에 토큰이 필요하다고 알려요(**문서에 적기만** 할 뿐, 실제로 보호하는 것은 `AuthGuard`예요). `@Public()`으로 표시한 라우트에는 붙이지 마세요.
+- 8, 9번째 줄: 요약과 성공했을 때의 응답 타입이에요.
+
+응답 타입은 `@ApiProperty`로 설명한 클래스예요.
+
+```ts title="src/villages/dto/village-reponse.dto.ts"
+export class VillageReponseDto {
+	@ApiProperty({ example: 12 }) id: number;
+	@ApiProperty({ example: 'Village de Tercelieu' }) nom: string;
+	@ApiProperty({ enum: ['jour', 'nuit'], example: 'jour' }) phase: 'jour' | 'nuit';
+	@ApiProperty({ type: String, format: 'date-time' }) creeLe: Date;
+}
+```
+
+왜 `Village` 엔티티와 별개의 클래스를 만들까요? 응답은 클라이언트와 맺은 **계약**이고, 엔티티는 데이터베이스의 세부 사항이기 때문이에요. 나중에 `Village`에 내부용 컬럼을 추가하더라도 문서에서 다룰 필요가 없어요.
+
+**입력** DTO(`POST`의 본문, 쿼리 매개변수)도 마찬가지예요.
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	@ApiProperty({ description: 'Nom affiché du village', minLength: 3, maxLength: 40, example: 'Village de Tercelieu' })
+	@IsString()
+	@MinLength(3)
+	@MaxLength(40)
+	nom: string;
+
+	@ApiProperty({ enum: ['jour', 'nuit'], default: 'jour' })
+	@IsIn(['jour', 'nuit'])
+	phase: 'jour' | 'nuit' = 'jour';
+}
+```
+
+`@ApiProperty`가 없으면 클래스는 문서에 `"properties": {}`로 나타나요. 존재하지만 비어 있고, Swagger UI는 보낼 본문으로 `{}`를 보여 줘요. `class-validator`의 데코레이터(`@MinLength` 등)는 문서에 영향을 주지 **않아요**. 검증만 할 뿐 설명하지는 않거든요. 그래서 `minLength: 3`을 두 번 적어야 해요(반복을 피하는 방법은 아래에서 소개해요).
+
+다른 DTO를 **상속하는** DTO는 문서도 상속해요. `ListerVillagesDto extends PaginationDto`(섹션 c, d)는 아무것도 다시 쓰지 않아도 인터페이스에 `page`와 `limite`(한 페이지의 크기)를 보여 줘요.
+
+## CLI 플러그인: 편리하지만 양날의 검
+
+Nest CLI는 컴파일할 때 이 데코레이터들을 대신 채워 줄 수 있어요. TypeScript 타입, `class-validator` 데코레이터, 주석을 읽어서요. `nest-cli.json`에서 켜요.
+
+```json title="nest-cli.json" {5}
+{
+	"collection": "@nestjs/schematics",
+	"sourceRoot": "src",
+	"compilerOptions": {
+		"plugins": [{ "name": "@nestjs/swagger", "options": { "introspectComments": true } }]
+	}
+}
+```
+
+이렇게 하면 `@ApiProperty`가 하나도 없는 이 DTO에서,
+
+```ts
+export class CreerVillageDto {
+	/** 마을의 표시 이름 */
+	@IsString() @MinLength(3) @MaxLength(40)
+	nom: string;
+
+	@IsIn(['jour', 'nuit'])
+	phase: 'jour' | 'nuit' = 'jour';
+}
+```
+
+`nest build` 후에 `nom`(이름)의 스키마(주석에서 가져온 설명, 데코레이터에서 가져온 `minLength: 3`과 `maxLength: 40` 포함)와 `phase`의 스키마(`default`와 `enum` 포함)가 나와요.
+
+함정이 있어요. **플러그인은 CLI로 컴파일할 때만 실행돼요.** Vitest는 CLI를 거치지 않고 코드를 직접 컴파일해요(파트 6). 같은 DTO가 테스트에서는 `{"type":"object","properties":{}}`, 즉 빈 스키마가 돼요. 그러면 문서를 기준 파일과 비교하는 테스트(아래 참고)는 실행 중인 애플리케이션의 문서와 **다른** 문서를 보게 돼요. 이 강좌에서는 `@ApiProperty`를 직접 작성해요. 더 길지만 어디서나 결과가 같아요. 컴파일된 코드에서만 문서를 테스트해도 괜찮다면 플러그인도 선택할 수 있어요.
+
+## 문서 테스트하기
+
+문서도 API의 일부이니 다른 코드처럼 테스트해요. 테스트에서 (앞에서 본 것처럼 `init` 전에) 문서를 생성하고 중요한 내용을 확인해요.
+
+```ts title="test/swagger.e2e-spec.ts"
+beforeAll(async () => {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	configurerApp(app);
+	document = configurerSwagger(app);
+	await app.init();
+});
+
+it('décrit les routes', () => {
+	expect(Object.keys(document.paths)).toContain('/api/villages/{id}');
+	expect(document.paths['/api/villages/{id}']?.get?.summary).toBe('Détail d\'un village');
+});
+
+it('déclare l\'authentification par jeton', () => {
+	expect(document.components?.securitySchemes).toHaveProperty('bearer');
+});
+
+it('sert l\'interface sur /docs et le JSON sur /docs-json, sans jeton', async () => {
+	await request(app.getHttpServer()).get('/docs').expect(200);
+	const json = await request(app.getHttpServer()).get('/docs-json').expect(200);
+	expect(json.body.info.title).toBe('API Loup-Garou');
+});
+```
+
+이 파트의 마지막 섹션에서는 한 걸음 더 나아가요. 문서 전체를 파일로 고정해서 API의 **모든** 변경이 코드 리뷰에서 보이게 할 거예요.
+
+<Exercices partie={9} de={1} a={3}>
+
+<Exercice numero="9.1" titre="마켓플레이스 문서 공개하기">
+`@nestjs/swagger`를 설치하고, 마켓플레이스용 `configurerSwagger`(제목, 설명, 토큰 인증)를 작성해서 `main.ts`에서 호출하세요. `/docs`를 열고 **Authorize**를 클릭하세요. 로그인 라우트(파트 7)에서 받은 토큰을 붙여 넣고, 인터페이스에서 보호된 라우트를 시험해 보세요.
+</Exercice>
+
+<Exercice numero="9.2" titre="카탈로그 데이터 설명하기">
+`@ApiProperty`로 `ProduitReponseDto`(상품 응답 DTO)를 만들고(가격을 포함해 필드마다 설명과 예시를 넣어요), `@ApiOkResponse`로 카탈로그 라우트에 연결하세요. `@Public()` 라우트를 제외하고 컨트롤러에 `@ApiTags`와 `@ApiBearerAuth`를 추가하세요. 그다음 일부러 DTO 하나에서 `@ApiProperty`를 빼고, `/docs-json`을 보고, 스키마가 어떻게 되는지 적으세요.
+</Exercice>
+
+<Exercice numero="9.3" titre="문서 테스트하기">
+`app.init()` 전에 문서를 생성하고 다음을 확인하는 E2E 테스트를 작성하세요. 제목, 라우트 세 개의 존재, 인증 스키마, 그리고 `/docs`가 토큰 없이 응답한다는 점이에요. 그다음 `configurerSwagger` 호출을 `app.init()` **뒤로** 옮기고 `/docs`가 무엇을 반환하는지 적으세요. 마지막으로 마켓플레이스의 방침(프로덕션에서 문서를 공개할지 말지)을 정하고 `NODE_ENV`로 적용하세요.
+</Exercice>
+
+</Exercices>

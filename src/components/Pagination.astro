@@ -2,12 +2,13 @@
 // Liens Précédent / Suivant (surcharge de Pagination).
 // Ordinateur : deux cartes sous la leçon. Mobile (≤ 50rem) : barre fixée en bas, 52 px.
 import { situer } from '../lecon';
+import { codeDe } from '../langues.mjs';
 import { parties } from '../parties.mjs';
 
 const { dir, pagination, entry } = Astro.locals.starlightRoute;
 const { prev, next } = pagination;
 const t = Astro.locals.t;
-const en = Astro.currentLocale === 'en';
+const code = codeDe(Astro.currentLocale);
 
 // Quand le lien mène à une autre partie (ex. fin de partie 7 → intro de la partie 8), le
 // titre générique de la page cible (« Introduction ») ne dit pas laquelle : on le remplace.
@@ -19,7 +20,7 @@ const libellePourCible = (cible: typeof prev) => {
 	if (partieCible === undefined || partieCible === partieCourante) return cible.label;
 	const infos = parties[partieCible];
 	if (!infos) return cible.label;
-	return t('pagination.partieSuivante', { n: partieCible, titre: en ? infos[2] : infos[1], interpolation: { escapeValue: false } });
+	return t('pagination.partieSuivante', { n: partieCible, titre: infos.titres[code] ?? cible.label, interpolation: { escapeValue: false } });
 };
 const titrePrev = libellePourCible(prev);
 const titreNext = libellePourCible(next);

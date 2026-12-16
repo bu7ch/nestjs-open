@@ -1,0 +1,189 @@
+---
+title: "e · El refresh token"
+description: "Un token de acceso corto y un segundo token, renovable y revocable, para obtener otros nuevos."
+projet: loup-garou
+duree: 70
+prerequis: "Sección d (los roles y la propiedad)."
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+El token de la sección b vive 15 minutos, y es imposible anularlo antes. Esa duración corta es intencionada: si alguien lo roba, no le servirá mucho tiempo. Pero plantea un problema de uso: ¿hay que volver a pedirle la contraseña a un jugador cada 15 minutos? Alargar la vida del token resuelve la comodidad y arruina la seguridad.
+
+La solución consiste en emitir **dos** tokens al iniciar sesión:
+
+- un **token de acceso** (*access token*), corto (15 minutos), que se presenta en cada petición;
+- un **refresh token**, largo (7 días), que solo sirve para **obtener un nuevo par de tokens** cuando el de acceso expira. Viaja pocas veces (al iniciar sesión y al renovar, nunca en cada petición) y, sobre todo, **el servidor guarda constancia de él**, en forma de hash, así que puede revocarlo.
+
+## Un segundo secreto
+
+El refresh token es un JWT como el otro, pero firmado con **otro secreto**. Así, un token de acceso no puede hacerse pasar por un refresh token, ni al revés: cada uno se verifica con su propio secreto. Añade `JWT_REFRESH_SECRET` al `.env`, con la misma exigencia de longitud que `JWT_SECRET` en la validación de entorno.
+
+El hash del refresh token va en la entidad:
+
+```ts title="src/utilisateurs/utilisateur.entity.ts"
+@Column({ type: 'varchar', nullable: true, select: false })
+refreshTokenHache: string | null;
+```
+
+`nullable: true` sirve para dos cosas. La columna se añade a una tabla que ya contiene filas (recuerda la parte 5, sección d: una columna obligatoria haría fallar la migración). Y `null` es precisamente el valor que significa «ninguna sesión abierta». `type: 'varchar'` es necesario por la misma razón que en el rol: TypeORM no adivina el tipo de una unión como `string | null`. El servicio gana dos métodos:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts"
+definirRefreshToken(id: number, hache: string | null) {
+	return this.utilisateurs.update(id, { refreshTokenHache: hache });
+}
+
+trouverAvecRefreshToken(id: number) {
+	return this.utilisateurs.findOne({
+		where: { id },
+		select: { id: true, pseudo: true, role: true, refreshTokenHache: true },
+	});
+}
+```
+
+## Emitir, renovar, revocar
+
+`AuthService` recibe también `ConfigService` (para leer el segundo secreto). Todo pasa por un método privado que fabrica el par y guarda el hash del refresh token:
+
+```ts title="src/auth/auth.service.ts" {10,16,17,32,35}
+async connecter(dto: ConnexionDto) {
+	// … verificación de la contraseña, como en la sección b
+	return this.emettreJetons(utilisateur);
+}
+
+async rafraichir(refreshToken: string) {
+	const invalide = new UnauthorizedException('Jeton de rafraîchissement invalide');
+	let payload: { sub: number };
+	try {
+		payload = await this.jwt.verifyAsync<{ sub: number }>(refreshToken, { secret: this.config.get<string>('JWT_REFRESH_SECRET') });
+	} catch {
+		throw invalide;
+	}
+
+	const utilisateur = await this.utilisateurs.trouverAvecRefreshToken(payload.sub);
+	if (!utilisateur?.refreshTokenHache || !(await argon2.verify(utilisateur.refreshTokenHache, refreshToken))) {
+		if (utilisateur) await this.utilisateurs.definirRefreshToken(utilisateur.id, null);
+		throw invalide;
+	}
+	return this.emettreJetons(utilisateur);
+}
+
+deconnecter(id: number) {
+	return this.utilisateurs.definirRefreshToken(id, null);
+}
+
+private async emettreJetons(utilisateur: { id: number; pseudo: string; role: Role }) {
+	const [accessToken, refreshToken] = await Promise.all([
+		this.jwt.signAsync({ sub: utilisateur.id, pseudo: utilisateur.pseudo, role: utilisateur.role }),
+		this.jwt.signAsync(
+			{ sub: utilisateur.id },
+			{ secret: this.config.get<string>('JWT_REFRESH_SECRET'), expiresIn: '7d', jwtid: randomUUID() },
+		),
+	]);
+	await this.utilisateurs.definirRefreshToken(utilisateur.id, await argon2.hash(refreshToken));
+	return { accessToken, refreshToken };
+}
+```
+
+- Línea 10: la firma y la expiración del refresh token se verifican con **su** secreto. Un token de acceso, firmado con el otro, se rechaza aquí.
+- Línea 16: el servidor compara después el token recibido con el hash que ha guardado. Un refresh token cuya firma es correcta, pero que ya no es **el** refresh token vigente del usuario, se rechaza.
+- Línea 17: es la **detección de reutilización**. Si alguien presenta un refresh token antiguo cuando ya se ha emitido otro más reciente, es que quizá lo hayan robado. Por prudencia, borramos el hash: ya no funciona ningún refresh token de ese usuario, que tendrá que volver a iniciar sesión.
+- Línea 32: `expiresIn: '7d'` para la duración, y `jwtid: randomUUID()` para que cada token sea único (ver más abajo).
+- Línea 35: solo guardamos el **hash** del refresh token, con argon2, como una contraseña. Robar la base de datos no da ningún token utilizable.
+
+Este mecanismo se llama **rotación**: cada renovación produce un nuevo par, y el refresh token antiguo deja de valer. El controlador expone dos rutas más:
+
+```ts title="src/auth/auth.controller.ts"
+@Public()
+@Post('rafraichir')
+@HttpCode(200)
+rafraichir(@Body() dto: RafraichirDto) {
+	return this.authService.rafraichir(dto.refreshToken);
+}
+
+@Post('deconnexion')
+@HttpCode(204)
+async deconnecter(@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	await this.authService.deconnecter(utilisateur.id);
+}
+```
+
+`rafraichir` («renovar») es pública: quien la llama justamente ya no tiene un token de acceso válido, y es el refresh token el que hace de identidad. `deconnexion` («cierre de sesión»), en cambio, exige un token de acceso: borra el hash, y el refresh token ya no se puede canjear. El token de acceso ya emitido sigue siendo válido hasta que expire: es el precio del JWT sin estado, y la razón de su corta duración.
+
+## La trampa de los tokens idénticos
+
+¿Por qué `jwtid`? Las fechas de un JWT, `iat` y `exp`, están en **segundos**. Dos refresh tokens emitidos para el mismo usuario en el mismo segundo tendrían el mismo contenido y, por lo tanto, la misma firma: serían **idénticos**. Lo hemos medido: dos `jwt.sign({ sub: 1 }, …)` consecutivos dan la misma cadena y, con un `jwtid` aleatorio, dos cadenas diferentes. Ahora bien, la rotación da por hecho que el nuevo refresh token es distinto del antiguo. Quita `jwtid` y los tests fallan:
+
+```text
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…'
+```
+
+Peor aún, el refresh token antiguo, que debía rechazarse después de la renovación, pasa a ser igual al nuevo: la detección de reutilización ya no ve nada.
+
+## Probar
+
+El test unitario de la sección b tiene que adaptarse: `AuthService` tiene una nueva dependencia. Olvida proporcionarla en el módulo de test, y aparece el mismo mensaje que en la parte 6:
+
+```text
+Error: Nest can't resolve dependencies of the AuthService (UtilisateursService, JwtService, ?). Please make sure that the argument ConfigService at index [2] is available in the RootTestModule module.
+```
+
+Añade al módulo de test `{ provide: ConfigService, useValue: config }`, con un falso `config = { get: vi.fn() }` que devuelve un secreto, y `definirRefreshToken` («definir el refresh token») a los métodos simulados de `UtilisateursService`. Después, los tests de extremo a extremo cubren todo el recorrido:
+
+```ts title="test/refresh.e2e-spec.ts"
+it('échange un refresh token contre une nouvelle paire', async () => {
+	const jetons = await connecter();
+	const reponse = await rafraichir(jetons.refreshToken).expect(200);
+	expect(reponse.body.refreshToken).not.toBe(jetons.refreshToken);
+
+	await http().get('/api/auth/moi').set('Authorization', `Bearer ${reponse.body.accessToken}`).expect(200);
+});
+
+it('refuse de réutiliser un refresh token déjà échangé, et révoque la session', async () => {
+	const jetons = await connecter();
+	const suite = await rafraichir(jetons.refreshToken).expect(200);
+
+	await rafraichir(jetons.refreshToken).expect(401);
+	await rafraichir(suite.body.refreshToken).expect(401);
+});
+
+it('refuse un jeton d\'accès à la place d\'un refresh token, et l\'inverse', async () => {
+	const jetons = await connecter();
+	await rafraichir(jetons.accessToken).expect(401);
+	await http().get('/api/auth/moi').set('Authorization', `Bearer ${jetons.refreshToken}`).expect(401);
+});
+
+it('invalide le refresh token à la déconnexion', async () => {
+	const jetons = await connecter();
+	await http().post('/api/auth/deconnexion').set('Authorization', `Bearer ${jetons.accessToken}`).expect(204);
+	await rafraichir(jetons.refreshToken).expect(401);
+});
+```
+
+El segundo test muestra que la detección de reutilización es **severa**: después del intento con el token antiguo, ya no funciona ni siquiera el nuevo refresh token, que es legítimo.
+
+## Los límites de este mecanismo
+
+Solo guardamos **un** hash por usuario, lo que tiene dos consecuencias. Iniciar sesión en un segundo dispositivo sustituye el hash del primero, que pierde su sesión. Y si ese primer dispositivo intenta después renovar su token antiguo, la detección de reutilización borra el hash: el segundo dispositivo pierde también su sesión. Lo hemos comprobado: después de dos inicios de sesión, si se prueba primero con el primer refresh token y luego con el segundo, los dos responden `401`. Gestionar varios dispositivos exige una tabla de sesiones, con un hash por dispositivo: es un ejercicio de diseño que este curso te deja a ti.
+
+Queda la cuestión de dónde guardar el refresh token en el lado del cliente: en una aplicación web, ponerlo donde el JavaScript de la página puede leerlo (`localStorage`) lo expone al robo mediante una vulnerabilidad de tipo XSS. La cookie `HttpOnly`, ilegible desde la página, es la práctica habitual; es un tema de front-end, fuera del alcance de este curso.
+
+<Exercices partie={7} de={15} a={17}>
+
+<Exercice numero="7.15" titre="Dos tokens">
+Añade `JWT_REFRESH_SECRET` (validado, 32 caracteres como mínimo) y la columna `refreshTokenHache` (`nullable`, `select: false`, `type: 'varchar'`), con su migración. Haz que el inicio de sesión devuelva `{ accessToken, refreshToken }`, guardando solo el hash del refresh token, y escribe `POST /api/auth/rafraichir`, que renueva el par. Actualiza el test unitario del servicio: primero olvida a propósito proporcionar `ConfigService`, anota el mensaje de error y después corrígelo.
+</Exercice>
+
+<Exercice numero="7.16" titre="Reutilización y cierre de sesión">
+Detecta la reutilización de un refresh token antiguo (`401`, y hash borrado), y añade `POST /api/auth/deconnexion` (`204`). Escribe los tests e2e: un token ya canjeado se rechaza y revoca incluso el nuevo; un token de acceso no se acepta como refresh token, y un refresh token no se acepta como `Bearer`; después del cierre de sesión, el refresh token se rechaza. Comprueba en la base de datos que solo se guarda el hash (empieza por `$argon2id$`).
+</Exercice>
+
+<Exercice numero="7.17" titre="Sin jwtid, a propósito">
+Quita `jwtid: randomUUID()` de la emisión del refresh token y vuelve a ejecutar los tests e2e: anota los tests que fallan, y explica en una frase por qué dos tokens emitidos en el mismo segundo son idénticos. Vuelve a poner `jwtid`. Comprueba después el límite de una sola sesión: inicia sesión con la misma cuenta dos veces seguidas, intenta renovar con el primer refresh token y luego con el segundo, y anota los dos estados.
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,53 @@
+---
+title: "a · DTO"
+description: "为 @Body() 收到的内容规定一个带类型的形状。"
+projet: loup-garou
+duree: 30
+prerequis: "已完成第 3 部分：控制器、模块、服务和依赖注入。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+在第 3 部分，`POST /api/villages` 接收 `@Body() village: Village`，但没有任何东西保证发来的请求体真的像一个 `Village`。**DTO**（*Data Transfer Object*，数据传输对象）描述的，就是路由入口处期望收到的数据形状。
+
+```ts title="src/villages/dto/creer-village.dto.ts"
+export class CreerVillageDto {
+	nombreDeJoueurs: number;
+	rolesEnJeu: string[];
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {2,7}
+import { Body, Controller, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		// dto.nombreDeJoueurs 和 dto.rolesEnJeu 都有类型
+	}
+}
+```
+
+这已经比隐式的 `any` 好了：编辑器认识 `dto.nombreDeJoueurs`（“玩家人数”），名字拼错时编译就会发现。但这只是一句 **TypeScript 的承诺**：`tsc` 一干完活，它就消失了。客户端仍然可以发送 `{ "nombreDeJoueurs": "beaucoup" }`（“很多”），用字符串代替数字：运行时没有人检查。b 节会补上这个漏洞。
+
+<Exercices partie={4} de={1} a={3}>
+
+<Exercice numero="4.1" titre="创建产品用的 DTO">
+创建 `CreerProduitDto`（“创建产品 DTO”），包含 `nom: string`、`prix: number`（“价格”）和 `categorie: string`。在 `POST /api/produits` 的 `@Body()` 中使用它。
+</Exercice>
+
+<Exercice numero="4.2" titre="规格字段">
+给 `CreerProduitDto` 添加字段 `variantes: string[]`（“规格”，也就是该产品可选的尺码或颜色）。用 `curl` 检查：用 `"variantes": ["S", "M", "L"]` 创建的产品，会原样返回这些规格。
+</Exercice>
+
+<Exercice numero="4.3" titre="证明目前还没有任何检查">
+发送一个 `prix` 为负数的 `POST /api/produits`，再发送一个完全没有 `nom` 字段的。观察一下：两个都被接受了，状态码是 `201`。把这两个请求留在手边，b 节还会再用到。
+</Exercice>
+
+</Exercices>

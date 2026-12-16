@@ -1,0 +1,251 @@
+---
+title: "d · 测试数据库"
+description: "使用真正的 PostgreSQL 进行端到端测试，而绝不触碰你的真实数据。"
+projet: loup-garou
+duree: 65
+prerequis: "c 节（端到端测试）和第 5 部分。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+b 节的替身没法告诉你 SQL 查询是否真的有效。要知道这一点，就需要真正的 PostgreSQL。但是，往开发数据库里写数据的测试会把它弄脏，而**清空**数据表的测试（我们马上就要这么做）会把它的数据删光。所以我们使用一个专门用于测试的单独的数据库，可以放心地销毁和重建。
+
+在第 5 部分的容器里，在原来的数据库旁边再创建一个：
+
+```bash
+docker compose exec db psql -U loupgarou -d loupgarou -c 'CREATE DATABASE loupgarou_test;'
+```
+
+## 测试专用的配置
+
+Vitest 运行时会设置 `NODE_ENV=test`。我们利用它来选择环境变量文件：平时用 `.env`，测试时用 `.env.test`。
+
+```bash title=".env.test"
+PORT=3001
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=loupgarou
+DB_PASSWORD=loupgarou
+DB_NAME=loupgarou_test
+NOMBRE_MAX_VILLAGES=50
+```
+
+`.env.test` 会**取代** `.env`：它必须包含应用需要的所有变量，包括第 4 部分的校验所要求的那些（这里是 `NOMBRE_MAX_VILLAGES`）。如果缺了一个，测试就会失败，报错 `property NOMBRE_MAX_VILLAGES has failed the following constraints`（属性 NOMBRE_MAX_VILLAGES 不满足以下约束），后面还跟着一条误导人的消息：`Cannot read properties of undefined (reading 'close')`。后一条只是连带的结果，因为应用根本没有启动起来。
+
+```ts title="src/app.module.ts" {3,8,10,11,21,22}
+ConfigModule.forRoot({
+	isGlobal: true,
+	envFilePath: process.env.NODE_ENV === 'test' ? '.env.test' : '.env',
+}),
+TypeOrmModule.forRootAsync({
+	inject: [ConfigService],
+	useFactory: (config: ConfigService) => {
+		const enTest = process.env.NODE_ENV === 'test';
+		const base = String(config.get('DB_NAME'));
+		if (enTest && !base.endsWith('_test')) {
+			throw new Error(`Base « ${base} » refusée en test : son nom doit finir par _test`);
+		}
+		return {
+			type: 'postgres' as const,
+			host: config.get('DB_HOST'),
+			port: config.get('DB_PORT'),
+			username: config.get('DB_USER'),
+			password: config.get('DB_PASSWORD'),
+			database: base,
+			autoLoadEntities: true,
+			synchronize: enTest,
+			dropSchema: enTest,
+		};
+	},
+}),
+```
+
+- 第 3 行：根据运行环境选择正确的 `.env` 文件。
+- 第 21 和 22 行：只在测试时，`dropSchema` 会在应用启动时删除**所有表**，`synchronize` 再根据实体重新创建。这样每次运行测试都从全新的表结构开始。（尽管第 5 部分 d 节说过它的危险，我们在这里还是接受 `synchronize`，因为测试数据库是可以随时丢弃的；不过这样并不会测试到你的迁移。）
+- 第 10 和 11 行：这是**安全护栏**。对错误的数据库执行 `dropSchema`，你的数据就全没了，而只要一个环境变量设错就会发生这种事。如果数据库名不以 `_test` 结尾，应用就会在触碰任何东西之前拒绝启动。用 `DB_NAME=loupgarou npm run test:e2e` 运行测试：会显示错误 `Base « loupgarou » refusée en test`（“测试中拒绝使用数据库 loupgarou”），而开发数据库里的表完好无损。
+
+## 要测试的路由
+
+要测试数据库，就需要使用数据库的路由。我们给 `VillagesService`（第 5 部分）配上控制器，并像第 4 部分那样使用经过校验的 DTO：
+
+```ts title="src/villages/dto/rejoindre-village.dto.ts"
+import { IsIn, IsInt } from 'class-validator';
+
+export class RejoindreVillageDto {
+	@IsInt()
+	utilisateurId: number;
+
+	@IsIn(['loup-garou', 'villageois', 'voyante'])
+	role: string;
+}
+```
+
+```ts title="src/villages/villages.controller.ts"
+import { Body, Controller, Get, Param, ParseIntPipe, Post } from '@nestjs/common';
+import { CreerVillageDto } from './dto/creer-village.dto.js';
+import { RejoindreVillageDto } from './dto/rejoindre-village.dto.js';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Post()
+	creer(@Body() dto: CreerVillageDto) {
+		return this.villagesService.creer(dto.nom);
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id', ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Post(':id/rejoindre')
+	rejoindre(@Param('id', ParseIntPipe) id: number, @Body() dto: RejoindreVillageDto) {
+		return this.villagesService.rejoindre(id, dto.utilisateurId, dto.role);
+	}
+}
+```
+
+`CreerVillageDto` 校验 `nom` 不为空。一个小小的 `UtilisateursController` 提供 `POST /api/utilisateurs`（`pseudo` 不为空），以便在测试中创建玩家。
+
+## 测试
+
+```ts title="test/villages.e2e-spec.ts" {13,17,21}
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module.js';
+import { configurerApp } from '../src/configurer-app.js';
+
+describe('Villages (e2e, avec la vraie base)', () => {
+	let app: INestApplication;
+	let dataSource: DataSource;
+
+	beforeAll(async () => {
+		const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+		app = module.createNestApplication();
+		configurerApp(app);
+		await app.init();
+		dataSource = app.get(DataSource);
+	});
+
+	beforeEach(async () => {
+		await dataSource.query('TRUNCATE TABLE participations, villages, utilisateurs RESTART IDENTITY');
+	});
+
+	afterAll(async () => {
+		await app.close();
+	});
+
+	it('crée un village, puis le relit', async () => {
+		const creation = await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' }).expect(201);
+		expect(creation.body).toMatchObject({ id: 1, nom: 'Lune Rousse' });
+
+		const lecture = await request(app.getHttpServer()).get('/api/villages/1').expect(200);
+		expect(lecture.body).toEqual({ id: 1, nom: 'Lune Rousse', participations: [] });
+	});
+
+	it('fait rejoindre un joueur, avec son pseudo dans la réponse', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		await request(app.getHttpServer()).post('/api/utilisateurs').send({ pseudo: 'LouveGrise' });
+
+		await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 1, role: 'loup-garou' })
+			.expect(201);
+
+		const lecture = await request(app.getHttpServer()).get('/api/villages/1').expect(200);
+		expect(lecture.body.participations).toHaveLength(1);
+		expect(lecture.body.participations[0]).toMatchObject({
+			role: 'loup-garou',
+			vivant: true,
+			utilisateur: { pseudo: 'LouveGrise' },
+		});
+	});
+
+	it('répond 404 pour un village inconnu', async () => {
+		await request(app.getHttpServer()).get('/api/villages/99').expect(404);
+	});
+
+	it('répond 404 si l\'utilisateur n\'existe pas, et n\'écrit rien', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 42, role: 'voyante' })
+			.expect(404);
+
+		const [{ total }] = await dataSource.query('SELECT count(*)::int AS total FROM participations');
+		expect(total).toBe(0);
+	});
+
+	it('répond 400 pour un rôle inconnu', async () => {
+		await request(app.getHttpServer()).post('/api/villages').send({ nom: 'Lune Rousse' });
+		const reponse = await request(app.getHttpServer())
+			.post('/api/villages/1/rejoindre')
+			.send({ utilisateurId: 1, role: 'sorcière' })
+			.expect(400);
+		expect(reponse.body.message[0]).toContain('role must be one of the following values');
+	});
+});
+```
+
+这次测试导入的是 `AppModule`，也就是整个应用，带有真正的数据库连接。有三行是新的：
+
+- 第 13 行：用 `AppModule` 代替单个模块。
+- 第 17 行：取得 `DataSource`，即 TypeORM 的连接，以便从测试中直接和数据库对话。
+- 第 21 行：`TRUNCATE … RESTART IDENTITY` 在**每个测试之前**清空数据表，并把编号重置为 1（你见过它：就是第 5 部分测试数据脚本里的命令）。这样测试就不用管之前的测试留下了什么。
+
+参与记录的最后一个测试体现了真实数据库的价值：它**直接在表里**检查什么都没有写入，这是任何替身都证明不了的。
+
+## 相互隔离的测试
+
+删掉第 21 行，就会有一个测试失败，尽管它的代码是正确的：
+
+```text
+AssertionError: expected 1 to be +0 // Object.is equality
+```
+
+失败的是名称中带有“n'écrit rien”（“什么都不写入”）的那个测试：它统计参与记录的数量，结果发现了一条，是**上一个**测试留下的。失败的不是弄乱数据的那个测试，而是排在它后面的那个：这类 bug 难找，原因就在这里。不管按什么顺序运行，每个测试都必须从空数据库开始。
+
+## 一次只运行一个文件
+
+Vitest 会在不同的进程中**并行运行多个测试文件**。如果两个 e2e 文件使用同一个数据库，就可能一个正在清空数据表，另一个却在读取。症状是**时有时无**的失败：代码没有改，但不是每次运行都会出现：
+
+```text
+Error: expected 200 "OK", got 404 "Not Found"
+```
+
+在我们的试验中，只有人为地放慢某个测试，才能稳定地重现这个问题（由于 `dropSchema`，PostgreSQL 往往会让第二个文件等待，从而掩盖了问题：不要指望它）。解决办法是在 `vitest.config.e2e.ts` 中关闭文件之间的并行：
+
+```ts title="vitest.config.e2e.ts" {5}
+test: {
+  globals: true,
+  root: './',
+  include: ['**/*.e2e-spec.ts'],
+  fileParallelism: false,
+},
+```
+
+这样文件就会一个接一个地运行。稍微慢一点，但每次运行的结果都一样：慢而可靠的测试，好过三天两头失败的快测试。
+
+<Exercices partie={6} de={12} a={14}>
+
+<Exercice numero="6.12" titre="交易平台的测试数据库">
+在容器里创建数据库 `marketplace_test`，再创建一个指向它的 `.env.test`。根据 `NODE_ENV` 选择环境变量文件，在测试时加上 `synchronize` 和 `dropSchema`，以及针对 `_test` 后缀的安全护栏。把第 4 部分的校验所要求的变量（`NOMBRE_MAX_PRODUITS`）加到 `.env.test`。用 `\dt` 检查测试把表创建在 `marketplace_test` 里，而不是另一个数据库里，并检查 `DB_NAME=marketplace npm run test:e2e` 会被拒绝，且不会碰数据库。
+</Exercice>
+
+<Exercice numero="6.13" titre="卖家的完整流程">
+写一个 e2e 测试，依次走一遍第 5 部分的路由：创建卖家（`POST`）、读取（`GET`）、改名（`PATCH`）、删除（`DELETE`，`204`），然后检查 `GET` 返回 `404`。再加上练习 5.13 的情况：创建产品、它的规格和一个订单之后，删除卖家必须返回 `409`。
+</Exercice>
+
+<Exercice numero="6.14" titre="互不干扰的测试">
+在 `beforeEach` 中对你的五张表执行 `TRUNCATE … RESTART IDENTITY`。暂时删掉它，记下哪个测试失败了以及原因。然后添加第二个使用同一数据库的 e2e 文件，并在 `vitest.config.e2e.ts` 中设置 `fileParallelism: false`。连续运行五次 `npm run test:e2e`：每次的结果都必须相同。
+</Exercice>
+
+</Exercices>

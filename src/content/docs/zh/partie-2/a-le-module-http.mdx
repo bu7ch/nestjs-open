@@ -1,0 +1,123 @@
+---
+title: "a · 原生 http 模块"
+description: "用 Node 的 http 模块写一个没有任何依赖的 HTTP 服务器。"
+duree: 40
+prerequis: "已完成第 1 部分：现代 JavaScript、异步和 TypeScript 基础。"
+exercices: 4
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Node.js 自带一个 `http` 模块，不用安装任何东西就能运行服务器。它很底层，你很快就会明白为什么没有人止步于此。不过，理解了这一层，就更容易理解建立在它之上的一切，包括 Express 和 NestJS。
+
+## 第一个服务器
+
+```js title="serveur.mjs"
+import { createServer } from 'node:http';
+
+const serveur = createServer((req, res) => {
+	res.writeHead(200, { 'Content-Type': 'text/plain' });
+	res.end('Bonjour, NestJS Open !');
+});
+
+serveur.listen(3000, () => {
+	console.log('Serveur démarré sur http://localhost:3000');
+});
+```
+
+`createServer` 接收一个函数，**每次请求**都会调用它，并传入两个对象：`req`（请求）和 `res`（响应，由你自己来构建）。`res.writeHead(statut, en-têtes)`（参数依次是状态码、响应头）设置状态码和响应头，`res.end(corps)`（参数是响应体）发送响应并结束这次交互。用 `node serveur.mjs` 运行这个文件，然后在浏览器里访问 `http://localhost:3000`，或者在另一个终端里执行：
+
+```bash
+curl http://localhost:3000
+```
+
+## 手动处理路由
+
+没有什么东西会自动把请求送到对应的代码：你得自己读取 `req.method` 和 `req.url`。
+
+```js title="serveur.mjs" {6-10,12-15}
+import { createServer } from 'node:http';
+
+const villages = [
+	{ id: '1', nom: 'Lune Rousse' },
+	{ id: '2', nom: 'Bois-Dormant' },
+];
+
+const serveur = createServer((req, res) => {
+	if (req.method === 'GET' && req.url === '/api/villages') {
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify(villages));
+		return;
+	}
+
+	res.writeHead(404, { 'Content-Type': 'application/json' });
+	res.end(JSON.stringify({ message: 'Route inconnue' }));
+});
+
+serveur.listen(3000);
+```
+
+想象一下，十个路由就要写十遍这样的 `if`：根本没法读，再加第十一个时还很容易弄坏。先记住这种痛苦，到 c 节再说。
+
+## 读取 URL
+
+`req.url` 只是一个普通的字符串（`/api/villages/1?tri=nom`），并没有拆分好。原生的 `URL` 类可以帮你取出其中的各个部分：
+
+```js
+const url = new URL(req.url, 'http://localhost');
+url.pathname; // '/api/villages/1'
+url.searchParams.get('tri'); // 'nom'
+```
+
+至于路径中的标识符（`/api/villages/1`），你得自己去拆分。到了 c 节，Express 会替你做这件事：
+
+```js
+const segments = url.pathname.split('/'); // ['', 'api', 'villages', '1']
+const id = segments.at(-1); // '1'
+```
+
+## 读取请求体
+
+和 `req.url` 不同，POST 请求的**请求体**不是一次性到达的：它以流的形式，一块一块（`Buffer`）地传来。你得先把它们累积起来，才能读取。
+
+```js
+function lireCorps(req) {
+	return new Promise((resolve, reject) => {
+		let donnees = '';
+		req.on('data', (morceau) => (donnees += morceau));
+		req.on('end', () => resolve(donnees));
+		req.on('error', reject);
+	});
+}
+```
+
+`lireCorps`（“读取请求体”）返回一个 Promise：你可以用 `await` 等待它，再把得到的字符串交给 `JSON.parse`。
+
+<Exercices partie={2} de={1} a={4}>
+
+<Exercice numero="2.1" titre="最小的服务器">
+写一个 `serveur.mjs`：无论访问哪个 URL，服务器都以纯文本返回 `Bonjour !`（“你好！”）。运行它，然后用 `curl http://localhost:3000` 检查。
+</Exercice>
+
+<Exercice numero="2.2" titre="处理两个路由">
+添加一个路由 `GET /api/villages`，以 JSON 返回一个村庄数组（至少包含 `id` 和 `nom`）。其他任何请求都必须返回状态码 `404` 和 `{ "message": "Route inconnue" }`（“未知路由”），同样是 JSON 格式。
+</Exercice>
+
+<Exercice numero="2.3" titre="获取某个村庄，再加上排序">
+添加 `GET /api/villages/:id`（从 `req.url` 中提取 `id`）：返回对应的村庄，如果没有匹配的就返回 `404`。再让 `GET /api/villages` 支持 `?tri=nom`（“按名称排序”），把返回的数组按名称的字母顺序排列。
+</Exercice>
+
+<Exercice numero="2.4" titre="创建村庄">
+添加 `POST /api/villages`：用上面的 `lireCorps` 读取请求体，解析成 JSON，把新村庄加入内存中的数组，再以状态码 `201` 返回它。用下面的命令检查：
+
+```bash
+curl -X POST http://localhost:3000/api/villages \
+	-H "Content-Type: application/json" \
+	-d '{"id":"3","nom":"Clairval"}'
+```
+</Exercice>
+
+</Exercices>

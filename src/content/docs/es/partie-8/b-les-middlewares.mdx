@@ -1,0 +1,148 @@
+---
+title: "b · Los middlewares"
+description: "Identificar cada petición y registrarla en los logs, al margen de toda lógica de negocio."
+projet: loup-garou
+duree: 50
+prerequis: "Sección a (el ciclo de vida), y la parte 2, sección d (los middlewares de Express)."
+exercices: 3
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+El **middleware** es la primera capa de la lista. Lo conociste en la parte 2, con Express: una función que recibe la petición, la respuesta y `next`, y que decide si cede el paso o responde ella misma. NestJS retoma exactamente esa idea, y le suma la inyección de dependencias cuando se escribe como una clase.
+
+Su fuerza es ser **general**: se ejecuta antes que todo lo demás, para todas las rutas que se le asignen. Su límite es simétrico: no sabe nada de NestJS. No sabe qué método de qué controlador va a responder, algo que un guard sí sabe muy bien. Por lo tanto, un middleware es adecuado para los asuntos **HTTP generales**; una regla que depende de lo que hace la ruta (quién tiene permiso, en qué fase está el juego) le corresponde a un guard.
+
+## Un identificador para cada petición
+
+Cuando un servidor recibe cientos de peticiones por segundo, sus logs se mezclan: es imposible saber qué línea de error corresponde a qué llamada. La solución clásica es un **identificador de petición**, que se asigna a la llegada, se añade a cada línea de los logs y se devuelve al cliente en la cabecera `X-Request-Id`. Cuando un jugador informa de un problema, te da ese identificador, y tú encuentras todo lo que ocurrió.
+
+```ts title="src/commun/requete-id.middleware.ts" {7,15,16,17,20}
+import { randomUUID } from 'node:crypto';
+import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
+import type { NextFunction, Request, Response } from 'express';
+
+export type RequeteAvecId = Request & { requeteId?: string };
+
+const FORMAT_VALIDE = /^[\w-]{1,64}$/;
+
+@Injectable()
+export class RequeteIdMiddleware implements NestMiddleware {
+	private readonly logger = new Logger('HTTP');
+
+	use(requete: RequeteAvecId, reponse: Response, next: NextFunction) {
+		const recu = requete.headers['x-request-id'];
+		const id = typeof recu === 'string' && FORMAT_VALIDE.test(recu) ? recu : randomUUID();
+		requete.requeteId = id;
+		reponse.setHeader('X-Request-Id', id);
+
+		const debut = performance.now();
+		reponse.on('finish', () => {
+			const duree = Math.round(performance.now() - debut);
+			this.logger.log(`${requete.method} ${requete.originalUrl} ${reponse.statusCode} ${duree} ms [${id}]`);
+		});
+		next();
+	}
+}
+```
+
+- Líneas 7 y 15: si el cliente (un front-end, un proxy) ya envía un identificador, lo reutilizamos, lo que permite seguir una acción a través de varios servicios. Pero **nunca sin comprobarlo**: un valor llegado de fuera, escrito tal cual en tus logs, puede inyectar cualquier cosa en ellos (saltos de línea para fabricar líneas falsas, por ejemplo). Solo aceptamos letras, cifras, guiones y guiones bajos, 64 caracteres como máximo; si no, generamos uno nuevo.
+- Líneas 16 y 17: el identificador se guarda en la petición (`requete.requeteId`), para que las capas siguientes puedan usarlo, como el filtro de la sección e, y se devuelve al cliente en una cabecera.
+- Línea 20: la respuesta todavía no existe cuando se ejecuta el middleware. Por eso pedimos que se nos avise al final (`'finish'`), para registrar el estado y la duración reales.
+
+## Registrarlo
+
+Un middleware no se declara en `providers`: el módulo que lo usa implementa `NestModule` y lo conecta en `configure`.
+
+```ts title="src/app.module.ts"
+export class AppModule implements NestModule {
+	configure(consumer: MiddlewareConsumer) {
+		consumer.apply(RequeteIdMiddleware).exclude({ path: 'sante', method: RequestMethod.GET }).forRoutes('*');
+	}
+}
+```
+
+`forRoutes` indica las rutas afectadas y `exclude` quita algunas. Hemos probado las principales formas de escribirlo con un controlador `api/villages`, un controlador `sante` («salud») y la raíz `/`:
+
+| Escritura | Raíz `/` | `/api/villages` | `/api/villages/3` | `/sante` |
+|---|---|---|---|---|
+| `forRoutes('*')` | sí | sí | sí | sí |
+| `forRoutes('{*splat}')` | sí | sí | sí | sí |
+| `forRoutes(VillagesController)` | no | sí | sí | no |
+| `forRoutes('api/villages')` | no | sí | sí | no |
+| `forRoutes({ path: 'api/villages', method: RequestMethod.POST })` | no | no (`GET`) | no (`GET`) | no |
+| `forRoutes('*')` + `exclude('sante')` | sí | sí | sí | no |
+
+Nos quedamos con tres cosas. `'*'` funciona con el Express 5 de NestJS 12, sin advertencias, aunque su sintaxis de rutas haya cambiado (la escritura `'{*splat}'`, más reciente, da el mismo resultado). Una ruta o un controlador abarca también todo lo que empieza por él, subrutas incluidas. Y se puede restringir a un método HTTP.
+
+Un middleware también puede escribirse como una simple función `(requete, reponse, suivant) => { … }`, que se pasa a `apply`: es útil para un tratamiento de unas pocas líneas, que no necesita inyección.
+
+## Probar
+
+Un middleware se prueba con peticiones reales: lo que comprobamos es su efecto HTTP (la cabecera, los logs). Para capturar lo que registra, conectamos un logger falso a la aplicación, con `app.useLogger`.
+
+```ts title="test/requete-id.e2e-spec.ts"
+beforeAll(async () => {
+	const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+	app = module.createNestApplication();
+	app.useLogger({ log: journal, warn: vi.fn(), error: vi.fn() });
+	configurerApp(app);
+	await app.init();
+});
+
+it('génère un identifiant quand le client n\'en fournit pas', async () => {
+	const reponse = await http().get('/inconnue');
+	expect(reponse.headers['x-request-id']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+});
+
+it('reprend l\'identifiant fourni par le client s\'il est valide', async () => {
+	const reponse = await http().get('/inconnue').set('X-Request-Id', 'front-42');
+	expect(reponse.headers['x-request-id']).toBe('front-42');
+});
+
+it('remplace un identifiant douteux par un nouveau', async () => {
+	const reponse = await http().get('/inconnue').set('X-Request-Id', '../../etc/passwd');
+	expect(reponse.headers['x-request-id']).not.toBe('../../etc/passwd');
+	expect(reponse.headers['x-request-id']).toHaveLength(36);
+});
+
+it('journalise méthode, URL, statut, durée et identifiant', async () => {
+	await http().get('/inconnue').set('X-Request-Id', 'abc-123');
+	await vi.waitFor(() => {
+		expect(journal).toHaveBeenCalledWith(expect.stringMatching(/^GET \/inconnue 404 \d+ ms \[abc-123\]$/), 'HTTP');
+	});
+});
+
+it('ne s\'applique pas à la route exclue /sante', async () => {
+	const reponse = await http().get('/sante').expect(200);
+	expect(reponse.headers['x-request-id']).toBeUndefined();
+	expect(journal).not.toHaveBeenCalledWith(expect.stringContaining('/sante'), 'HTTP');
+});
+```
+
+Estos tests usan una ruta que no existe (`/inconnue`, «desconocida»): el middleware se ejecuta antes de que NestJS busque la ruta, así que incluso un `404` tiene su identificador. Tres trampas esperan a quien los escribe:
+
+**Espiar el `Logger` directamente.** `vi.spyOn(Logger.prototype, 'log')` parece natural, pero rompe el propio NestJS, que usa el `Logger` internamente desde el arranque: todos los tests fallan con `TypeError: Cannot read properties of undefined (reading 'context')`. `app.useLogger(...)` es el método previsto para eso.
+
+**El segundo argumento del log.** El logger de NestJS recibe el mensaje **y** el contexto (`'HTTP'`, el nombre que le dimos a `new Logger('HTTP')`), en dos argumentos: de ahí el `'HTTP'` en `toHaveBeenCalledWith`.
+
+**El log llega después de la respuesta.** El evento `'finish'` puede producirse un instante **después** de que el cliente haya recibido la respuesta. Por eso, un test que comprueba el log enseguida puede fallar una vez de cada diez o, peor aún, recibir la línea de una petición anterior. En nuestras pruebas, un test «ninguna llamada al log» falló 1 vez de cada 10 por esta razón. Dos remedios: esperar la línea prevista con `vi.waitFor` (se reintenta hasta que pasa), y buscar la ausencia de una línea **precisa** en lugar de la ausencia de cualquier llamada. Con estas dos correcciones, 25 ejecuciones de 25 salieron bien.
+
+<Exercices partie={8} de={4} a={6}>
+
+<Exercice numero="8.4" titre="Un identificador de petición">
+Escribe `RequeteIdMiddleware` en tu marketplace: genera un identificador, acepta el del cliente si es válido, lo añade a `X-Request-Id` y lo guarda en la petición. Conéctalo a todas las rutas. Escribe los tres primeros tests de la sección (generado, reutilizado, dudoso sustituido).
+</Exercice>
+
+<Exercice numero="8.5" titre="Escribir logs sin ensuciar los tests">
+Registra en el middleware `GET /api/produits 200 12 ms [identifiant]` (método, URL, estado, duración, identificador) con `Logger`. Pruébalo con `app.useLogger`, sin espiar el `Logger`. Escribe primero la aserción **sin** `vi.waitFor` y ejecuta el archivo unas veinte veces: ¿qué pasa? Añade `vi.waitFor` y vuelve a empezar.
+</Exercice>
+
+<Exercice numero="8.6" titre="Excluir, y escribir una función">
+Añade una ruta pública `GET /sante` que responda `{ "statut": "ok" }`, y exclúyela del middleware con `exclude`. Comprueba que no tiene la cabecera `X-Request-Id`, mientras que las demás sí. Añade por último un segundo middleware, **funcional** esta vez, que ponga la cabecera `X-Serveur: marketplace` en todas las respuestas, y compruébalo con un test.
+</Exercice>
+
+</Exercices>

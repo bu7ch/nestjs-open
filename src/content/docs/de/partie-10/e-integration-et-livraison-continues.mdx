@@ -1,0 +1,303 @@
+---
+title: "e · Continuous Integration und Continuous Delivery"
+description: "Ein GitHub-Actions-Workflow, der jeden Push testet, das Image baut und veröffentlicht, und das Prinzip eines Deployments mit Docker Compose."
+projet: loup-garou
+duree: 70
+prerequis: "Abschnitte a bis d; ein GitHub-Konto."
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Bisher startest du die Tests, und du baust das Image. Irgendwann wirst du es einmal vergessen, an einem Freitagabend. Die **kontinuierliche Integration** (CI, *continuous integration*) überträgt diese Arbeit einer Maschine: Bei jedem `git push` holt sich ein Server den Code, installiert die Abhängigkeiten und startet **alle** Tests. Die **kontinuierliche Auslieferung** (CD, *continuous delivery*) geht noch weiter: Wenn die Tests durchlaufen, baut dieselbe Maschine das Image und veröffentlicht es, bereit zum Deployment.
+
+**GitHub Actions** ist der CI-Dienst von GitHub: Du beschreibst die Arbeit in einer YAML-Datei im Ordner `.github/workflows/`, und GitHub führt sie auf seinen Maschinen aus, kostenlos für ein öffentliches Repository.
+
+## Zwei echte Beispiele: dieser Kurs
+
+Die Website, die du gerade liest, wird von einem Workflow gebaut und veröffentlicht, `.github/workflows/deploy.yml` im Repository des Kurses:
+
+```yaml title=".github/workflows/deploy.yml (Auszug)"
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    # … veröffentlicht den Ordner dist auf GitHub Pages
+```
+
+Alle wichtigen Begriffe kommen darin vor:
+
+- `on`: **wann** der Workflow startet. Hier bei jedem Push auf `main` und von Hand über den Tab **Actions** (`workflow_dispatch`).
+- `jobs`: die **Aufgaben**, jede auf einer neuen Maschine (`runs-on: ubuntu-latest`). Standardmäßig laufen sie parallel; `needs: build` lässt `deploy` warten, bis `build` erfolgreich war.
+- `steps`: die Schritte eines Jobs, der Reihe nach. `uses` ruft eine **Action** auf, ein wiederverwendbares Stück Workflow, das jemand anderes veröffentlicht hat (`actions/checkout` holt den Code aus dem Repository, `actions/setup-node` installiert Node). `run` führt einen Befehl aus.
+- `cache: npm` behält den npm-Cache von einem Lauf zum nächsten: `npm ci` lädt weniger herunter.
+
+Auch das Übungs-Repository hat einen Workflow, `ci.yml`, der die Tests deiner Übungen startet. Dort kommt hinzu, was Tests mit einer Datenbank brauchen: ein **Service**, also ein PostgreSQL-Container, der neben dem Job gestartet wird, mit einem Healthcheck, genau wie in Abschnitt c.
+
+```yaml title=".github/workflows/ci.yml im Übungs-Repository (Auszug)"
+services:
+  postgres:
+    image: postgres:16
+    env:
+      POSTGRES_USER: marketplace
+      POSTGRES_PASSWORD: marketplace
+      POSTGRES_DB: marketplace_test
+    ports:
+      - 5432:5432
+    options: >-
+      --health-cmd "pg_isready -U marketplace -d marketplace_test"
+      --health-interval 5s
+      --health-timeout 5s
+      --health-retries 10
+```
+
+Beide Workflows liefen durch. Aber ihr letzter Lauf, am 25. September 2026, trug diese Warnung:
+
+```text
+Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4.
+```
+
+Eine Action ist ein Programm mit seiner eigenen Node-Version. Die Versionen `v4` stammen von 2023, und GitHub lässt Node 20 fallen: Es lässt sie bereits zwangsweise mit Node 24 laufen. Ein Workflow altert wie der restliche Code. Wir haben die Actions auf ihre neuesten Hauptversionen gebracht (`checkout@v7`, `setup-node@v7`, `upload-pages-artifact@v5`, `deploy-pages@v5`), und dieselbe Aufgabe wartet in deinem Fork auf dich: Eine Warnung liest man, und man behebt sie.
+
+## Der Workflow für Werwolf
+
+```yaml title=".github/workflows/ci.yml" {11,25,34,52-55,60,61}
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: loupgarou
+          POSTGRES_PASSWORD: loupgarou
+          POSTGRES_DB: loupgarou_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U loupgarou -d loupgarou_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_USER: loupgarou
+      DB_PASSWORD: loupgarou
+      DB_NAME: loupgarou_test
+      NOMBRE_MAX_VILLAGES: 50
+      JWT_SECRET: un-secret-de-test-uniquement-pour-la-ci-32-caracteres
+      REDIS_HOST: localhost
+      THROTTLE_ACTIF: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Die Migrationen laufen auf einer leeren Datenbank
+        run: npx typeorm migration:run -d dist/data-source.js
+      - name: Keine vergessene Migration
+        run: npx typeorm migration:generate --check -d dist/data-source.js src/migrations/Oubli
+      - run: npm test
+      - run: npm run test:e2e
+
+  image:
+    needs: tests
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+```
+
+### Der Job `tests`
+
+- **Zwei Services**, PostgreSQL und Redis, veröffentlicht auf den üblichen Ports der CI-Maschine: Die Tests verbinden sich über `localhost` mit ihnen. Die Datenbank heißt `loupgarou_test`, also ist die Schutzprüfung auf `_test` aus Teil 6 zufrieden.
+- **`env`**: die Variablen des Jobs. Es sind **Testwerte**: Das `JWT_SECRET` hier schützt nichts, es dient nur den Tokens der Tests und darf deshalb in der Datei stehen. Ein echtes Geheimnis gehört in die **Secrets des Repositorys** (Einstellungen des Repositorys, *Secrets and variables*, dann `${{ secrets.NOM }}`), wie `GITHUB_TOKEN` weiter unten. Eine Umgebungsvariable hat Vorrang vor `.env.test`, die `ConfigModule` nur zum Ergänzen liest.
+- **Die Migrationen, zweimal geprüft.** Teil 6 hat darauf hingewiesen: Die End-to-End-Tests legen die Tabellen mit `synchronize` an, sie **testen deine Migrationen nicht**. Zwei Schritte schließen diese Lücke. Der erste führt alle Migrationen auf der neuen Datenbank der CI aus, mit der TypeORM-CLI wie in Abschnitt b: Eine Migration, die abstürzt, fällt hier auf. Der zweite erwischt die **vergessene** Migration (eine Spalte, die zu einer Entity hinzukam, ohne dass ihre Migration erzeugt wurde), die alle Tests bestehen und dann die Produktion lahmlegen würde. `migration:generate --check` vergleicht die Entities mit der gerade migrierten Datenbank: Gibt es nichts zu erzeugen, zeigt es `No changes in database schema were found`; andernfalls zeigt es `Unexpected changes in database schema were found in check mode:`, gefolgt von der fehlenden Migration, schreibt keine Datei und scheitert. Wir haben es geprüft, indem wir `Village` ohne Migration eine Spalte `tour` hinzugefügt haben. Danach beginnen die End-to-End-Tests wieder mit einem neuen Schema (`dropSchema`).
+- `npm run build` vor den Tests: Die Kompilierung prüft die Typen, was Vitest nicht tut.
+
+### Der Job `image`
+
+- `needs: tests`: Das Image wird nur gebaut, wenn **alle** Tests erfolgreich waren.
+- `if: github.event_name == 'push'`: nicht bei einem *Pull Request*, dessen Code noch nicht angenommen ist. Da `on.push` nur auf `main` zielt, veröffentlicht nur der Hauptbranch ein Image.
+- **GHCR** (*GitHub Container Registry*, `ghcr.io`) ist die Image-Registry von GitHub: das Gegenstück zu Docker Hub, mit deinem Konto verknüpft. `permissions: packages: write` erlaubt dem Workflow, dorthin zu schreiben, und `secrets.GITHUB_TOKEN` ist ein Token, das GitHub für jeden Lauf erzeugt und das nur während dieses Laufs gilt. Du musst kein Geheimnis anlegen.
+- `docker/metadata-action` erzeugt die Namen des Images: `latest` und `sha-`, gefolgt von den ersten sieben Zeichen des Commits. Der zweite bezeichnet **eine genaue Version**: Um nach einem schlechten Deployment zurückzugehen, startest du das Image des vorigen Commits. `latest` dagegen ändert sich bei jedem Push.
+- `cache-from` und `cache-to` bewahren die Schichten des Images zwischen zwei Läufen auf (im Cache von GitHub Actions, `type=gha`): Ohne sie würde jeder Lauf bei null beginnen, und die sorgfältige Reihenfolge im Dockerfile aus Abschnitt b wäre umsonst.
+
+Ein Detail, an dem es scheitern kann: Ein Docker-Image-Name wird **kleingeschrieben**. Wenn dein Repository `Bu7ch/Loup-Garou` heißt, lehnt Docker `ghcr.io/Bu7ch/Loup-Garou` ab:
+
+```text
+invalid reference format: repository name (Bu7ch/Loup-Garou) must be lowercase
+```
+
+`metadata-action` wandelt den Namen in Kleinbuchstaben um; wenn du die Namen von Hand in `tags` schreibst, musst du es selbst tun.
+
+## Einen Workflow vor dem Push prüfen
+
+Ein Workflow läuft nur auf GitHub: Einen Tippfehler entdeckst du erst nach dem Push, im Tab Actions. **actionlint** prüft die Datei vorher, auf deinem Rechner. Wir haben es mit seinem Docker-Image gestartet:
+
+```bash
+docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color=false .github/workflows/ci.yml
+```
+
+Keine Ausgabe und der Code `0`: Die Datei ist korrekt. Ohne den Dateinamen sucht actionlint ein Git-Repository und antwortet in einem Ordner, der keines ist, `no project was found in any parent directories`. Es prüft die Syntax, die Ausdrücke `${{ … }}`, die Skripte in `run` (mit shellcheck) und, für die Actions, die es kennt, die Namen der Parameter: `fetch-deph: 1` unter `actions/checkout@v4` ergibt `input "fetch-deph" is not defined in action "actions/checkout@v4"`. Derselbe Fehler unter `actions/checkout@v7` wurde aber **nicht** gemeldet: Version 1.7.12 von actionlint kennt die Parameter dieser Version noch nicht. Bei diesen neueren Actions haben wir jeden Parameter von Hand geprüft, in ihrer Datei `action.yml`.
+
+Und wir haben den Job `tests` auf einer frischen Kopie des Projekts nachgespielt, mit neuem PostgreSQL, neuem Redis und denselben Variablen: `npm ci`, `npm run build`, die Migrationen (`Migration CreerTables… has been executed successfully`), dann `npm test` und `npm run test:e2e`, alle grün, und zum Schluss `docker build`. Der Job `image` dagegen wurde für diesen Kurs nicht ausgeführt: Er läuft nur auf GitHub, mit deinem Konto (das ist Übung 10.14).
+
+## Das Prinzip eines Deployments
+
+Jetzt muss das Image noch irgendwo laufen. Dafür gibt es Dutzende Wege; der am leichtesten verständliche verwendet alles wieder, was du schon gemacht hast: **ein Server** (eine bei einem Hoster gemietete Linux-Maschine) mit installiertem Docker und einer Compose-Datei.
+
+Auf dem Server bauen wir nichts: Wir **laden** das von der CI veröffentlichte Image **herunter**. Die Produktionsdatei unterscheidet sich in vier Punkten von der aus Abschnitt c:
+
+```yaml title="compose.prod.yaml (Auszug)" {3,6,8,9}
+services:
+  migrations:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    # … command, environment und depends_on wie in Abschnitt c
+  api:
+    image: ghcr.io/ton-compte/loup-garou:latest
+    ports:
+      - "127.0.0.1:3000:3000"
+    stop_grace_period: 30s
+    # … environment, depends_on, healthcheck und restart wie in Abschnitt c
+  db:
+    # … wie in Abschnitt c, aber ohne „ports“; ebenso für redis
+    volumes:
+      - donnees-postgres:/var/lib/postgresql/data
+```
+
+- `image` statt `build`: Das Image kommt aus der Registry.
+- Die Datenbank und Redis haben **keine `ports` mehr**: Nur die anderen Container im privaten Netzwerk erreichen sie. Niemand kann aus dem Internet ein Passwort an deiner Datenbank ausprobieren.
+- `127.0.0.1:3000:3000` veröffentlicht die API **nur auf dem Server selbst**, nicht im Internet. Vor ihr nimmt ein **Reverse Proxy** (zum Beispiel Caddy oder Nginx) die HTTPS-Verbindungen entgegen, verwaltet das Zertifikat und leitet die Anfragen an `127.0.0.1:3000` weiter.
+- `stop_grace_period: 30s` (Abschnitt d).
+
+Und das Update bei jedem neuen Image besteht aus zwei Befehlen, ausgeführt auf dem Server, neben der `.env` der Produktion:
+
+```bash
+docker compose -f compose.prod.yaml pull
+docker compose -f compose.prod.yaml up -d
+```
+
+`pull` lädt das neue Image herunter; `up -d` erstellt die Container neu, deren Image sich geändert hat. Wir haben die Reihenfolge beobachtet: Compose stoppt zuerst die alte API (ihr `SIGTERM` lässt sie ihre Anfragen zu Ende bringen, Abschnitt d), führt die Migrationen mit dem neuen Image aus und startet dann die neue API. Wir haben während des Updates alle 100 ms `/sante` abgefragt: 1,6 Sekunden lang kam keine Antwort. Diese Lücke zu vermeiden erfordert mehrere Instanzen und einen Proxy, der von einer zur anderen umschaltet: Das ist das Thema von Teil 12. Wenn das Image auf GHCR privat ist, muss sich der Server vorher mit `docker login ghcr.io` anmelden.
+
+Was wir geprüft haben und was nicht: Wir haben diese `compose.prod.yaml` auf einem Entwicklungsrechner gestartet, mit einem lokal gebauten Image, das genauso heißt wie das aus der Registry. Die Migrationen, die Healthchecks, die API auf `127.0.0.1:3000`, die Datenbank ohne veröffentlichten Port und das Update mit `up -d` funktionieren. Sogar `docker compose ps` braucht die Variablen: Ohne die Datei bricht es mit demselben `required variable DB_USER is missing a value` ab. Der `pull` von GHCR und ein echter Server mit seinem Reverse Proxy wurden hier nicht getestet.
+
+### Hinter einem Proxy: die Adresse des Clients
+
+Teil 7 hatte es angekündigt: Hinter einem Reverse Proxy sieht die API **die Adresse des Proxys**, für alle Clients dieselbe. Der Throttler zählt dann alle zusammen: Fünf falsche Anmeldungen von irgendwem sperren die Anmeldung für **alle** Spieler. Der Proxy trägt die Adresse des echten Clients in den Header `X-Forwarded-For` ein; man muss Express nur noch sagen, dass es ihm glauben soll:
+
+```ts title="src/configurer-app.ts" {2}
+export function configurerApp(app: INestApplication) {
+	app.getHttpAdapter().getInstance().set('trust proxy', 1);
+	app.use(helmet());
+	// … der Rest wie in Teil 9
+}
+```
+
+`app.getHttpAdapter().getInstance()` liefert die Express-Anwendung unter NestJS, und `'trust proxy', 1` sagt ihr, **einem** Zwischenglied zu vertrauen: Die Adresse des Clients ist die, die dieser Proxy eingetragen hat. Der Test:
+
+```ts title="test/proxy.e2e-spec.ts"
+const connexion = (ip: string) =>
+	http().post('/api/auth/connexion').set('X-Forwarded-For', ip).send({ pseudo: 'personne', motDePasse: 'mauvais-mdp' });
+
+beforeAll(async () => {
+	process.env.THROTTLE_ACTIF = 'true';
+	// … Anwendung erstellen, wie gewohnt
+});
+
+beforeEach(async () => {
+	await app.get<Redis>(REDIS).flushdb();
+});
+
+it('compte chaque client à part, d\'après X-Forwarded-For', async () => {
+	for (let i = 0; i < 5; i++) await connexion('203.0.113.1').expect(401);
+	await connexion('203.0.113.1').expect(429);
+	await connexion('203.0.113.2').expect(401);
+});
+```
+
+Ohne die Zeile `trust proxy` bekommt der letzte Aufruf `429`: `expected 401 "Unauthorized", got 429 "Too Many Requests"`. Alle Clients teilen sich einen Zähler.
+
+Die Kehrseite ist wichtig: `X-Forwarded-For` ist ein Header, und **jeder** kann ihn schreiben. Wäre die API am Proxy vorbei erreichbar, würde ein Angreifer bei jedem Versuch die Adresse wechseln, indem er den Header ändert, genau wie dieser Test, und nie gebremst werden. `trust proxy` passt also nur zu einer API, die **ausschließlich** der Proxy erreichen kann: Dafür sorgt das `127.0.0.1:3000:3000` von oben.
+
+<Exercices partie={10} de={13} a={15}>
+
+<Exercice numero="10.13" titre="Die CI deines Marktplatzes">
+Seit Übung 10.8 verlangt dein Marktplatz Redis: Der Workflow `.github/workflows/ci.yml` in deinem Übungs-Repository wird scheitern. Ergänze den Job `exercices` um einen Service `redis` (mit seinem Healthcheck) und `REDIS_HOST: localhost`, und vor `npm test` um einen Schritt `npm run build` und einen Schritt, der die Migrationen auf der leeren Datenbank ausführt. Bringe die Actions auf `v7` (`actions/checkout`, `actions/setup-node`) und prüfe die Datei mit actionlint. Pushe und prüfe im Tab **Actions**, dass der Job durchläuft und die Warnung zu Node.js 20 verschwunden ist. Baue zum Schluss absichtlich einen Fehler in eine Migration ein (einen Tabellennamen, den es nicht gibt): Welcher Schritt scheitert, und mit welcher Meldung?
+</Exercice>
+
+<Exercice numero="10.14" titre="Das Image veröffentlichen">
+Ergänze deinen Workflow um den Job `image`, mit `needs` auf den Testjob und einer `if`-Bedingung, die ihn nur bei einem Push auf `main` laufen lässt (`github.event_name` und `github.ref`). Finde nach einem Push auf `main` das Paket im Tab **Packages** deines GitHub-Profils, mit zwei Tags: `latest` und `sha-`, gefolgt von sieben Zeichen, die zu deinem letzten Commit passen müssen (`git rev-parse --short HEAD`). Lade das Image mit `docker pull ghcr.io/<ton-compte>/<ton-depot>:latest` auf deinen Rechner (davor `docker login ghcr.io`, wenn das Paket privat ist; `<ton-compte>` ist dein Konto, `<ton-depot>` dein Repository) und prüfe, dass `docker run --rm <image> id` `uid=1000(node)` anzeigt. Öffne einen Pull Request: Der Job `image` darf nicht laufen.
+</Exercice>
+
+<Exercice numero="10.15" titre="Eine Generalprobe für das Deployment">
+Trage `production.env` in deine `.gitignore` ein (die Datei wird Geheimnisse enthalten, und weder `.env*` noch deine bisherige `.gitignore` decken sie ab). Schreibe `compose.prod.yaml` für deinen Marktplatz: das Image aus Übung 10.14, keine `ports` für die Datenbank und für Redis, die API auf `127.0.0.1:3000`, `stop_grace_period: 30s`. Starte es mit einer Datei, die eigene Werte für die Produktion enthält (`docker compose -f compose.prod.yaml --env-file production.env pull`, dann `up -d`): `curl http://127.0.0.1:3000/sante/pret` muss `200` antworten, und `docker compose -f compose.prod.yaml ps` darf für `db` und `redis` keinen veröffentlichten Port zeigen. Füge `trust proxy` in `configurerApp` ein und schreibe `test/proxy.e2e-spec.ts`: fünf fehlgeschlagene Anmeldungen von `203.0.113.1`, eine sechste, die mit `429` abgelehnt wird, und eine fehlgeschlagene Anmeldung von `203.0.113.2`, die `401` bekommt. Prüfe, dass dieser letzte Test ohne `trust proxy` scheitert.
+</Exercice>
+
+</Exercices>

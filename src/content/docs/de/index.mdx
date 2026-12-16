@@ -1,0 +1,31 @@
+---
+title: "NestJS auf Deutsch lernen"
+description: "Ein kostenloser Onlinekurs, mit dem du Backend-Entwicklung mit NestJS lernst – ganz von Anfang an."
+template: splash
+hero:
+  title: "Lerne Backend, indem du ein Werwolf-Spiel programmierst."
+  tagline: "Ein kostenloser Kurs, mit dem du NestJS von Grund auf lernst. Du liest, du programmierst, und jeder Teil bringt eine echte Funktion ins Spiel: die Rollen, die Nacht, die Abstimmungen, den Chat der Werwölfe."
+  actions:
+    - text: "Mit Teil 0 beginnen"
+      link: /de/partie-0/
+    - text: "Zum Programm"
+      link: '#le-parcours'
+      variant: minimal
+---
+
+import Parcours from '../../../components/accueil/Parcours.astro';
+import Projets from '../../../components/accueil/Projets.astro';
+import Projet from '../../../components/accueil/Projet.astro';
+
+<Parcours titre="Der Lernweg">
+	Dreizehn Teile, von deiner ersten HTTP-Anfrage bis zu Microservices. Rechne in deinem eigenen Tempo mit ein paar Wochen pro Etappe.
+</Parcours>
+
+<Projets>
+	<Projet projet="loup-garou" badge="Im Kurstext" titre="Das Werwolf-Spiel">
+		Wir bauen es gemeinsam, Schritt für Schritt: Dörfer, Rollenverteilung, Tag und Nacht, Abstimmungen, die Fähigkeiten von Seherin und Hexe, Chat in Echtzeit.
+	</Projet>
+	<Projet projet="marketplace" badge="In deinen Übungen" titre="Der B2B-Marktplatz">
+		Den baust du allein und wendest dabei jedes Konzept auf ein anderes Fachgebiet an: Verkäufer, Katalog, Warenkorb, Bestellungen. Automatische Tests sagen dir, wann alles stimmt.
+	</Projet>
+</Projets>

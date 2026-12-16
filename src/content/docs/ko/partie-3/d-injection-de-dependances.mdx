@@ -1,0 +1,125 @@
+---
+title: "d · 의존성 주입"
+description: "컨트롤러의 로직을 서비스로 옮기고, 생성자로 주입하기."
+projet: loup-garou
+duree: 45
+prerequis: "섹션 c (모듈)."
+exercices: 4
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+지금까지는 `VillagesController`가 모든 일을 했어요. 데이터를 보관하고, 요청에도 응답했죠. **서비스**는 이 둘을 나눠요. 로직(과 데이터)은 `@Injectable()` 클래스에 두고, 컨트롤러는 완성된 서비스를 생성자로 받아요.
+
+```ts title="src/villages/villages.service.ts"
+import { Injectable, NotFoundException } from '@nestjs/common';
+
+interface Village {
+	id: string;
+	nom: string;
+}
+
+@Injectable()
+export class VillagesService {
+	private villages: Village[] = [
+		{ id: '1', nom: 'Lune Rousse' },
+		{ id: '2', nom: 'Bois-Dormant' },
+	];
+
+	trouverTous(): Village[] {
+		return this.villages;
+	}
+
+	trouverUn(id: string): Village {
+		const village = this.villages.find((v) => v.id === id);
+		if (!village) throw new NotFoundException('Village introuvable');
+		return village;
+	}
+}
+```
+
+```ts title="src/villages/villages.controller.ts" {4,5}
+import { Controller, Get, Param } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+
+@Controller('api/villages')
+export class VillagesController {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Get()
+	trouverTous() {
+		return this.villagesService.trouverTous();
+	}
+
+	@Get(':id')
+	trouverUn(@Param('id') id: string) {
+		return this.villagesService.trouverUn(id);
+	}
+}
+```
+
+파트 1에서 본 생성자 단축 문법이에요. `private readonly villagesService: VillagesService`는 속성을 선언하고 할당까지 해요. 그런데 `new VillagesController(new VillagesService())`는 누가 호출할까요? 우리가 아니라 NestJS예요. 이것이 바로 **의존성 주입**이에요. 클래스에 필요한 것을 생성자에 선언하면, 프레임워크가 그것을 만들어서 넣어 줘요. 서비스를 `VillagesModule`의 `providers`에 등록하세요.
+
+```ts title="src/villages/villages.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesService } from './villages.service.js';
+import { VillagesController } from './villages.controller.js';
+
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+})
+export class VillagesModule {}
+```
+
+기본적으로 NestJS는 애플리케이션 전체에서 서비스의 **인스턴스를 하나만** 만들어요(이런 서비스를 *싱글턴*(singleton)이라고 해요). 그래서 상태가 요청이 바뀌어도 유지돼요. 어떤 요청에서 `this.villages`에 `push`한 값은 다음 요청에서도 보여요.
+
+## 서비스에 다른 서비스 주입하기
+
+서비스에 주입할 때도 컨트롤러와 똑같이 생성자를 써요. 하지만 주입할 서비스가 **다른** 모듈에 있다면, 그 모듈은 서비스를 **내보내야** 하고 여러분의 모듈은 그 모듈을 **가져와야** 해요.
+
+```ts title="src/categories/categories.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { VillagesModule } from '../villages/villages.module.js';
+
+@Module({
+	imports: [VillagesModule], // VillagesModule이 내보낸 프로바이더를 쓰기 위해서예요
+	controllers: [/* … */],
+	providers: [/* … */],
+})
+export class CategoriesModule {}
+```
+
+```ts title="src/villages/villages.module.ts" {7}
+@Module({
+	controllers: [VillagesController],
+	providers: [VillagesService],
+	exports: [VillagesService], // 없으면 이 모듈 밖에서는 보이지 않아요
+})
+export class VillagesModule {}
+```
+
+둘 중 하나라도 빠뜨리면 NestJS가 시작을 거부해요. 어떤 프로바이더(provider, NestJS가 주입해 주는 클래스)를 찾지 못했는지, 어느 모듈에서 찾고 있었는지 정확히 알려 줘요.
+
+<Exercices partie={3} de={9} a={12}>
+
+<Exercice numero="3.9" titre="상품용 서비스">
+`ProduitsService`를 생성하세요(`npx nest g service produits`). `ProduitsController`(섹션 b)의 배열과 로직을 서비스로 옮긴 다음, 컨트롤러에 서비스를 주입해 사용하세요. `GET /api/produits`와 `GET /api/produits/:id`는 전과 똑같이 동작해야 해요.
+</Exercice>
+
+<Exercice numero="3.10" titre="상품을 만들고 유지되는지 확인하기">
+서비스에 `creer`("만들기") 메서드를 추가하고, 컨트롤러에는 이 메서드를 호출하는 라우트 `POST /api/produits`를 상태 코드 `201`로 추가하세요. 상품을 하나 만든 다음 `GET /api/produits`에 나타나는지 확인하세요. 두 요청 사이에 서비스가 그대로 유지되었다는 증거예요.
+</Exercice>
+
+<Exercice numero="3.11" titre="다른 서비스를 쓰는 서비스">
+`ProduitsService`에 상품들의 카테고리 목록을 중복 없이 반환하는 메서드 `categories()`를 추가하세요(힌트: `[...new Set(...)]`). `ProduitsModule`에서 `ProduitsService`를 내보내세요. 연습 문제 3.8의 모듈에 `CategoriesService`를 만들고, 이 서비스가 `ProduitsService`를 주입받아 쓰도록 해서, `GET /api/categories`가 처음의 고정 배열 대신 이렇게 계산한 목록을 돌려주게 하세요.
+</Exercice>
+
+<Exercice numero="3.12" titre="일부러 주입 망가뜨리기">
+`ProduitsModule`의 `exports`에서 `ProduitsService`를 잠시 빼고(나머지는 그대로 두세요) 서버를 다시 실행하세요. NestJS가 시작할 때 보여 주는 정확한 오류 메시지를 적어 두세요. 빠진 서비스와 그것을 찾던 모듈을 알려 줘요. 내보내기를 되돌려 애플리케이션이 다시 정상적으로 시작되게 하세요.
+</Exercice>
+
+</Exercices>

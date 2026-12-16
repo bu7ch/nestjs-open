@@ -2,13 +2,16 @@
 // Un exercice avec sa case « fait ». L'état est gardé dans localStorage
 // (clé par numéro d'exercice, voir src/scripts/progression.ts).
 // Usage MDX : <Exercice numero="8.5" titre="Cacher les prix négociés">Consigne…</Exercice>
+import { codeDe } from '../langues.mjs';
+
 interface Props {
 	numero: string;
 	titre: string;
 }
 const { numero, titre } = Astro.props;
 const id = `exercice-${numero.replace(/[^\w-]/g, '-')}`;
-const separateur = Astro.currentLocale === 'en' ? ': ' : ' : ';
+// Seul le français met une espace avant les deux-points ; le chinois a sa propre ponctuation.
+const separateur = { fr: ' : ', zh: '：' }[codeDe(Astro.currentLocale)] ?? ': ';
 ---
 
 <div class="exercice">

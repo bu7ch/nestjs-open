@@ -1,0 +1,104 @@
+---
+title: "c · TypeScript, die Grundlagen"
+description: "TypeScript installieren, die Grundtypen, Interfaces."
+duree: 45
+prerequis: "Abschnitt b (asynchroner Code)."
+exercices: 4
+sidebar:
+  order: 3
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**TypeScript** ergänzt JavaScript um Typen. Es wird nicht direkt ausgeführt: Ein Compiler (`tsc`) wandelt es in JavaScript um und prüft dabei, ob die Typen eingehalten werden. Der Vorteil: Ein Fehler wie `.toUpperCase()` auf einer Zahl fällt auf, noch bevor du das Programm startest, und nicht erst im Produktivbetrieb. NestJS ist komplett in TypeScript geschrieben.
+
+## TypeScript installieren
+
+Installiere den Compiler in einem Ordner deiner Wahl:
+
+```bash
+npm install --save-dev typescript
+```
+
+Schreibe dann eine `.ts`-Datei, kompiliere sie und führe das erzeugte JavaScript aus:
+
+```bash
+npx tsc mon-fichier.ts
+node mon-fichier.js
+```
+
+Für diese Übungen brauchst du keine `tsconfig.json`: Ohne sie kompiliert `tsc` eine einzelne Datei mit Standardeinstellungen, die völlig ausreichen. In Teil 3 legst du eine mit der NestJS-CLI an – deren Einstellungen ersetzen dann diese hier.
+
+## Grundtypen
+
+```ts
+const pseudo: string = 'Clémence';
+const tour: number = 3;
+const estVivant: boolean = true;
+const joueurs: string[] = ['Clémence', 'Yanis'];
+```
+
+In der Praxis schreibst du solche Typangaben bei einfachen Variablen selten: TypeScript **leitet** den Typ aus dem Wert **ab**. Nützlich werden sie bei Funktionsparametern, denn die kann TypeScript nicht erraten:
+
+```ts
+function crier(message: string): string {
+	return message.toUpperCase();
+}
+```
+
+Hier gibt das `string` hinter dem Parameter `message` dessen Typ an, und das hinter der schließenden Klammer den Typ, den die Funktion zurückgibt.
+
+## Unions und Typaliase
+
+Eine **Union** erlaubt mehrere mögliche Typen, getrennt durch `|`:
+
+```ts
+type Role = 'loup-garou' | 'villageois' | 'voyante' | null;
+```
+
+`Role` ist ein **Typalias**: ein wiederverwendbarer Name für einen Typ, hier eine feste Liste möglicher Werte (und damit ein paar Tippfehler weniger, als wenn `role` einfach `string` wäre).
+
+## Interfaces
+
+Ein **Interface** beschreibt die Form eines Objekts: welche Felder es hat und welche Typen sie haben.
+
+```ts
+interface Joueur {
+	pseudo: string;
+	role: Role;
+	votes?: number; // das ? macht das Feld optional
+}
+
+function presenter(joueur: Joueur): string {
+	return `${joueur.pseudo} (${joueur.role ?? 'rôle inconnu'})`;
+}
+```
+
+Wenn du `presenter({ pseudo: 'Clémence' })` ohne `role` aufrufst, weigert sich TypeScript zu kompilieren: `role` ist im Interface nicht optional. So einen Fehler siehst du lieber sofort als mitten in einer Spielrunde.
+
+<Exercices partie={1} de={8} a={11}>
+
+<Exercice numero="1.8" titre="Ein Dorf typisieren">
+Schreibe ein Interface `Village` mit einem Feld `nom` (`string`) und einem Feld `joueurs` (ein Array von `Joueur`, dem Interface von oben). Schreibe eine Funktion `compterLoups(village: Village): number`, die zurückgibt, wie viele Spieler als `role` den Wert `'loup-garou'` haben.
+</Exercice>
+
+<Exercice numero="1.9" titre="Die Typen korrigieren">
+Diese Datei lässt sich nicht kompilieren. Korrigiere die Typangaben, ohne das Verhalten zu ändern:
+
+```ts
+function ajouterVote(votes: string): number {
+  return votes + 1;
+}
+```
+</Exercice>
+
+<Exercice numero="1.10" titre="Eine Union für die Phasen">
+Deklariere einen Typalias `Phase`: `'jour' | 'nuit'` (Tag oder Nacht). Schreibe eine Funktion `phaseSuivante(phase: Phase): Phase`, die die jeweils andere Phase zurückgibt (`'jour'` ergibt `'nuit'` und umgekehrt). Prüfe, dass TypeScript `phaseSuivante('matin')` ablehnt.
+</Exercice>
+
+<Exercice numero="1.11" titre="Ein optionaler Parameter">
+Schreibe eine Funktion `presenterVillage(nom: string, tour?: number): string`, die `` `${nom}, tour ${tour}` `` zurückgibt, wenn `tour` angegeben ist, und sonst nur `nom`. Prüfe, dass der Aufruf mit nur einem Argument fehlerfrei kompiliert.
+</Exercice>
+
+</Exercices>

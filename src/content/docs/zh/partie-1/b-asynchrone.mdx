@@ -1,0 +1,97 @@
+---
+title: "b · 异步：回调、Promise 与 async/await"
+description: "JavaScript 为什么是异步的，Promise，以及 async/await。"
+duree: 45
+prerequis: "a 节（现代 JavaScript）。"
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+读取文件、查询数据库、调用别的 API：这些操作都要花时间。后端服务器不能卡在那里干等，它必须能在这段时间里处理其他请求。所以这些操作都是**异步**的。
+
+## 回调，以及它的问题
+
+JavaScript 处理异步的第一种方式：传入一个函数，等结果准备好之后再执行它。
+
+```js
+chargerJoueur(id, (joueur) => {
+	console.log(joueur.pseudo);
+});
+```
+
+这样能用，但是把多个异步调用一层套一层，代码很快就没法读了，这就是所谓的*回调地狱*（callback hell）。现代 JavaScript 有更好的办法。
+
+## Promise
+
+**Promise**（承诺）代表一个将来才能拿到的值。`Promise` 有三种状态：等待中（*pending*）、已兑现（*fulfilled*，带有一个值）或已拒绝（*rejected*，带有一个错误）。
+
+我们来改写 `chargerJoueur`（“加载玩家”），让它返回一个 Promise，而不是接收回调：
+
+```js
+function chargerJoueur(id) {
+	return new Promise((resolve, reject) => {
+		setTimeout(() => {
+			if (id) resolve({ id, pseudo: 'Clémence' });
+			else reject(new Error('id manquant'));
+		}, 100);
+	});
+}
+
+chargerJoueur(1)
+	.then((joueur) => console.log(joueur.pseudo))
+	.catch((erreur) => console.error(erreur.message));
+```
+
+Promise 兑现时执行 `.then()`，被拒绝时执行 `.catch()`。
+
+## `async`/`await`
+
+`async`/`await` 这种语法让异步代码读起来和同步代码一样清楚。`async` 函数总是返回一个 Promise，而 `await` 会等 Promise 兑现之后再继续往下执行。
+
+```js
+async function afficherJoueur(id) {
+	try {
+		const joueur = await chargerJoueur(id);
+		console.log(joueur.pseudo);
+	} catch (erreur) {
+		console.error(erreur.message);
+	}
+}
+```
+
+在函数里，`await` 只能用在 `async` 函数内部。错误用普通的 `try`/`catch` 处理就行，和同步代码一样。
+
+## 并行执行多个 Promise
+
+如果要等待多个互不依赖的 Promise，不要连着写好几个 `await`：那样它们会一个等一个。`Promise.all` 可以同时等待它们。
+
+```js
+async function chargerVillage(idsJoueurs) {
+	const joueurs = await Promise.all(idsJoueurs.map((id) => chargerJoueur(id)));
+	return joueurs;
+}
+```
+
+<Exercices partie={1} de={4} a={7}>
+
+<Exercice numero="1.4" titre="模拟一个 Promise">
+写一个函数 `attendre(ms)`（“等待”），返回一个在 `ms` 毫秒后兑现的 Promise（使用 `setTimeout` 和 `resolve`，不带值）。配合 `.then()` 使用它，在一秒后显示一条消息。
+</Exercice>
+
+<Exercice numero="1.5" titre="async/await 与 Promise.all">
+用 `async`/`await` 改写上一个练习。然后写一个函数，用 `Promise.all` **并行**等待*两个*不同的延迟（例如 500 毫秒和 800 毫秒），并显示总耗时。结果应该接近 800 毫秒，而不是 1300 毫秒。
+</Exercice>
+
+<Exercice numero="1.6" titre="把回调改造成 Promise">
+仿照本节开头的例子，写一个使用回调的函数 `chargerJoueur(id, callback)`：它用 `setTimeout` 模拟延迟，然后调用 `callback(joueur)`。接着写 `chargerJoueurPromesse(id)`，它做同样的事，但不接收回调，而是返回一个 `Promise`，这种改造叫做 *promisify*（Promise 化）。用 `await` 来调用它。
+</Exercice>
+
+<Exercice numero="1.7" titre="处理错误">
+写一个 `async` 函数 `chargerJoueurAvecRepli(id)`（“加载玩家，带后备方案”），它调用上一个练习的 `chargerJoueurPromesse`。如果 Promise 被拒绝（例如因为缺少 `id`），就用 `try`/`catch` 捕获错误，改为返回 `{ pseudo: 'Invité' }`（“访客”），而不是让程序崩溃。
+</Exercice>
+
+</Exercices>

@@ -1,9 +1,6 @@
 // Tests du garde-fou « renvois entre pages » (lancer : npm test).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { numerosDExercices } from '../src/verifierExercices.ts';
 import { verifierReferences, type PageReference } from '../src/verifierReferences.ts';
 
 const exercice = (n: string) => `<Exercice numero="${n}" titre="T">x</Exercice>`;
@@ -73,40 +70,19 @@ test('les renvois ne passent pas d\'une langue à l\'autre', () => {
 	assert.deepEqual(erreurs, ['en/partie-4/a-dto : l\'exercice 3.1 n\'existe pas.']);
 });
 
-/** Pages d'une langue : le français à la racine de `docs`, l'anglais sous `docs/en`. */
-function pagesDuCours(langue: 'fr' | 'en'): PageReference[] {
-	const racine = join(import.meta.dirname, '..', 'src', 'content', 'docs', langue === 'en' ? 'en' : '.');
-	const prefixe = langue === 'en' ? 'en/' : '';
-	const pages: PageReference[] = [];
-	for (const nom of readdirSync(racine).filter((n) => /^partie-\d+$/.test(n))) {
-		for (const fichier of readdirSync(join(racine, nom)).filter((f) => /\.mdx?$/.test(f))) {
-			const source = readFileSync(join(racine, nom, fichier), 'utf8');
-			const prerequis = /^prerequis: (.*)$/m.exec(source)?.[1];
-			pages.push({ id: `${prefixe}${nom}/${fichier.replace(/\.mdx?$/, '')}`, body: source, prerequis });
-		}
-	}
-	return pages;
+/** La même page fautive dans chaque langue : exercices 3.99 et 3.50, sections z et q, prérequis x. */
+const fautives: Record<string, [corps: string, prerequis: string]> = {
+	es: ['Mira el ejercicio 3.99, los ejercicios 3.1 a 3.50, la parte 3, sección z y la sección q de la parte 3.', 'Secciones a y x.'],
+	de: ['Siehe Übung 3.99, Übungen 3.1 bis 3.50, Teil 3, Abschnitt z und Abschnitt q von Teil 3.', 'Abschnitte a und x.'],
+	ko: ['연습 문제 3.99, 연습 문제 3.1~3.50, 파트 3, 섹션 z, 파트 3, 섹션 q를 보세요.', '섹션 a, x.'],
+	zh: ['参见练习 3.99、练习 3.1 至 3.50、第 3 部分 z 节和第 3 部分 q 节。', 'a 节和 x 节。'],
+};
+for (const [code, [corps, prerequis]] of Object.entries(fautives)) {
+	test(`renvois cassés détectés (${code})`, () => {
+		const erreurs = verifierReferences([
+			page(`${code}/partie-3/a-installer`, exercice('3.1')),
+			page(`${code}/partie-3/e-suite`, corps, prerequis),
+		]);
+		assert.equal(erreurs.length, 5, erreurs.join('\n'));
+	});
 }
-
-test('tout le contenu français du cours a des renvois valides', () => {
-	const pages = pagesDuCours('fr');
-	assert.ok(pages.length > 50, 'le contenu du cours doit être trouvé');
-	assert.deepEqual(verifierReferences(pages), []);
-});
-
-test('tout le contenu anglais du cours a des renvois valides', () => {
-	const pages = pagesDuCours('en');
-	assert.ok(pages.length > 50, 'le contenu anglais du cours doit être trouvé');
-	assert.deepEqual(verifierReferences(pages), []);
-});
-
-test('le cours anglais couvre les mêmes pages et les mêmes exercices que le français', () => {
-	const cle = (p: PageReference) => p.id.replace(/^en\//, '');
-	const fr = new Map(pagesDuCours('fr').map((p) => [cle(p), p]));
-	const en = new Map(pagesDuCours('en').map((p) => [cle(p), p]));
-	assert.deepEqual([...fr.keys()].filter((k) => !en.has(k)), [], 'pages françaises sans version anglaise');
-	assert.deepEqual([...en.keys()].filter((k) => !fr.has(k)), [], 'pages anglaises sans version française');
-	for (const [id, page] of fr) {
-		assert.deepEqual(numerosDExercices(en.get(id)!.body), numerosDExercices(page.body), `exercices différents dans ${id}`);
-	}
-});

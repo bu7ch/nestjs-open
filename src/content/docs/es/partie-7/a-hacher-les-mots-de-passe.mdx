@@ -1,0 +1,137 @@
+---
+title: "a · Hashear las contraseñas"
+description: "No guardar nunca una contraseña: solo su hash, calculado con argon2."
+projet: loup-garou
+duree: 45
+prerequis: "Parte 6 terminada (sobre todo las secciones a y b)."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Para que un jugador pueda volver a iniciar sesión, tu servidor tiene que poder comprobar su contraseña. La primera solución que viene a la mente (guardarla en la base de datos y compararla) es la peor: el día en que la base se filtre (una copia de seguridad mal protegida, una vulnerabilidad, un empleado sin escrúpulos), **todas** las contraseñas quedarán a la vista. Y como mucha gente usa la misma en todas partes, la filtración llega mucho más allá de tu aplicación.
+
+Por eso nunca se guarda la contraseña, sino su **hash**: el resultado de una **función de hash**, que transforma cualquier entrada en una cadena de longitud fija y que solo funciona en un sentido. No se puede recuperar la contraseña a partir del hash; lo único que se puede hacer, al iniciar sesión, es hashear lo que escribe el jugador y comparar los dos hashes.
+
+No confundas el hash con el **cifrado**: un texto cifrado se descifra con la clave correcta, mientras que un hash no se puede «deshashear».
+
+## Un hash hecho para contraseñas
+
+No sirve cualquier función de hash. Las que se usan para comprobar la integridad de un archivo (SHA-256, por ejemplo) están pensadas para ser **rápidas**, que es justo lo que busca un atacante: con una base robada, puede probar millones de contraseñas por segundo. Una función de hash **de contraseñas** es lenta y consume mucha memoria a propósito, y añade a cada contraseña una **sal** aleatoria, para que dos cuentas con la misma contraseña no tengan el mismo hash.
+
+La opción recomendada hoy es **argon2** (en su variante `argon2id`):
+
+```bash
+npm install argon2
+```
+
+:::note[Una advertencia de npm]
+Durante la instalación, npm puede mostrar una advertencia sobre los scripts de instalación de `argon2` (`allow-scripts`). El paquete funciona de todos modos: el script de más abajo lo demuestra.
+:::
+
+Pruébalo en un archivo aislado, fuera de tu proyecto:
+
+```js title="hachage.mjs"
+import argon2 from 'argon2';
+
+const h1 = await argon2.hash('MotDePasse!42');
+const h2 = await argon2.hash('MotDePasse!42');
+
+console.log(h1);
+console.log(h1 === h2);
+console.log(await argon2.verify(h1, 'MotDePasse!42'));
+console.log(await argon2.verify(h1, 'autre'));
+```
+
+```text
+$argon2id$v=19$m=65536,p=4,t=3$/QW9H+KJ3RF7ugyyvcPYrA$3Av2QFyS8OeN9Ay2OagG7O2NEMtGGGpXfxgF9XrjvHI
+false
+true
+false
+```
+
+- La **misma** contraseña, hasheada dos veces, da **dos hashes diferentes** (`false`): es por la sal aleatoria.
+- `verify(empreinte, motDePasse)` (el hash y la contraseña) devuelve `true` o `false`. No hace falta guardar la sal aparte: forma parte del hash.
+- El hash es una sola cadena que contiene todo lo necesario: `argon2id` (la variante), `m=65536` (la memoria utilizada, en kilobytes, es decir, 64 MB), `t=3` (el número de pasadas), `p=4` (el paralelismo), luego la sal y, por último, el hash propiamente dicho. Como los parámetros están en la cadena, más adelante podrás endurecerlos sin invalidar los hashes antiguos.
+- Hashear tarda unos treinta milisegundos: invisible para un jugador que inicia sesión, pero un coste enorme para quien quiere probar millones de contraseñas.
+
+`bcrypt` es la otra opción habitual, más antigua, con la misma idea. Tiene un límite que conviene conocer: **ignora todo lo que pase de 72 bytes**. Dos contraseñas que solo se diferencian después del carácter 72 dan el mismo hash: hemos comprobado que una contraseña de 72 caracteres seguida de `DIFFERENT` se acepta en lugar de la contraseña original. Argon2 no tiene este defecto.
+
+## En la entidad
+
+El hash va en una columna de la entidad `Utilisateur` («usuario») de la parte 5, que ahora tiene también un rol:
+
+```ts title="src/utilisateurs/utilisateur.entity.ts" {10,13}
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+export type Role = 'joueur' | 'admin';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	pseudo: string;
+
+	@Column({ select: false })
+	motDePasseHache: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: Role;
+}
+```
+
+- `unique: true` (línea 10): dos cuentas no pueden tener el mismo apodo. Lo garantiza la base de datos, no tu código; volveremos a ello en la sección b.
+- `select: false` (línea 13): por defecto, TypeORM **no carga** esta columna. Un `find()` o un `findOneBy()` devuelve el usuario sin su hash, que por lo tanto no puede acabar, por descuido, en una respuesta JSON. Para leerlo hay que pedirlo explícitamente, y eso solo lo haremos en el momento del inicio de sesión.
+- `type: 'varchar'` en el rol: TypeORM no sabe deducir un tipo de columna a partir de un tipo unión de TypeScript como `Role`, y se niega a arrancar con `Data type "Object" in "Utilisateur.role" is not supported by "postgres" database`. Así que le indicamos que es texto.
+
+El servicio expone un método que **pide** el hash y otro que no:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {14-19}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	creer(pseudo: string, motDePasseHache: string) {
+		return this.utilisateurs.save(this.utilisateurs.create({ pseudo, motDePasseHache }));
+	}
+
+	trouverAvecMotDePasse(pseudo: string) {
+		return this.utilisateurs.findOne({
+			where: { pseudo },
+			select: { id: true, pseudo: true, role: true, motDePasseHache: true },
+		});
+	}
+
+	trouverParId(id: number) {
+		return this.utilisateurs.findOneBy({ id });
+	}
+}
+```
+
+Añadir una columna a una tabla que ya contiene filas exige prudencia (parte 5, sección d). Tu tabla `utilisateurs` quizá tenga algunas: una columna obligatoria como `motDePasseHache` («contraseña hasheada») hace fallar la migración con `column "motDePasseHache" of relation "utilisateurs" contains null values`, porque las filas antiguas no tienen ninguna contraseña que poner ahí. En desarrollo, lo más sencillo es vaciar la tabla con tu script de datos de prueba; en producción, habría que añadir la columna como opcional, rellenar las filas y después hacerla obligatoria.
+
+<Exercices partie={7} de={1} a={3}>
+
+<Exercice numero="7.1" titre="Hashear, dos veces">
+Instala `argon2` y escribe el script `hachage.mjs` de la sección. Comprueba que dos hashes de la misma contraseña son diferentes, y que `verify` responde `true` y luego `false`. Después cambia un solo carácter del hash: ¿qué devuelve `verify`? ¿Y si le pasas `'pas-un-hachage'`? Anota también el tiempo medio que tarda un hash.
+</Exercice>
+
+<Exercice numero="7.2" titre="Cuentas para la marketplace">
+Crea la entidad `Compte` («cuenta»), con `id`, `email` único, `motDePasseHache` con `select: false`, y `role` con los valores `acheteur` («comprador», por defecto), `vendeur` («vendedor») y `admin`, en `type: 'varchar'`. Genera y ejecuta la migración (parte 5, sección d). Comprueba con `\d comptes` que la columna existe, y que un `find()` del repositorio no devuelve el hash.
+</Exercice>
+
+<Exercice numero="7.3" titre="Endurecer el hash">
+Hashea una contraseña con `argon2.hash('x', { memoryCost: 2 ** 17, timeCost: 4 })` y compara el hash obtenido, sus parámetros y su tiempo de cálculo con los de la configuración por defecto. Comprueba que `verify` sigue aceptando un hash antiguo, y luego mira qué devuelve `argon2.needsRehash(ancienneEmpreinte, { memoryCost: 2 ** 17, timeCost: 4 })`: ¿para qué te serviría, la próxima vez que un jugador inicie sesión?
+</Exercice>
+
+</Exercices>

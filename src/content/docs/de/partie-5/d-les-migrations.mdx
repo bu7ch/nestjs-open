@@ -1,0 +1,153 @@
+---
+title: "d · Migrationen"
+description: "Das Schema der Datenbank kontrolliert, versioniert und umkehrbar weiterentwickeln."
+projet: loup-garou
+duree: 60
+prerequis: "Abschnitt c (Relationen)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Seit Abschnitt a hält `synchronize: true` deine Tabellen mit deinen Entities im Einklang, ohne dass du etwas tun musst. Das ist bequem, und genau darin liegt das Problem: TypeORM wendet bei jedem Start **jeden Unterschied** an, den es findet, ohne dich zu fragen. Bei einer Datenbank mit echten Daten ist das ein echtes Risiko. Entferne eine Eigenschaft aus einer Entity, und beim nächsten Start verschwindet die Spalte **samt ihren Daten**, ohne ein Wort. Ein geänderter Typ kann dieselbe Wirkung haben: In unseren Versuchen wurden die Werte einer Spalte, die von Text auf Zahl umgestellt wurde, zu `null`. Ein einfacher Tippfehler könnte also im Produktivbetrieb dasselbe anrichten. Eine **Migration** ersetzt diesen Automatismus: Sie ist eine Datei, die zusammen mit deinem Code versioniert wird und eine bestimmte Änderung am Schema beschreibt, einschließlich des Wegs zurück. Du liest sie, bevor du sie anwendest, dein Team auch, und sie wird genau einmal ausgeführt.
+
+## Die CLI vorbereiten
+
+Die CLI von TypeORM muss wissen, wie sie sich außerhalb von NestJS mit der Datenbank verbindet. Lege `src/data-source.ts` an:
+
+```ts title="src/data-source.ts"
+import { DataSource } from 'typeorm';
+
+process.loadEnvFile();
+
+export default new DataSource({
+	type: 'postgres',
+	host: process.env.DB_HOST,
+	port: Number(process.env.DB_PORT),
+	username: process.env.DB_USER,
+	password: process.env.DB_PASSWORD,
+	database: process.env.DB_NAME,
+	entities: ['dist/**/*.entity.js'],
+	migrations: ['dist/migrations/*.js'],
+});
+```
+
+`process.loadEnvFile()` lädt deine `.env` (Node bringt die Funktion ab Version 20.12 mit, also jede aktuelle LTS-Version). Achte auf die Pfade: `dist/…`. Die CLI liest das **kompilierte** JavaScript, nicht das TypeScript – du musst das Projekt also vor jedem Befehl bauen. Am besten automatisierst du das gleich, mit vier Skripten in der `package.json`:
+
+```json title="package.json" {3-6}
+{
+	"scripts": {
+		"migration:generate": "nest build && typeorm migration:generate -d dist/data-source.js",
+		"migration:run": "nest build && typeorm migration:run -d dist/data-source.js",
+		"migration:revert": "nest build && typeorm migration:revert -d dist/data-source.js",
+		"migration:show": "nest build && typeorm migration:show -d dist/data-source.js"
+	}
+}
+```
+
+Füge sie dem vorhandenen Objekt `scripts` hinzu, ohne es zu ersetzen. Schalte dann in `AppModule` die automatische Synchronisierung ab:
+
+```ts title="src/app.module.ts"
+synchronize: false,
+```
+
+## Die erste Migration
+
+Fang mit einer leeren Datenbank an, damit TypeORM alles anlegen muss: `docker compose down -v` löscht den Container **und sein Volume** (also alle Daten), danach startet `docker compose up -d` eine frische Datenbank (mit Podman: `podman compose down -v`, dann `podman compose up -d`). Lass TypeORM nun deine Entities mit der Datenbank vergleichen und die Migration schreiben, die den Unterschied ausgleicht:
+
+```bash
+npm run migration:generate -- src/migrations/CreerTables
+```
+
+Das `--` trennt die Argumente von `npm` von denen des Skripts: hier Pfad und Name der Migration. Es erscheint eine Datei mit einem vorangestellten Zeitstempel, der die Reihenfolge festhält:
+
+```ts title="src/migrations/1790261259344-CreerTables.ts"
+import { MigrationInterface, QueryRunner } from "typeorm";
+
+export class CreerTables1790261259344 implements MigrationInterface {
+    name = 'CreerTables1790261259344'
+
+    public async up(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`CREATE TABLE "utilisateurs" ("id" SERIAL NOT NULL, "pseudo" character varying NOT NULL, CONSTRAINT "PK_…" PRIMARY KEY ("id"))`);
+        // … die anderen Tabellen, dann die Fremdschlüssel
+    }
+
+    public async down(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(`DROP TABLE "utilisateurs"`);
+        // … in umgekehrter Reihenfolge
+    }
+}
+```
+
+`up` wendet die Änderung an, `down` macht sie rückgängig. Es sind rohe SQL-Abfragen: Lies sie, genau darum geht es. Wende die Migration an:
+
+```bash
+npm run migration:run
+```
+
+Jetzt gibt es die Tabellen und zusätzlich eine Tabelle `migrations`: Dort notiert TypeORM, welche Migrationen schon ausgeführt wurden, damit keine zweimal läuft. Starte den Server neu: Er startet wie zuvor, aber das Schema stammt jetzt aus der Migration.
+
+Eine Folge solltest du kennen: Vergisst du `migration:run` bei einer leeren Datenbank, startet der Server, **ohne sich zu beschweren** – und die erste Anfrage scheitert mit `relation "utilisateurs" does not exist`. Ohne `synchronize` legt niemand die Tabellen für dich an.
+
+## Das Schema weiterentwickeln
+
+Ein Dorf hat eine Phase – Tag oder Nacht. Füge sie der Entity hinzu:
+
+```ts title="src/villages/village.entity.ts"
+export type Phase = 'jour' | 'nuit';
+
+	@Column({ type: 'varchar', default: 'jour' })
+	phase: Phase;
+```
+
+Der Typ `Phase` (`'jour'` oder `'nuit'`, sonst nichts) sorgt dafür, dass TypeScript jeden anderen Wert ablehnt: Du triffst ihn bei den Guards in Teil 8 wieder. `type: 'varchar'` sagt TypeORM, welche Spalte es anlegen soll, damit du nicht davon abhängst, was es aus einem Union-Typ ableitet.
+
+Generiere die Migration mit einem Namen, der sagt, was sie tut:
+
+```bash
+npm run migration:generate -- src/migrations/AjouterPhaseAuVillage
+```
+
+Sie enthält nur den Unterschied und kein Byte mehr:
+
+```ts
+await queryRunner.query(`ALTER TABLE "villages" ADD "phase" character varying NOT NULL DEFAULT 'jour'`);
+```
+
+Da die Spalte einen `default` hat, bekommen die Dörfer, die schon in der Datenbank stehen, den Wert `'jour'`: Keine Zeile geht verloren, und keine bleibt ohne Wert. Ohne `default` würde die Migration scheitern: Die Datenbank weigert sich, einer Tabelle mit vorhandenen Zeilen eine Pflichtspalte hinzuzufügen, mit der Meldung `column "phase" of relation "villages" contains null values`. Wende die Migration mit `npm run migration:run` an.
+
+Führe `migration:generate` noch einmal aus, ohne etwas geändert zu haben, und TypeORM weigert sich, eine leere Datei anzulegen: `No changes in database schema were found - cannot generate a migration.`
+
+## Rückgängig machen und den Stand prüfen
+
+```bash
+npm run migration:revert   # macht die zuletzt ausgeführte Migration rückgängig (führt ihr `down` aus)
+npm run migration:show     # listet die Migrationen auf: [X] angewendet, [ ] noch nicht
+```
+
+Nach einem `revert` ist die Spalte `phase` aus der Tabelle verschwunden, aber die Dörfer sind unversehrt, und `migration:show` zeigt `[ ] AjouterPhaseAuVillage`. Ein erneutes `migration:run` stellt die Spalte wieder her.
+
+Drei Regeln für die Arbeit mit Migrationen:
+
+1. **Eine bereits angewendete Migration wird nie geändert.** Zum Korrigieren schreibst du eine neue. Sonst erzählen deine Datenbank und die deiner Kollegen nicht mehr dieselbe Geschichte.
+2. **Migrationen werden zusammen mit dem Code committet.** Mit ihnen lässt sich die Datenbank von null auf neu aufbauen, auf einem anderen Rechner oder im Produktivbetrieb.
+3. **Im Produktivbetrieb läuft nur `migration:run`** – niemals `synchronize`. Darauf kommen wir in Teil 10 zurück.
+
+<Exercices partie={5} de={14} a={16}>
+
+<Exercice numero="5.14" titre="Auf Migrationen umsteigen">
+In deinem Marktplatz: Schalte `synchronize` ab, schreibe `src/data-source.ts` und füge die vier Skripte `migration:*` hinzu. Fang mit einer leeren Datenbank an (`docker compose down -v`, dann `up -d`), generiere eine erste Migration `CreerTables`, die die fünf Tabellen anlegt, und führe sie aus. Prüfe mit `\dt`, dass die Tabellen und die Tabelle `migrations` existieren und der Server normal startet.
+</Exercice>
+
+<Exercice numero="5.15" titre="Eine Spalte hinzufügen, ohne etwas zu verlieren">
+Erstelle ein paar Produkte. Füge `Produit` eine Spalte `actif` hinzu (Boolean, `default: true`), generiere die passende Migration, lies das SQL darin und führe sie aus. Prüfe, dass alle schon erstellten Produkte `actif` sind. Führe dann `migration:generate` noch einmal aus, ohne etwas zu ändern: Notiere die Meldung.
+</Exercice>
+
+<Exercice numero="5.16" titre="Rückgängig machen und wiederholen">
+Mach deine Migration mit `migration:revert` rückgängig: Die Spalte `actif` muss verschwinden, die Produkte müssen bleiben. Sieh dir `migration:show` an und führe die Migration dann erneut aus. Beobachte zum Schluss an Wegwerfdaten die Gefahr, von der dieser Abschnitt spricht: Setze `synchronize: true` wieder ein, entferne die Eigenschaft `actif` aus `Produit`, starte den Server neu und stelle mit `\d produits` fest, dass die Spalte verschwunden ist – ohne Migration und ohne Warnung. Füge die Eigenschaft wieder ein, starte noch einmal neu (die Spalte kommt mit ihrem Standardwert zurück) und stelle `synchronize` dann wieder auf `false`.
+</Exercice>
+
+</Exercices>

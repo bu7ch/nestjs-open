@@ -1,0 +1,224 @@
+---
+title: "a · 为生产环境做配置"
+description: "NODE_ENV、启动时校验的环境变量，以及不放进代码和镜像的密钥。"
+projet: loup-garou
+duree: 50
+prerequis: "第 4 部分 d 节（配置）；第 6 部分 d 节（测试数据库）；第 9 部分 a 节（Swagger）。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+在你的电脑上，配置来自 `.env`，测试则读取 `.env.test`（第 6 部分）。到了生产环境，**没有文件**：服务器，或者 b 节的容器，以**环境变量**的形式接收各项设置，由启动它的人来提供。对于要部署的应用，这是最通行的规则：代码相同，镜像相同，不同环境之间只有变量不一样。
+
+这带来三个问题。应用怎么知道自己运行在哪个环境里？少了一个变量会怎样？密钥既不能放进代码，也不能放进镜像，那该放在哪里？
+
+## NODE_ENV：我在哪个环境里？
+
+`NODE_ENV` 是 Node 生态里的一个约定：这个变量的值是 `development`、`test` 或 `production`。你已经用过它两次了：Vitest 会把它设为 `test`（第 6 部分）；从第 9 部分起，只有当它不等于 `production` 时，Swagger 才会启用。
+
+第二种用法藏着一个陷阱。`process.env.NODE_ENV !== 'production'` 对**任何其他值**都为真：一个拼写错误（`prod`、`Production`）就会把你的文档公开到生产环境，而且不报任何错误。对策和第 4 部分一样：启动时**校验**这个变量，只允许一组固定的值。
+
+## 校验整个环境
+
+第 4 部分的 `VariablesEnvironnement` 类（“环境变量”）只检查 `PORT`、`NOMBRE_MAX_VILLAGES`，以及从第 7 部分起的 `JWT_SECRET`。数据库参数却没有检查：漏写了 `DB_HOST`，要等到 TypeORM 尝试连接时才会发现。我们把它补全：
+
+```ts title="src/config/variables-environnement.ts" {5,6,11-28,42-44}
+import { plainToInstance } from 'class-transformer';
+import { IsIn, IsNotEmpty, IsNumber, IsString, Min, MinLength, validateSync } from 'class-validator';
+
+class VariablesEnvironnement {
+	@IsIn(['development', 'production', 'test'])
+	NODE_ENV: string = 'development';
+
+	@IsNumber()
+	PORT: number = 3000;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_HOST: string;
+
+	@IsNumber()
+	DB_PORT: number = 5432;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_USER: string;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_PASSWORD: string;
+
+	@IsString()
+	@IsNotEmpty()
+	DB_NAME: string;
+
+	@IsNumber()
+	@Min(1)
+	NOMBRE_MAX_VILLAGES: number;
+
+	@IsString()
+	@MinLength(32)
+	JWT_SECRET: string;
+}
+
+export function validerEnvironnement(config: Record<string, unknown>) {
+	const validees = plainToInstance(VariablesEnvironnement, config, { enableImplicitConversion: true });
+	const erreurs = validateSync(validees, { skipMissingProperties: false });
+	if (erreurs.length > 0) {
+		const detail = erreurs.map((e) => `${e.property} (${Object.keys(e.constraints ?? {}).join(', ')})`).join(', ');
+		throw new Error(`Variables d'environnement invalides : ${detail}`);
+	}
+	return validees;
+}
+```
+
+- 第 5 和 6 行：`NODE_ENV` 只接受三个值，没有提供时默认为 `development`。
+- 第 11 至 28 行：数据库的连接参数。`DB_PORT` 有默认值（PostgreSQL 的标准端口），其他的都是必填。
+- 第 42 至 44 行：一条**可读**的消息。用第 4 部分的 `erreurs.toString()`，空环境会产生一大段文字，对每个变量都重复一遍 `An instance of VariablesEnvironnement has failed the validation`。现在只用一行，就列出所有有问题的变量和违反的规则。
+
+如果你在第 7 部分加了 `JWT_REFRESH_SECRET`，就把它保留在类里：为了简短，这里没有抄过来。
+
+在生产模式下不带任何变量启动，服务器会立刻停止，退出码为 `1`：
+
+```text
+Error: Variables d'environnement invalides : DB_HOST (isNotEmpty, isString), DB_USER (isNotEmpty, isString), DB_PASSWORD (isNotEmpty, isString), DB_NAME (isNotEmpty, isString), NOMBRE_MAX_VILLAGES (min, isNumber), JWT_SECRET (minLength, isString)
+```
+
+而 `NODE_ENV=prod` 会被拒绝，并显示 `NODE_ENV (isIn)`。这正是我们想要的：配置有误的应用必须**拒绝启动**，而不是勉强启动一半。这样，编排工具（c 节的 Docker Compose）马上就能看到容器启动失败，而不是等到某位玩家发来第一个请求时才发现问题。
+
+### 测试校验逻辑
+
+它只是一个普通函数：不需要 NestJS，不需要数据库，一眨眼就能测完。
+
+```ts title="src/config/variables-environnement.spec.ts" {1}
+import 'reflect-metadata';
+import { validerEnvironnement } from './variables-environnement.js';
+
+const complet = {
+	NODE_ENV: 'production',
+	DB_HOST: 'db',
+	DB_USER: 'loupgarou',
+	DB_PASSWORD: 'un-mot-de-passe',
+	DB_NAME: 'loupgarou',
+	NOMBRE_MAX_VILLAGES: '50',
+	JWT_SECRET: 'x'.repeat(32),
+};
+
+describe('validerEnvironnement', () => {
+	it('accepte un environnement complet, convertit les nombres et complète les valeurs par défaut', () => {
+		const config = validerEnvironnement(complet);
+		expect(config.NOMBRE_MAX_VILLAGES).toBe(50);
+		expect(config.PORT).toBe(3000);
+		expect(config.DB_PORT).toBe(5432);
+	});
+
+	it('refuse de démarrer sans DB_HOST, et le dit', () => {
+		const { DB_HOST, ...sansHote } = complet;
+		expect(() => validerEnvironnement(sansHote)).toThrow(/DB_HOST/);
+	});
+
+	it('refuse une faute de frappe dans NODE_ENV', () => {
+		expect(() => validerEnvironnement({ ...complet, NODE_ENV: 'prod' })).toThrow(/NODE_ENV \(isIn\)/);
+	});
+
+	it('refuse un secret JWT trop court', () => {
+		expect(() => validerEnvironnement({ ...complet, JWT_SECRET: 'court' })).toThrow(/JWT_SECRET \(minLength\)/);
+	});
+});
+```
+
+第 1 行不是摆设。没有它，会有四个测试失败，报错 `Reflect.getMetadata is not a function`。`class-transformer` 需要 `reflect-metadata` 这个包，在应用里 NestJS 会替你加载它（装饰器正是靠它工作的，见第 1 部分）。而在一个**完全不**导入 NestJS 的测试里，没有人加载过它，所以要手动导入。
+
+## 每个环境一套配置
+
+现在我们有三种提供配置的方式，每个环境一种：
+
+| 环境 | `NODE_ENV` | 变量从哪里来 | 数据库 |
+|---|---|---|---|
+| 你的电脑 | `development`（默认值） | `.env` 文件 | `loupgarou` |
+| 测试 | `test`（由 Vitest 设置） | `.env.test`，或 CI 的变量（e 节） | `loupgarou_test`，有 `_test` 防护 |
+| 生产环境 | `production` | 容器的环境变量 | 服务器上的数据库 |
+
+文件不存在时，`ConfigModule` 处理得很好：第 6 部分的 `envFilePath` 指向 `.env`，容器里没有这个文件，应用照样能用环境变量启动。另外，环境里已有的变量总是优先于文件里的同名变量。
+
+但有另一个文件受不了文件缺失：`src/data-source.ts`，也就是迁移用的那个（第 5 部分）。没有 `.env` 就运行它，还没连接数据库就失败了：
+
+```text
+Error: Unable to open file: "…/dist/data-source.js". ENOENT: no such file or directory, open '.env'
+```
+
+`process.loadEnvFile()` 要求文件必须存在。在生产环境里，它永远不会存在，所以只在文件存在时才加载：
+
+```ts title="src/data-source.ts" {1,4}
+import { existsSync } from 'node:fs';
+import { DataSource } from 'typeorm';
+
+if (existsSync('.env')) process.loadEnvFile();
+
+export default new DataSource({
+	type: 'postgres',
+	host: process.env.DB_HOST,
+	port: Number(process.env.DB_PORT),
+	username: process.env.DB_USER,
+	password: process.env.DB_PASSWORD,
+	database: process.env.DB_NAME,
+	entities: ['dist/**/*.entity.js'],
+	migrations: ['dist/migrations/*.js'],
+});
+```
+
+## 密钥：不进仓库，也不进镜像
+
+**密钥**是一种谁知道谁就拥有权力的值：数据库密码，或者 `JWT_SECRET`（有了它，任何人都能伪造管理员令牌，见第 7 部分）。三条规则：
+
+1. **绝不放进 Git 仓库。** 检查 `.env` 是否写在你的 `.gitignore` 里（练习仓库里已经写好了）。密钥只要推送过一次，就会留在历史记录里，之后删掉也没用：必须当它已经公开，并且换掉它。
+2. **绝不放进 Docker 镜像。** 镜像会被分享、被推送到镜像仓库、被复制。我们试过在 Dockerfile 里写 `ENV JWT_SECRET=…`：任何拿到镜像的人，用 `docker image inspect` 就能看到明文，`docker history` 则会显示设置它的那一行。b 节还会确保 `.env` 永远不会被复制进镜像。
+3. **在启动时提供**，由启动应用的人来给：可以是服务器上由 Docker Compose 读取的 `.env` 文件（c 节），也可以是 CI 里 GitHub 仓库的密钥（e 节）。
+
+另外，生产环境的密钥要和开发环境的**不同**：万一你的开发 `.env` 泄露了（一张截图、一台被偷的电脑），生产环境也不受影响。
+
+## 生产环境的入口
+
+```ts title="src/main.ts" {10,11,12}
+import { ConfigService } from '@nestjs/config';
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module.js';
+import { configurerApp } from './configurer-app.js';
+import { configurerSwagger } from './configurer-swagger.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	configurerApp(app);
+	const production = process.env.NODE_ENV === 'production';
+	if (!production) configurerSwagger(app);
+	app.enableShutdownHooks();
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+- 第 10 和 11 行：第 9 部分的策略，现在 `NODE_ENV` 经过校验，它就可靠了。当 `NODE_ENV=production` 时，`/docs` 返回 `404`。
+- 第 12 行：`enableShutdownHooks()` 让 NestJS 监听系统发给程序的停止信号（`SIGTERM`、`SIGINT`）。没有这一行，一个 `SIGTERM` 会当场杀掉进程，连同正在处理的请求。d 节会测量两者的差别，并在这里加上 JSON 日志。
+
+想在自己的电脑上试试生产模式，又不用容器：先运行 `npm run build`，再运行 `NODE_ENV=production npm run start:prod`。你的 `.env` 照常被读取，只有 `NODE_ENV` 变了。
+
+<Exercices partie={10} de={1} a={3}>
+
+<Exercice numero="10.1" titre="校验整个环境">
+补全你的交易平台的校验（第 4 部分的练习 4.13，以及第 7 部分），加上 `NODE_ENV`（`development`、`production` 或 `test`）和五个 `DB_*` 变量，并把 `erreurs.toString()` 换成本节的单行消息。编写 `src/config/variables-environnement.spec.ts`：完整的环境会被接受（并且 `NOMBRE_MAX_PRODUITS: '50'` 变成数字 `50`）；缺少 `DB_HOST` 的环境会抛出一个包含 `DB_HOST` 的错误；`NODE_ENV: 'prod'` 会被拒绝，并显示 `NODE_ENV (isIn)`。然后去掉 `reflect-metadata` 的导入，记下得到的错误信息。
+</Exercice>
+
+<Exercice numero="10.2" titre="让文档公开的拼写错误">
+在加上 `@IsIn` 之前（或者先把它注释掉），用 `NODE_ENV=prod npm run start:prod` 启动编译后的交易平台，并用 `curl -i http://localhost:3000/docs` 确认文档能访问（`200`，或者重定向到 `/docs/`）。把 `@IsIn` 放回去：同样的启动命令应该停止，退出码为 `1`（`echo $?`），并显示点名 `NODE_ENV` 的消息。最后，在 `NODE_ENV=production` 下，`/docs` 应该返回 `404`，而 `GET /api/produits` 仍然正常工作。
+</Exercice>
+
+<Exercice numero="10.3" titre="没有 .env 文件也能启动">
+把你的 `.env` 暂时改名为 `sauvegarde.env`（“备份”）。运行 `npm run build`，再运行 `npx typeorm migration:show -d dist/data-source.js`，并把五个 `DB_*` 变量写在命令前面（`DB_HOST=localhost DB_PORT=5432 … npx typeorm …`）：记下 `ENOENT` 错误。用 `existsSync` 修正 `data-source.ts`，再运行一次：迁移列表就显示出来了。对 `node dist/main.js` 做同样的事（把校验要求的所有变量都写在命令前面）：应用没有文件也能启动。在 `main.ts` 里加上 `app.enableShutdownHooks()`（练习 10.12 会考验它），然后把 `.env` 恢复原样。
+</Exercice>
+
+</Exercices>

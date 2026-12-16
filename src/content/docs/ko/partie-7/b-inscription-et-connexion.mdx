@@ -1,0 +1,306 @@
+---
+title: "b · 회원 가입과 로그인"
+description: "계정을 만들고 로그인해서, 클라이언트가 요청마다 제시할 JWT 토큰을 받아요."
+projet: loup-garou
+duree: 65
+prerequis: "섹션 a(비밀번호 해싱하기)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+플레이어는 닉네임과 비밀번호를 로그인할 때 **딱 한 번** 보내요. 그 뒤로는 비밀번호를 다시 보내지 않고도 요청마다 자신의 신원을 증명할 수 있어야 해요. 이것이 **토큰**의 역할이에요. 로그인하면 서버가 토큰을 발급하고, 클라이언트는 요청마다 `Authorization` 헤더에 토큰을 담아 보내고, 서버는 그것을 확인해요.
+
+## JWT란
+
+가장 흔한 형식은 **JWT**(*JSON Web Token*)예요. 점으로 구분된 세 조각으로 이루어진 문자열이에요.
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsInBzZXVkbyI6IkxvdXZlR3Jpc2UiLC…4TQP-QDcU8PX3qa9ALH2CUAldZoozSFRPcqjrJVtn6Y
+   헤더 (알고리즘)                        내용 (이른바 "claims")                서명
+```
+
+앞의 두 조각은 base64로 인코딩한 JSON이에요. 비밀 키 없이도 누구나 디코딩할 수 있어요. Node로 해 볼게요.
+
+```bash
+node -e "console.log(JSON.parse(Buffer.from(process.argv[1].split('.')[1], 'base64url')))" LE_JETON
+```
+
+```text
+{ sub: 1, pseudo: 'LouveGrise', role: 'joueur', iat: 1790281066, exp: 1790281966 }
+```
+
+- `sub`(*subject*)은 사용자의 식별자이고, `iat`(*issued at*)는 발급 시각, `exp`(*expiration*)는 토큰이 더는 유효하지 않게 되는 시각이에요. 시각은 1970년부터 센 초 단위예요. `pseudo`(닉네임)와 `role`은 우리가 골라서 넣은 정보예요.
+- 내용은 **비밀이 아니라 누구나 읽을 수 있어요**. 비밀번호나 기밀 정보는 절대 넣지 마세요.
+- 세 번째 조각인 **서명**은 앞의 두 조각과 **서버만 아는 비밀 키**로 계산해요. 내용이 수정되지 않았음을 보장하는 것이 바로 이 서명이에요. 내용에서 `joueur`를 `admin`으로 바꾸면 서명이 맞지 않게 되고, 서버는 토큰을 거부해요.
+
+서버는 발급한 토큰의 기록을 남기지 않아요. 토큰을 확인할 때는 서명을 다시 계산하고 `exp`를 볼 뿐이에요. JWT가 편리한 이유죠. 하지만 한계이기도 해요. **만료되기 전에는 토큰을 취소할 수 없어요.** 그래서 수명을 짧게 두고(여기서는 15분), 섹션 e에서 리프레시 토큰을 사용해요.
+
+## 비밀 키
+
+서명은 비밀 키만큼만 안전해요. 키가 짧거나 추측당하면 누구나 가짜 토큰을 만들 수 있어요. 길고 무작위인 키를 생성해서 `.env`에 넣고(코드에도 Git에도 절대 넣지 마세요), 파트 4에서 만든 검증에서 최소 길이를 요구하세요.
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+```bash title=".env"
+JWT_SECRET=colle-ici-la-chaine-de-64-caracteres-generee-par-la-commande
+```
+
+```ts title="src/config/variables-environnement.ts"
+@IsString()
+@MinLength(32)
+JWT_SECRET: string;
+```
+
+## 인증 서비스
+
+토큰에 서명하고 토큰을 확인하는 일은 `@nestjs/jwt`가 맡아요.
+
+```bash
+npm install @nestjs/jwt
+```
+
+```ts title="src/auth/auth.module.ts" {12,15,16}
+import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
+import { UtilisateursModule } from '../utilisateurs/utilisateurs.module.js';
+import { AuthController } from './auth.controller.js';
+import { AuthService } from './auth.service.js';
+
+@Module({
+	imports: [
+		UtilisateursModule,
+		JwtModule.registerAsync({
+			global: true,
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => ({
+				secret: config.get<string>('JWT_SECRET'),
+				signOptions: { expiresIn: '15m' },
+			}),
+		}),
+	],
+	controllers: [AuthController],
+	providers: [AuthService],
+})
+export class AuthModule {}
+```
+
+`global: true`를 쓰면 모듈을 다시 import하지 않아도 어디서나 `JwtService`를 주입할 수 있어요. 비밀 키는 파트 5의 데이터베이스 연결처럼 `ConfigService`에서 가져오고, `expiresIn`은 모든 토큰의 수명을 정해요.
+
+```ts title="src/auth/auth.service.ts" {11,19,24,33,34,38}
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import * as argon2 from 'argon2';
+import { QueryFailedError } from 'typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { ConnexionDto } from './dto/connexion.dto.js';
+import { InscriptionDto } from './dto/inscription.dto.js';
+
+@Injectable()
+export class AuthService {
+	private readonly hacheFactice = argon2.hash('mot de passe factice');
+
+	constructor(
+		private readonly utilisateurs: UtilisateursService,
+		private readonly jwt: JwtService,
+	) {}
+
+	async inscrire(dto: InscriptionDto) {
+		const motDePasseHache = await argon2.hash(dto.motDePasse);
+		try {
+			const utilisateur = await this.utilisateurs.creer(dto.pseudo, motDePasseHache);
+			return { id: utilisateur.id, pseudo: utilisateur.pseudo };
+		} catch (erreur) {
+			if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23505') {
+				throw new ConflictException('Ce pseudo est déjà pris');
+			}
+			throw erreur;
+		}
+	}
+
+	async connecter(dto: ConnexionDto) {
+		const utilisateur = await this.utilisateurs.trouverAvecMotDePasse(dto.pseudo);
+		const hache = utilisateur?.motDePasseHache ?? (await this.hacheFactice);
+		const valide = await argon2.verify(hache, dto.motDePasse);
+		if (!utilisateur || !valide) {
+			throw new UnauthorizedException('Identifiants invalides');
+		}
+		const accessToken = await this.jwt.signAsync({ sub: utilisateur.id, pseudo: utilisateur.pseudo, role: utilisateur.role });
+		return { accessToken };
+	}
+}
+```
+
+중요한 세부 사항이 몇 가지 있어요.
+
+- **회원 가입**(19번째 줄)은 무엇보다 먼저 비밀번호를 해시하고, `id`와 닉네임만 반환해요. 해시값이 들어 있는 엔티티 전체를 반환하는 일은 절대 없어요.
+- **중복**(24번째 줄): SQL 코드 `23505`는 고유 제약 조건 위반을 뜻해요. 파트 5에서 외래 키 위반이 `23503`이었던 것과 같아요. 이것을 `409 Conflict`로 바꿔요. "이 닉네임이 이미 있나요?"를 먼저 확인하고 나서 만드는 것만으로는 부족해요. 동시에 들어온 두 가입 요청이 모두 확인을 통과할 수 있거든요. 확실히 막아 주는 것은 데이터베이스의 제약 조건뿐이에요.
+- **거부 메시지는 항상 같아요.** 닉네임이 없든 비밀번호가 틀리든 `Identifiants invalides`(잘못된 로그인 정보)예요. "이 닉네임은 존재하지 않아요"라고 알려 주면 공격자가 계정 목록을 만들 수 있어요.
+- **가짜 해시**(11, 33, 34번째 줄)는 더 미묘한 정보 유출을 막아요. 닉네임을 모르면 바로 응답할 수도 있어요. 하지만 그러면 해시값을 확인해야 하는 실제 계정보다 응답이 훨씬 빨리 도착해요. 우리가 측정한 결과, 없는 닉네임은 약 6ms, 실제 닉네임에 틀린 비밀번호는 32ms가 걸렸어요. 시간만 재면 어떤 닉네임이 존재하는지 알 수 있는 거죠. 어떤 경우든 비밀번호를 해시값(진짜든 가짜든)과 대조하면 두 응답에 걸리는 시간이 같아져요. 수정한 뒤에는 35ms와 33ms였어요.
+- **토큰**(38번째 줄)에는 식별자, 닉네임, 역할이 들어가요. `iat`와 `exp`는 `signAsync`가 알아서 추가해요.
+
+컨트롤러에는 라우트가 두 개 있어요. 로그인은 NestJS가 `POST`에 기본으로 쓰는 `201`이 아니라 `200`으로 응답해요. 아무것도 생성하지 않으니까요.
+
+```ts title="src/auth/auth.controller.ts"
+@Controller('api/auth')
+export class AuthController {
+	constructor(private readonly authService: AuthService) {}
+
+	@Post('inscription')
+	inscrire(@Body() dto: InscriptionDto) {
+		return this.authService.inscrire(dto);
+	}
+
+	@Post('connexion')
+	@HttpCode(200)
+	connecter(@Body() dto: ConnexionDto) {
+		return this.authService.connecter(dto);
+	}
+}
+```
+
+`InscriptionDto`(회원 가입 DTO)는 3~20자의 `pseudo`(`@MinLength(3)`, `@MaxLength(20)`)와 8자 이상의 `motDePasse`(비밀번호)를 검증해요. `ConnexionDto`(로그인 DTO)는 비어 있지 않은 문자열 두 개만 요구해요. `curl`로 확인해 볼게요.
+
+```text
+POST /api/auth/inscription {"pseudo":"LouveGrise","motDePasse":"MotDePasse!42"}
+→ 201 {"id":1,"pseudo":"LouveGrise"}
+
+(같은 요청을 한 번 더)
+→ 409 {"message":"Ce pseudo est déjà pris","error":"Conflict","statusCode":409}
+
+POST /api/auth/inscription {"pseudo":"Bob","motDePasse":"abc"}
+→ 400 {"message":["motDePasse must be longer than or equal to 8 characters"], …}
+
+POST /api/auth/connexion {"pseudo":"LouveGrise","motDePasse":"MotDePasse!42"}
+→ 200 {"accessToken":"eyJhbGciOiJIUzI1NiIs…"}
+
+POST /api/auth/connexion {"pseudo":"LouveGrise","motDePasse":"faux"}
+→ 401 {"message":"Identifiants invalides","error":"Unauthorized","statusCode":401}
+```
+
+## 확인에 실패할 때
+
+토큰이 거부되는 이유는 여러 가지이고, 라이브러리는 그 이유를 정확히 알려 줘요. 다음은 `jwt.verify`(`@nestjs/jwt`가 사용하는 `jsonwebtoken` 라이브러리)가 경우별로 던지는 에러예요.
+
+| 상황 | 에러 |
+|---|---|
+| 유효한 토큰 | 없음 |
+| `exp` 시각이 지남 | `TokenExpiredError: jwt expired` |
+| 다른 비밀 키로 서명됨 | `JsonWebTokenError: invalid signature` |
+| 서명 후 내용이 수정됨(`role: 'admin'`) | `JsonWebTokenError: invalid signature` |
+| JWT가 아님 | `JsonWebTokenError: jwt malformed` |
+
+위조된 내용은 잘못된 비밀 키와 같은 에러를 내요. 서명이 더는 맞지 않는다는 것, 알아야 할 것은 그게 전부예요.
+
+## 테스트하기
+
+서비스는 파트 6에서처럼, 데이터 접근과 `JwtService`를 테스트 더블로 바꿔서 테스트해요. 해싱은 진짜를 그대로 써요. 바로 그것을 확인하고 싶으니까요.
+
+```ts title="src/auth/auth.service.spec.ts"
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import * as argon2 from 'argon2';
+import { QueryFailedError } from 'typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { AuthService } from './auth.service.js';
+
+describe('AuthService', () => {
+	let service: AuthService;
+	const utilisateurs = { creer: vi.fn(), trouverAvecMotDePasse: vi.fn() };
+	const jwt = { signAsync: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [
+				AuthService,
+				{ provide: UtilisateursService, useValue: utilisateurs },
+				{ provide: JwtService, useValue: jwt },
+			],
+		}).compile();
+		service = module.get(AuthService);
+	});
+
+	describe('inscrire', () => {
+		it('ne transmet jamais le mot de passe en clair, seulement son hachage', async () => {
+			utilisateurs.creer.mockResolvedValue({ id: 1, pseudo: 'LouveGrise' });
+
+			await service.inscrire({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' });
+
+			const [pseudo, hache] = utilisateurs.creer.mock.calls[0];
+			expect(pseudo).toBe('LouveGrise');
+			expect(hache).not.toBe('MotDePasse!42');
+			expect(hache).toMatch(/^\$argon2id\$/);
+			await expect(argon2.verify(hache, 'MotDePasse!42')).resolves.toBe(true);
+		});
+
+		it('renvoie 409 quand le pseudo existe déjà', async () => {
+			const doublon = new QueryFailedError('INSERT', [], Object.assign(new Error('doublon'), { code: '23505' }));
+			utilisateurs.creer.mockRejectedValue(doublon);
+
+			await expect(service.inscrire({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' })).rejects.toThrow(ConflictException);
+		});
+	});
+
+	describe('connecter', () => {
+		it('donne le même refus pour un pseudo inconnu et pour un mauvais mot de passe', async () => {
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValueOnce(null);
+			const inconnu = await service.connecter({ pseudo: 'Fantome', motDePasse: 'faux' }).catch((e) => e);
+
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValueOnce({
+				id: 1,
+				pseudo: 'LouveGrise',
+				role: 'joueur',
+				motDePasseHache: await argon2.hash('MotDePasse!42'),
+			});
+			const mauvais = await service.connecter({ pseudo: 'LouveGrise', motDePasse: 'faux' }).catch((e) => e);
+
+			expect(inconnu).toBeInstanceOf(UnauthorizedException);
+			expect(mauvais).toBeInstanceOf(UnauthorizedException);
+			expect(inconnu.message).toBe(mauvais.message);
+		});
+
+		it('signe un jeton pour les bons identifiants', async () => {
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValue({
+				id: 1,
+				pseudo: 'LouveGrise',
+				role: 'joueur',
+				motDePasseHache: await argon2.hash('MotDePasse!42'),
+			});
+			jwt.signAsync.mockResolvedValue('jeton-signe');
+
+			await expect(service.connecter({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' })).resolves.toEqual({ accessToken: 'jeton-signe' });
+			expect(jwt.signAsync).toHaveBeenCalledWith({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+	});
+});
+```
+
+중복 테스트는 코드 `23505`를 담은 `QueryFailedError`를 직접 만들어요. 그래서 데이터베이스 없이도 서비스가 이 에러를 `409`로 바꾸는지 확인할 수 있어요.
+
+<Exercices partie={7} de={4} a={7}>
+
+<Exercice numero="7.4" titre="구매자 가입시키기">
+마켓플레이스에 `POST /api/auth/inscription`을 추가하세요. `email`(`@IsEmail()`)과 8자 이상의 `motDePasse`를 받고, `acheteur` 역할로 계정을 만들고, `{ id, email }`만 담아 `201`로 응답해요. 이미 가입한 이메일에는 고유 제약 조건 위반(`23505`)을 잡아서 `409`로 응답하세요. 이 섹션의 예를 본떠 서비스의 단위 테스트를 작성하세요. 전달된 해시값은 비밀번호와 달라야 하고, 중복이면 `409`가 나와야 해요.
+</Exercice>
+
+<Exercice numero="7.5" titre="로그인하고 토큰 읽어 보기">
+`POST /api/auth/connexion`(`200`)을 추가하세요. `sub`, `email`, `role`이 들어 있는 15분짜리 JWT를 `{ accessToken }`으로 반환해요. 환경 변수 검증에서 `JWT_SECRET`이 32자 이상이도록 요구하세요. 더 짧은 키를 넣어 보고 시작할 때 나오는 에러를 적어 두세요. 그다음 이 섹션의 명령어로 토큰의 내용을 직접 디코딩해서 `sub`, `iat`, `exp`를 찾아보세요.
+</Exercice>
+
+<Exercice numero="7.6" titre="응답 시간으로도 아무것도 드러내지 않기">
+실패하는 두 경우 모두 `Identifiants invalides`로 응답하게 하세요. 그다음 없는 이메일로 로그인할 때와 실제 이메일에 틀린 비밀번호로 로그인할 때의 평균 시간을 각각 요청 열 번으로 측정하세요. 긴 쪽이 짧은 쪽의 몇 배는 되어야 해요. 이 섹션의 가짜 해시를 추가하고 다시 측정하세요. 두 시간이 비슷해져야 해요.
+</Exercice>
+
+<Exercice numero="7.7" titre="일부러 토큰 망가뜨리기">
+`jsonwebtoken`으로 작은 스크립트를 작성하세요. 여러분의 비밀 키로 토큰에 서명한 다음, 네 가지 경우에 확인을 시도해요. 유효한 토큰, 만료된 토큰(`expiresIn: -10`), 다른 비밀 키로 확인한 토큰, 그리고 원래 서명은 그대로 두고 내용만 `{"sub":1,"role":"admin"}`으로 바꾼 토큰이에요. 네 가지 결과를 적고 이 섹션의 표와 일치하는지 확인하세요.
+</Exercice>
+
+</Exercices>

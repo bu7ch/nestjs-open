@@ -1,0 +1,122 @@
+---
+title: "e · 进阶：Joi 与 Zod"
+description: "另外两个校验库，看看 class-validator 在同类工具中处于什么位置。"
+duree: 30
+prerequis: "d 节（管理配置）。选学小节，后续课程不依赖它。"
+exercices: 3
+bonus: true
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+`class-validator` 并不是 JavaScript 中唯一的校验库。这一节带你认识另外两个重量级选手。不是要你改用它们，而是让你在别的项目里遇到时，能认出它们的风格。
+
+## Joi：不用类的 schema
+
+**Joi** 用一个对象来描述期望的形状（这样的描述叫做 schema，即“模式”），而不是在类上加装饰器。它是校验**环境变量**时最常用的工具。`@nestjs/config` 甚至有一个专门的选项 `validationSchema`，作用和你在 d 节用 `class-validator` 手写的完全一样：
+
+```bash
+npm install joi
+```
+
+```ts title="src/app.module.ts" {3,8-11}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import Joi from 'joi';
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({
+			isGlobal: true,
+			validationSchema: Joi.object({
+				PORT: Joi.number().default(3000),
+				NOMBRE_MAX_PRODUITS: Joi.number().required(),
+			}),
+		}),
+	],
+})
+export class AppModule {}
+```
+
+从 `.env` 中删掉 `NOMBRE_MAX_PRODUITS`，你会看到和 d 节同类的错误，只是措辞不同：`Config validation error: NOMBRE_MAX_PRODUITS: "NOMBRE_MAX_PRODUITS" is required`。
+
+## Zod：为 TypeScript 而生的 schema
+
+**Zod** 也用对象来描述形状，但它能直接从 schema **推断**出 TypeScript 类型，不用像类加装饰器那样把两者分开写。
+
+```bash
+npm install zod
+```
+
+```ts title="src/produits/dto/creer-produit.schema.ts"
+import { z } from 'zod';
+
+export const creerProduitSchema = z.object({
+	nom: z.string().min(1),
+	prix: z.number().min(0),
+	categorie: z.enum(['arme', 'armure', 'potion']),
+});
+
+export type CreerProduitDto = z.infer<typeof creerProduitSchema>;
+```
+
+你不需要在任何地方手写 `CreerProduitDto` 的内容：`z.infer<typeof creerProduitSchema>` 会从 schema 推导出它。改了 schema，类型自动跟着变，两者不可能不一致。
+
+和 `class-validator` 不同，NestJS 没有对 Zod 的原生集成：你需要一个管道，就像 c 节里写过的那些。
+
+```ts title="src/common/zod-validation.pipe.ts"
+import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+import type { ZodType } from 'zod';
+
+@Injectable()
+export class ZodValidationPipe implements PipeTransform {
+	constructor(private readonly schema: ZodType) {}
+
+	transform(valeur: unknown) {
+		const resultat = this.schema.safeParse(valeur);
+		if (!resultat.success) {
+			throw new BadRequestException(resultat.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
+		}
+		return resultat.data;
+	}
+}
+```
+
+```ts title="src/produits/produits.controller.ts" {2}
+@Post()
+creer(@Body(new ZodValidationPipe(creerProduitSchema)) dto: CreerProduitDto) {
+	return this.produitsService.creer(dto);
+}
+```
+
+`safeParse` 从不抛出异常：它返回 `{ success: true, data }` 或 `{ success: false, error }`，由你决定怎么处理。这里我们抛出一个 `BadRequestException`，并附上每个出错字段的详情。
+
+## 那么，该选哪个？
+
+| | class-validator | Joi | Zod |
+|---|---|---|---|
+| 风格 | 类上的装饰器 | schema（对象） | schema（对象） |
+| TypeScript 类型 | 类本身**就是**类型 | 需要另外写 | 从 schema 推断 |
+| NestJS 集成 | 原生支持（`ValidationPipe`） | 原生支持，用于配置（`validationSchema`） | 无，需要自己写管道 |
+| 最常用于 | NestJS API 的 DTO | 环境变量 | NestJS 生态之外的 DTO |
+
+没有错误的选择，只有不同的团队习惯。课程会继续使用 `class-validator`，因为它与 NestJS 的集成最好。最重要的是记住：**无论用哪个库，校验输入都没有商量的余地**。
+
+<Exercices partie={4} de={14} a={16}>
+
+<Exercice numero="4.14" titre="用 Joi 校验环境变量">
+把 `validerEnvironnement`（d 节）换成等价的 Joi schema，传给 `validationSchema`。检查 `.env` 完整时仍能正常启动，而缺少 `NOMBRE_MAX_PRODUITS` 时拒绝启动，并且错误信息里有这个变量的名字。
+</Exercice>
+
+<Exercice numero="4.15" titre="产品的 Zod schema">
+安装 `zod`。写出 `creerProduitSchema`，包含 `nom`、`prix` 和 `categorie`（固定列表中的一个值，用 `z.enum`）。用 `z.infer` 导出推断出来的类型。
+</Exercice>
+
+<Exercice numero="4.16" titre="Zod 管道">
+写出上面的 `ZodValidationPipe`。把它用在 `POST /api/produits` 上，代替 `class-validator`，并使用上一个练习的 schema。检查无效的产品会以 `400` 失败并附带详情，有效的产品则能正常创建。
+</Exercice>
+
+</Exercices>

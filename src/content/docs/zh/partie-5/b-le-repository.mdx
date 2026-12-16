@@ -1,0 +1,123 @@
+---
+title: "b · Repository（仓库）"
+description: "用 TypeORM 的 Repository 创建、读取、修改和删除数据行。"
+projet: loup-garou
+duree: 55
+prerequis: "a 节（PostgreSQL 与 TypeORM）。"
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+实体的 Repository 提供了读写数据行所需的一切。它访问数据库的方法都是**异步**的：和数据库通信需要时间，所以这些方法返回 Promise。第 1 部分 b 节的内容又派上用场了。
+
+先添加一个创建用户的 DTO（第 4 部分：`@IsString()` 和 `@IsNotEmpty()`），然后补全服务：
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {16,22,23,28,29,33}
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+import { CreerUtilisateurDto } from './dto/creer-utilisateur.dto.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	trouverTous() {
+		return this.utilisateurs.find();
+	}
+
+	async trouverUn(id: number) {
+		const utilisateur = await this.utilisateurs.findOneBy({ id });
+		if (!utilisateur) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+		return utilisateur;
+	}
+
+	creer(dto: CreerUtilisateurDto) {
+		const utilisateur = this.utilisateurs.create(dto);
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async modifierPseudo(id: number, pseudo: string) {
+		const utilisateur = await this.trouverUn(id);
+		utilisateur.pseudo = pseudo;
+		return this.utilisateurs.save(utilisateur);
+	}
+
+	async supprimer(id: number) {
+		const resultat = await this.utilisateurs.delete(id);
+		if (resultat.affected === 0) throw new NotFoundException(`Utilisateur ${id} introuvable`);
+	}
+}
+```
+
+每个高亮的方法都值得说两句：
+
+- `findOneBy({ id })` 返回对应的行，如果不存在就返回 `null`。把这个 `null` 变成 `404` 是你的工作，就像第 3 部分处理内存数组时那样。
+- `create(dto)` 生成一个实体实例，但**不会**碰数据库。`save(...)` 把它写入数据库，并带着刚分配的 `id` 返回给你。
+- 如果对一个已经有 `id` 的实例调用 `save`，它不会新建一行，而是**更新**已有的那一行。`modifierPseudo`（“修改昵称”）就是这么做的。
+- `delete(id)` 返回一个对象，其中的 `affected` 是被删除的行数：`0` 表示没有任何行有这个 `id`。
+
+和第 3 部分相比，控制器没有什么新东西：`@Get(':id')`、`@Post()`、`@Patch(':id')` 和 `@Delete(':id')` 调用这些方法，并对 `id` 使用 `ParseIntPipe`。对于 `DELETE`，加上 `@HttpCode(204)`，意思是“已删除，没有内容可返回”。
+
+```ts title="src/utilisateurs/utilisateurs.controller.ts"
+@Delete(':id')
+@HttpCode(204)
+async supprimer(@Param('id', ParseIntPipe) id: number) {
+	await this.utilisateursService.supprimer(id);
+}
+```
+
+注意，换成数据库之后有一样东西**没有变**：控制器原封不动。`trouverTous()`（“查找全部”）现在返回 Promise 而不是数组，NestJS 会自动等它完成再响应。这就是第 3 部分把控制器和服务分开的好处：只有服务知道数据从哪里来。
+
+## 筛选、排序、限制数量
+
+`find` 接受一些选项，让你只取需要的数据：
+
+```ts
+this.utilisateurs.find({
+	where: { pseudo: 'LouveGrise' },
+	order: { id: 'ASC' },
+	take: 10,
+});
+```
+
+`where` 负责筛选，`order` 负责排序，`take` 限制行数（第 4 部分 c 节中 `DefaultValuePipe` 的那个 `limite`，终于有了用武之地）。如果只想读取某些列，用 `select: { pseudo: true }`。
+
+## 列的选项
+
+`@Column()` 接受一个选项对象。最简单的情况你已经见过了，下面是另外两种：
+
+```ts
+@Column({ default: true })
+vivant: boolean;
+
+@Column({ type: 'numeric', precision: 10, scale: 2 })
+prix: number;
+```
+
+`default` 在创建行时没有给出该列的值的情况下，提供一个默认值。`type: 'numeric'` 表示精确的小数，总共 `precision` 位数字，其中 `scale` 位在小数点后。它很适合表示金额，不像浮点数那样会有舍入误差。不过有个意外等着你：PostgreSQL 会以**字符串**（`"129.90"`）而不是数字的形式返回这种类型，以确保绝不丢失精度。这不是 bug。
+
+<Exercices partie={5} de={5} a={8}>
+
+<Exercice numero="5.5" titre="按编号查找卖家">
+用 `findOneBy` 和 `ParseIntPipe` 添加 `GET /api/vendeurs/:id`。如果卖家不存在，返回 `NotFoundException`。检查未知的编号得到 `404`，不是数字的编号得到 `400`。
+</Exercice>
+
+<Exercice numero="5.6" titre="给卖家改名">
+添加 `PATCH /api/vendeurs/:id`，用来修改 `nom`：找到卖家（不存在就返回 `404`），修改它的属性，然后调用 `save`。用 `GET` 检查新名称确实已经写入数据库。
+</Exercice>
+
+<Exercice numero="5.7" titre="删除卖家">
+添加 `DELETE /api/vendeurs/:id` 并加上 `@HttpCode(204)`，根据 `affected` 判断：如果什么都没删掉，就返回 `404`。检查对同一个 `id` 再执行一次 `DELETE` 时，确实得到 `404`。
+</Exercice>
+
+<Exercice numero="5.8" titre="产品离开内存">
+创建实体 `Produit`（“产品”，包含 `id`、`nom`、类型为 `numeric` 的 `prix`、`categorie`），并用它的 Repository 替换 `ProduitsService` 中的内存数组。第 3 和第 4 部分的**所有**路由都必须继续正常工作：带 `?limite=` 的列表（`take`）、`GET /api/produits/:id`、`GET /api/produits/categorie/:categorie`（`where`）、不含重复项的分类列表（练习 3.11：带 `select` 的 `find`，再用 `Set`），以及带校验的创建及其上限 `NOMBRE_MAX_PRODUITS`（提示：`count()`）。把 `variantes` 从 DTO 中去掉：到 5.11 它会以真正的数据表的形式回来（在那之前，练习 4.2、4.5 和 4.7 中针对这个字段的检查不再适用）。把表命名为 `produits`（`@Entity('produits')`），并把实体放在 `*.entity.ts` 文件中；之后的 `variantes`（5.11）和 `lignes_commande`（5.12）也照此处理。检查 `prix` 返回的是字符串，并写下原因。
+</Exercice>
+
+</Exercices>

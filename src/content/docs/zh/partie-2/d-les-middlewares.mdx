@@ -1,0 +1,73 @@
+---
+title: "d · 中间件"
+description: "app.use、执行顺序，以及 Express 和 NestJS 共有的基础构件。"
+duree: 35
+prerequis: "c 节（Express）。"
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+你其实已经用过一个中间件了，只是当时没有细说：c 节的 `express.json()`。**中间件**（middleware）是一个形如 `(req, res, next)` 的函数，位于请求和你的路由之间：它可以读取或修改 `req`，可以直接返回响应，也可以用 `next()` 把控制权交给下一个环节。
+
+```js
+function journal(req, res, next) {
+	console.log(`${req.method} ${req.url}`);
+	next();
+}
+
+app.use(journal);
+```
+
+`app.use(middleware)` 把它应用到**所有**请求上，并按添加的顺序执行。要把 `journal`（“日志”）放在你的路由之前，否则在它之前就处理完的请求永远不会被记录。如果一个中间件既忘了调用 `next()`，又没有返回响应，请求就会一直卡在那里。
+
+## 只作用于一个路由的中间件
+
+把中间件作为路由的第二个参数传入，它就只对这个路由生效：
+
+```js
+function exigerPseudo(req, res, next) {
+	if (!req.headers['x-pseudo']) {
+		res.status(400).json({ message: "En-tête x-pseudo manquant" });
+		return;
+	}
+	next();
+}
+
+app.post('/api/villages', exigerPseudo, (req, res) => {
+	// 到了这里，req.headers['x-pseudo'] 一定存在
+});
+```
+
+## 不存在的路由
+
+把最后一个 `app.use` 放在所有路由之后，它就会接住所有没有匹配到路由的请求：
+
+```js
+app.use((req, res) => {
+	res.status(404).json({ message: 'Route inconnue' });
+});
+```
+
+它必须放在最后：Express 会**按照书写的顺序**逐个尝试路由和中间件，遇到第一个返回响应的就停下。
+
+这个原理之后会换着名字再次出现：NestJS 的*管道*（pipe，第 4 部分）、*守卫*（guard，第 7 部分）和*拦截器*（interceptor）同样是插在请求和路由之间的代码，只是结构更清晰，并且用装饰器来声明，而不是用 `app.use`。第 8 部分会把它们和中间件放在一起比较，并告诉你它们的执行顺序。
+
+<Exercices partie={2} de={12} a={14}>
+
+<Exercice numero="2.12" titre="记录日志的中间件">
+写一个中间件 `journal`，显示每个请求的方法和 URL，并用 `app.use` 应用到整个应用。检查 c 节的所有路由都会触发它。
+</Exercice>
+
+<Exercice numero="2.13" titre="只作用于一个路由的中间件">
+写出上面的 `exigerPseudo`（“要求提供昵称”），并只应用到 `POST /api/villages`。用两个 `curl` 请求检查：一个不带 `x-pseudo` 请求头（应当失败并返回 `400`），一个带上它（应当成功）。
+</Exercice>
+
+<Exercice numero="2.14" titre="找不到路由">
+在最后的位置添加一个中间件，对所有没有匹配到路由的请求返回 `404` 和 `{ "message": "Route inconnue" }`（“未知路由”）。检查已有的路由不受影响，而随便编一个的路由会得到这个响应。
+</Exercice>
+
+</Exercices>

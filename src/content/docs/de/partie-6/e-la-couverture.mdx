@@ -1,0 +1,110 @@
+---
+title: "e · Die Testabdeckung"
+description: "Messen, welche Zeilen deines Codes die Tests ausführen, und verstehen, was diese Zahl nicht sagt."
+projet: loup-garou
+duree: 40
+prerequis: "Abschnitte a bis d."
+exercices: 2
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Du hast Tests geschrieben. Wie findest du heraus, was sie **nicht** testen? Die **Testabdeckung** (*coverage*) beantwortet diese Frage: Sie beobachtet, welche Zeilen deines Codes während der Tests ausgeführt werden, und meldet die, die nie an die Reihe kommen.
+
+```bash
+npm run test:cov
+```
+
+Nach den Tests erscheint eine Tabelle (bei dir stehen andere Zahlen):
+
+```text
+-------------------|---------|----------|---------|---------|-------------------
+File               | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+-------------------|---------|----------|---------|---------|-------------------
+All files          |   76.04 |    83.67 |   55.17 |   72.15 |                   
+ src/moteur        |   91.11 |       92 |   81.81 |   87.87 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 5-11              
+  ...ur.service.ts |     100 |      100 |     100 |     100 |                   
+ src/villages      |   63.63 |    66.66 |    37.5 |      60 |                   
+  ...controller.ts |       0 |        0 |       0 |       0 | 6-22              
+  ...es.service.ts |    87.5 |      100 |      75 |   85.71 | 17-18             
+-------------------|---------|----------|---------|---------|-------------------
+```
+
+- **Stmts** (Anweisungen), **Lines** (Zeilen) und **Funcs** (Funktionen): jeweils der Anteil, der mindestens einmal ausgeführt wurde.
+- **Branch** (Zweige): der Anteil der Wege durch ein `if`, ein `? :` oder ein `??`, die tatsächlich genommen wurden. Ein `if`, dessen Bedingung nie falsch ist, hat nur einen von zwei Zweigen abgedeckt.
+- **Uncovered Line #s**: die Zeilen, die **kein Test ausgeführt hat**. Das ist die nützliche Spalte: Sie sagt dir, wo du den nächsten Test schreiben solltest. Hier hat `villages.service.ts` seine Zeilen 17 und 18 nie ausgeführt, also die Methode `creer`.
+
+Außerdem wird im Ordner `coverage/` ein HTML-Bericht angelegt, der sich angenehmer lesen lässt: Öffne `coverage/index.html`, und jede Datei erscheint mit ihren nicht ausgeführten Zeilen in Rot. Diesen Ordner erzeugt die Maschine, nicht du: Trage `coverage/` in deine `.gitignore` ein, falls es noch nicht darin steht.
+
+## Erste Falle: die vergessenen Dateien
+
+Standardmäßig zählt die Testabdeckung nur die Dateien, die von den Tests **importiert wurden**. Eine Datei, die kein Test berührt, taucht in der Tabelle gar nicht auf: weder in Rot noch in Grün. In unserem Projekt zeigte der Standardbericht etwa 90 % an; als wir endlich alle Dateien mitzählten, fiel der Wert auf etwa 65 %. Um dir nichts vorzumachen, sagst du Vitest, welche Dateien es im Blick behalten soll:
+
+```ts title="vitest.config.ts" {7-11}
+export default defineConfig({
+  plugins: [tsconfigPaths()],
+  test: {
+    globals: true,
+    root: './',
+    include: ['**/*.spec.ts'],
+    coverage: {
+      include: ['src/**/*.ts'],
+      exclude: ['src/main.ts', 'src/**/*.module.ts', 'src/**/*.dto.ts', 'src/**/*.entity.ts', 'src/data-source.ts'],
+      thresholds: { lines: 80 },
+    },
+  },
+});
+```
+
+`include` listet alles auf, was gemessen werden soll, ob mit oder ohne Tests. `exclude` nimmt heraus, was keine testbare Logik enthält: den Einstiegspunkt, die Module (bloße Deklarationen), die DTOs und die Entities (dekorierte Klassen ohne Verhalten). Das heißt nicht, dass diese Dateien „einfach“ wären: Sie werden indirekt geprüft, durch die End-to-End-Tests.
+
+## Ein Schwellenwert, um nicht zurückzufallen
+
+`thresholds: { lines: 80 }` lässt den Befehl scheitern, wenn weniger als 80 % der Zeilen abgedeckt sind:
+
+```text
+ERROR: Coverage for lines (72.15%) does not meet global threshold (80%)
+```
+
+Der Befehl endet dann mit einem Fehlercode. So kann ein Werkzeug für Continuous Integration (es startet die Tests automatisch bei jeder Änderung) eine Änderung ablehnen, die die Testabdeckung senken würde (darauf kommen wir in Teil 10 zurück). Der Schwellenwert ist eine **Untergrenze**, kein Ziel: Er verhindert, dass du unbemerkt zurückfällst.
+
+Und die End-to-End-Tests? Ihre Abdeckung wird getrennt gemessen, mit ihrer eigenen Konfiguration:
+
+```bash
+npx vitest run --config ./vitest.config.e2e.ts --coverage
+```
+
+Dort erscheinen die Controller, die in der Tabelle oben bei 0 % lagen, als abgedeckt: Die Unit-Tests rufen sie nie auf, die End-to-End-Tests laufen durch alle hindurch.
+
+## Zweite Falle: 100 % heißt nicht korrekt
+
+Die Testabdeckung misst, was **ausgeführt** wird, niemals, was **geprüft** wird. Hier ist ein Test, der jede Methode der Spiel-Engine in allen Fällen aufruft, ohne ein einziges `expect`:
+
+```ts
+it('appelle tout', () => {
+	const moteur = new MoteurService();
+	moteur.verifierVictoire([joueur('a', 'loup-garou', false), joueur('b', 'villageois')]);
+	moteur.verifierVictoire([joueur('a', 'loup-garou'), joueur('b', 'villageois')]);
+	// … und so weiter für jede Methode
+});
+```
+
+Er kann nie scheitern, außer der Code stürzt ab. Mach jetzt die Siegregel der Werwölfe kaputt (aus `>=` wird `>`, wie in Abschnitt a): Die Tests bleiben **grün**, und der Bericht meldet 100 % abgedeckte Zeilen für `moteur.service.ts`. Der Bug ist durchgerutscht, mit einem hervorragenden Ergebnis.
+
+Die echten Tests aus Abschnitt a scheitern dagegen, denn sie **vergleichen** das Ergebnis mit einem erwarteten Wert. Merk dir die Regel: Die Testabdeckung hilft dir, Code zu finden, den **niemand testet**; über die Qualität der Tests, die ihn berühren, sagt sie nichts. Ein Schwellenwert von 80 %, der dich dazu bringt, schlechte Tests zu schreiben, um ihn zu erreichen, ist schlimmer als gar keiner.
+
+<Exercices partie={6} de={15} a={16}>
+
+<Exercice numero="6.15" titre="Messen, dann alle Dateien mitzählen">
+Starte `npm run test:cov` in deinem Marktplatz und notiere den Prozentwert bei `All files`. Füge dann `coverage.include` hinzu (mit den `exclude`-Einträgen aus diesem Abschnitt) und starte erneut: Was wird aus der Zahl, und welche Dateien stehen jetzt bei 0 %? Such dir eine aus, schreibe die fehlenden Tests und prüfe, dass ihre nicht abgedeckten Zeilen aus der Tabelle verschwinden.
+</Exercice>
+
+<Exercice numero="6.16" titre="Ein Test, der nichts schützt">
+Schreibe einen Test für `calculerTotal`, der die Methode in allen Fällen aufruft, ohne `expect`. Prüfe, dass er 100 % der Zeilen abdeckt. Mach dann den Rabatt kaputt (aus 0,2 wird 0,9): Der faule Test bleibt grün. Starte deine echten Tests (Übungen 6.1 bis 6.4): Wie viele scheitern? Stelle den Code wieder her, setze dann einen Schwellenwert `lines` auf den Prozentwert, den du erreicht hast (abgerundet), und sieh dir die Fehlermeldung an, indem du ihn vorübergehend auf 100 stellst.
+</Exercice>
+
+</Exercices>

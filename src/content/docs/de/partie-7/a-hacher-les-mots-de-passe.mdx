@@ -1,0 +1,137 @@
+---
+title: "a · Passwörter hashen"
+description: "Nie ein Passwort speichern: nur seinen Hash, berechnet mit argon2."
+projet: loup-garou
+duree: 45
+prerequis: "Teil 6 abgeschlossen (vor allem die Abschnitte a und b)."
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Damit sich ein Spieler wieder anmelden kann, muss dein Server sein Passwort prüfen können. Die Lösung, die einem zuerst einfällt (es in der Datenbank speichern und vergleichen), ist die schlechteste: An dem Tag, an dem die Datenbank nach außen gelangt (ein schlecht geschütztes Backup, eine Sicherheitslücke, ein unehrlicher Mitarbeiter), sind **alle** Passwörter lesbar. Und weil viele Menschen überall dasselbe verwenden, reicht der Schaden weit über deine Anwendung hinaus.
+
+Man speichert deshalb nie das Passwort, sondern seinen **Hash**: das Ergebnis einer **Hashfunktion**, die jede beliebige Eingabe in eine Zeichenkette fester Länge umwandelt und nur in eine Richtung funktioniert. Aus dem Hash lässt sich das Passwort nicht zurückgewinnen. Man kann nur bei der Anmeldung hashen, was der Spieler eintippt, und die beiden Hashes vergleichen.
+
+Verwechsle Hashen nicht mit **Verschlüsseln**: Ein verschlüsselter Text lässt sich mit dem richtigen Schlüssel entschlüsseln, ein Hash lässt sich nicht „enthashen“.
+
+## Ein Hash speziell für Passwörter
+
+Nicht jede Hashfunktion eignet sich. Solche, mit denen man die Integrität einer Datei prüft (zum Beispiel SHA-256), sind darauf ausgelegt, **schnell** zu sein, und genau das wünscht sich ein Angreifer: Mit einer gestohlenen Datenbank kann er Millionen Passwörter pro Sekunde ausprobieren. Eine **Passwort**-Hashfunktion ist absichtlich langsam und speicherhungrig. Außerdem fügt sie jedem Passwort ein zufälliges **Salt** („Salz“) hinzu, damit zwei Konten mit demselben Passwort nicht denselben Hash haben.
+
+Heute wird **argon2** empfohlen (in der Variante `argon2id`):
+
+```bash
+npm install argon2
+```
+
+:::note[Eine Warnung von npm]
+Bei der Installation zeigt npm eventuell eine Warnung zu den Installationsskripten von `argon2` an (`allow-scripts`). Das Paket funktioniert trotzdem, wie das folgende Skript zeigt.
+:::
+
+Probiere es in einer einzelnen Datei außerhalb deines Projekts aus:
+
+```js title="hachage.mjs"
+import argon2 from 'argon2';
+
+const h1 = await argon2.hash('MotDePasse!42');
+const h2 = await argon2.hash('MotDePasse!42');
+
+console.log(h1);
+console.log(h1 === h2);
+console.log(await argon2.verify(h1, 'MotDePasse!42'));
+console.log(await argon2.verify(h1, 'autre'));
+```
+
+```text
+$argon2id$v=19$m=65536,p=4,t=3$/QW9H+KJ3RF7ugyyvcPYrA$3Av2QFyS8OeN9Ay2OagG7O2NEMtGGGpXfxgF9XrjvHI
+false
+true
+false
+```
+
+- **Dasselbe** Passwort, zweimal gehasht, ergibt **zwei verschiedene Hashes** (`false`): Das liegt am zufälligen Salt.
+- `verify(empreinte, motDePasse)` (Hash, Passwort) gibt `true` oder `false` zurück. Du musst das Salt nicht getrennt aufbewahren: Es ist Teil des Hashes.
+- Der Hash ist eine einzige Zeichenkette, die alles Nötige enthält: `argon2id` (die Variante), `m=65536` (der verwendete Speicher in Kilobyte, also 64 MB), `t=3` (die Anzahl der Durchläufe), `p=4` (die Parallelität), dann das Salt und schließlich der eigentliche Hash. Weil die Parameter in der Zeichenkette stehen, kannst du sie später verschärfen, ohne dass die alten Hashes ungültig werden.
+- Das Hashen dauert rund dreißig Millisekunden: unsichtbar für einen Spieler, der sich anmeldet, aber enorm teuer für jemanden, der Millionen Passwörter ausprobieren will.
+
+`bcrypt` ist die andere gängige Wahl, älter und nach demselben Prinzip. Es hat eine Grenze, die du kennen solltest: Es **ignoriert alles, was über 72 Byte hinausgeht**. Zwei Passwörter, die sich erst nach dem 72. Zeichen unterscheiden, ergeben denselben Hash. Wir haben es überprüft: Ein Passwort aus 72 Zeichen, gefolgt von `DIFFERENT`, wird anstelle des ursprünglichen Passworts akzeptiert. Argon2 hat diesen Fehler nicht.
+
+## In der Entity
+
+Der Hash kommt in eine Spalte der Entity `Utilisateur` („Benutzer“) aus Teil 5, die außerdem eine Rolle bekommt:
+
+```ts title="src/utilisateurs/utilisateur.entity.ts" {10,13}
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+export type Role = 'joueur' | 'admin';
+
+@Entity('utilisateurs')
+export class Utilisateur {
+	@PrimaryGeneratedColumn()
+	id: number;
+
+	@Column({ unique: true })
+	pseudo: string;
+
+	@Column({ select: false })
+	motDePasseHache: string;
+
+	@Column({ type: 'varchar', default: 'joueur' })
+	role: Role;
+}
+```
+
+- `unique: true` (Zeile 10): Zwei Konten können nicht denselben Spitznamen haben. Das garantiert die Datenbank, nicht dein Code. Darauf kommen wir in Abschnitt b zurück.
+- `select: false` (Zeile 13): Standardmäßig **lädt TypeORM diese Spalte nicht**. Ein `find()` oder `findOneBy()` gibt den Benutzer ohne seinen Hash zurück, der also nicht versehentlich in einer JSON-Antwort landen kann. Um ihn zu lesen, muss man ihn ausdrücklich anfordern, und das tun wir nur bei der Anmeldung.
+- `type: 'varchar'` bei der Rolle: TypeORM kann aus einem TypeScript-Union-Typ wie `Role` keinen Spaltentyp ableiten und verweigert den Start mit `Data type "Object" in "Utilisateur.role" is not supported by "postgres" database`. Also sagen wir ihm, dass es Text ist.
+
+Der Service bietet eine Methode, die den Hash **anfordert**, und eine, die es nicht tut:
+
+```ts title="src/utilisateurs/utilisateurs.service.ts" {14-19}
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Utilisateur } from './utilisateur.entity.js';
+
+@Injectable()
+export class UtilisateursService {
+	constructor(@InjectRepository(Utilisateur) private readonly utilisateurs: Repository<Utilisateur>) {}
+
+	creer(pseudo: string, motDePasseHache: string) {
+		return this.utilisateurs.save(this.utilisateurs.create({ pseudo, motDePasseHache }));
+	}
+
+	trouverAvecMotDePasse(pseudo: string) {
+		return this.utilisateurs.findOne({
+			where: { pseudo },
+			select: { id: true, pseudo: true, role: true, motDePasseHache: true },
+		});
+	}
+
+	trouverParId(id: number) {
+		return this.utilisateurs.findOneBy({ id });
+	}
+}
+```
+
+Einer Tabelle, die schon Zeilen enthält, eine Spalte hinzuzufügen, erfordert Vorsicht (Teil 5, Abschnitt d). Deine Tabelle `utilisateurs` enthält vielleicht welche: Eine Pflichtspalte wie `motDePasseHache` („gehashtes Passwort“) lässt die Migration mit `column "motDePasseHache" of relation "utilisateurs" contains null values` scheitern, weil es für die alten Zeilen kein Passwort gibt, das man dort eintragen könnte. In der Entwicklung leerst du die Tabelle am einfachsten mit deinem Skript für Testdaten. Im Produktivbetrieb müsste man die Spalte zuerst als optional hinzufügen, die Zeilen füllen und sie erst dann zur Pflicht machen.
+
+<Exercices partie={7} de={1} a={3}>
+
+<Exercice numero="7.1" titre="Zweimal hashen">
+Installiere `argon2` und schreibe das Skript `hachage.mjs` aus diesem Abschnitt. Prüfe, dass zwei Hashes desselben Passworts verschieden sind und dass `verify` erst mit `true`, dann mit `false` antwortet. Ändere danach ein einziges Zeichen des Hashes: Was gibt `verify` zurück? Und wenn du ihm `'pas-un-hachage'` („kein Hash“) übergibst? Notiere auch, wie lange ein Hash im Durchschnitt dauert.
+</Exercice>
+
+<Exercice numero="7.2" titre="Konten für den Marktplatz">
+Lege die Entity `Compte` („Konto“) an: `id`, `email` (eindeutig), `motDePasseHache` mit `select: false` und `role` mit den Werten `acheteur` („Käufer“, Standardwert), `vendeur` („Verkäufer“) und `admin`, als `type: 'varchar'`. Generiere die Migration und führe sie aus (Teil 5, Abschnitt d). Prüfe mit `\d comptes`, dass die Spalte existiert, und dass ein `find()` des Repositorys den Hash nicht zurückgibt.
+</Exercice>
+
+<Exercice numero="7.3" titre="Das Hashing verschärfen">
+Hashe ein Passwort mit `argon2.hash('x', { memoryCost: 2 ** 17, timeCost: 4 })` und vergleiche den Hash, seine Parameter und seine Rechenzeit mit denen der Standardeinstellung. Prüfe, dass `verify` einen alten Hash weiterhin akzeptiert, und sieh dir dann an, was `argon2.needsRehash(ancienneEmpreinte, { memoryCost: 2 ** 17, timeCost: 4 })` zurückgibt (`ancienneEmpreinte` ist der alte Hash): Wozu wäre das bei der nächsten Anmeldung eines Spielers nützlich?
+</Exercice>
+
+</Exercices>

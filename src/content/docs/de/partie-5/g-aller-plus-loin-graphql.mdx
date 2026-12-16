@@ -1,0 +1,190 @@
+---
+title: "g · Zum Vertiefen: GraphQL"
+description: "Eine andere Art, deine API anzubieten: eine einzige URL und ein Client, der die Felder auswählt."
+duree: 60
+prerequis: "Abschnitt c (Relationen). Bonusabschnitt, für den weiteren Kurs nicht nötig."
+exercices: 3
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Bei REST gibt jede Route eine Antwort mit fester Form zurück: `GET /api/villages/1` liefert immer dieselben Felder, ob der Client sie braucht oder nicht, und für die Teilnahmen eines Dorfs ist manchmal eine zweite Anfrage nötig. **GraphQL** dreht die Logik um: Es gibt nur **eine einzige URL**, und der Client beschreibt in seiner Anfrage **genau die Felder**, die er haben will. Dieser Abschnitt stellt dem Werwolf-Spiel aus Abschnitt c eine GraphQL-API zur Seite, neben der REST-API.
+
+```bash
+npm install @nestjs/graphql @nestjs/apollo @apollo/server graphql @as-integrations/express5
+```
+
+`@as-integrations/express5` verbindet Apollo (den GraphQL-Server) mit Express, auf dem NestJS läuft. Ohne das Paket weigert sich der Server zu starten und sagt dir, dass es fehlt. Wir aktivieren das Modul in `AppModule`, und zwar im Modus **code-first**: Du schreibst Klassen, und NestJS **leitet** daraus das GraphQL-Schema **ab**.
+
+```ts title="src/app.module.ts" {1,2,7}
+import { GraphQLModule } from '@nestjs/graphql';
+import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
+
+@Module({
+	imports: [
+		// … ConfigModule, TypeOrmModule und deine anderen Module
+		GraphQLModule.forRoot<ApolloDriverConfig>({ driver: ApolloDriver, autoSchemaFile: true }),
+	],
+})
+export class AppModule {}
+```
+
+## Beschreiben, was man anfragen kann
+
+Die Typen des Schemas sind dekorierte Klassen – wieder das Prinzip aus Teil 1. `@ObjectType` deklariert einen Typ, `@Field` jedes seiner Felder:
+
+```ts title="src/graphql/village.type.ts"
+import { Field, ID, ObjectType } from '@nestjs/graphql';
+
+@ObjectType('Utilisateur')
+export class UtilisateurType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	pseudo: string;
+}
+
+@ObjectType('Participation')
+export class ParticipationType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	role: string;
+
+	@Field()
+	vivant: boolean;
+
+	@Field(() => UtilisateurType)
+	utilisateur: UtilisateurType;
+}
+
+@ObjectType('Village')
+export class VillageType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	nom: string;
+
+	@Field(() => [ParticipationType])
+	participations: ParticipationType[];
+}
+```
+
+Diese Klassen beschreiben die **Form der API**, nicht die Tabellen: Es sind eigene Typen, getrennt von den Entities von TypeORM, auch wenn sie ihnen ähneln. Für das, was ein Client **senden** darf, schreibst du einen `@InputType` – und die Decorators von `class-validator` aus Teil 4 funktionieren darin:
+
+```ts title="src/graphql/creer-village.input.ts"
+import { Field, InputType } from '@nestjs/graphql';
+import { IsNotEmpty, IsString } from 'class-validator';
+
+@InputType()
+export class CreerVillageInput {
+	@Field()
+	@IsString()
+	@IsNotEmpty()
+	nom: string;
+}
+```
+
+## Der Resolver
+
+Ein **Resolver** ist das GraphQL-Gegenstück zu einem Controller: Seine Methoden beantworten die Fragen des Clients. Er bekommt seine Abhängigkeiten über den Konstruktor, wie jeder Provider, und verwendet den Service aus Abschnitt c unverändert wieder – die Fachlogik bleibt gleich:
+
+```ts title="src/graphql/villages.resolver.ts" {7,11,12,16,17}
+import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
+import { ParseIntPipe } from '@nestjs/common';
+import { VillagesService } from '../villages/villages.service.js';
+import { VillageType } from './village.type.js';
+import { CreerVillageInput } from './creer-village.input.js';
+
+@Resolver(() => VillageType)
+export class VillagesResolver {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Query(() => VillageType)
+	village(@Args('id', { type: () => ID }, ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Mutation(() => VillageType)
+	async creerVillage(@Args('entree') entree: CreerVillageInput) {
+		const village = await this.villagesService.creer(entree.nom);
+		return { ...village, participations: [] };
+	}
+}
+```
+
+Eine `@Query` **liest**, eine `@Mutation` **verändert**: So unterscheidet GraphQL, was bei REST `GET` und `POST`/`PATCH`/`DELETE` sind. `@Args` ersetzt `@Param` und `@Body` und akzeptiert dieselben Pipes – `ParseIntPipe` ist wieder da. Das `participations: []` der Mutation steht dort, weil `participations` in `VillageType` ein Pflichtfeld ist, `creer` aber keine Relation lädt.
+
+Der Resolver wird wie ein Provider in einem Modul deklariert. Dieses Modul importiert `VillagesModule`, das also `VillagesService` **exportieren** muss:
+
+```ts title="src/graphql/graphql-api.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [VillagesResolver],
+})
+export class GraphqlApiModule {}
+```
+
+## Die API abfragen
+
+Öffne `http://localhost:3000/graphql` in einem Browser: Auf einer Seite zum Ausprobieren (GraphiQL) kannst du Anfragen schreiben und abschicken. Mit `curl` ist eine Anfrage ein `POST`, dessen JSON-Body den Schlüssel `query` enthält:
+
+```bash
+curl localhost:3000/graphql -H 'Content-Type: application/json' \
+  -d '{"query":"{ village(id: 1) { nom participations { role utilisateur { pseudo } } } }"}'
+```
+
+```json
+{"data":{"village":{"nom":"Lune Rousse","participations":[{"role":"loup-garou","utilisateur":{"pseudo":"LouveGrise"}}, …]}}}
+```
+
+Der Client hat den Namen des Dorfs, die Rolle jeder Teilnahme und den Spitznamen jedes Spielers angefragt: Er hat **genau** das bekommen, nicht mehr. Mit `{ village(id: 1) { nom } }` hätte er nur `{"data":{"village":{"nom":"Lune Rousse"}}}` erhalten. Es ist derselbe Resolver und dieselbe Datenbank: Nur die Anfrage ist anders.
+
+Eine Mutation schreibst du mit dem Schlüsselwort `mutation` und ihren Argumenten in Klammern:
+
+```graphql
+mutation {
+  creerVillage(entree: { nom: "Bois-Dormant" }) { id nom }
+}
+```
+
+## Fehler
+
+Das Schema ist **typisiert**, und der Server setzt es durch. Fragst du ein Feld an, das es nicht gibt, enthält die Antwort `Cannot query field "salaire" on type "Village".` Schickst du ein leeres `nom`, lehnt die `ValidationPipe` aus Teil 4 – die du global aktiviert hast – die Anfrage ab: Der Fehler trägt den Code `BAD_REQUEST`. Einen HTTP-Status gibt es bei diesen Fehlern nicht auszuwerten: Sie stehen in einem Array `errors` im Body der Antwort.
+
+Eine Falle: Sind `whitelist` und `forbidNonWhitelisted` aktiv, **muss jedes Feld eines `@InputType` mindestens einen Decorator von `class-validator` tragen**. Ein Feld, das nur `@Field()` hat, gilt als überzählig, und die ganze Anfrage scheitert mit einer `Bad Request Exception`. Bei einem optionalen Feld genügt `@IsOptional()`.
+
+## REST oder GraphQL?
+
+| | REST | GraphQL |
+|---|---|---|
+| Einstiegspunkte | eine URL pro Ressource (`GET /api/villages/1`) | eine einzige (`/graphql`) |
+| Die Form der Antwort | vom Server für jede Route festgelegt | vom Client Feld für Feld gewählt |
+| Lesen oder verändern | das HTTP-Verb (`GET`, `POST`, `DELETE`…) | `query` oder `mutation` |
+| Fehler | der HTTP-Code (`404`, `409`…) | ein Array `errors` in der Antwort |
+| Die API beschreiben | musst du dokumentieren (Swagger, Teil 9) | ein typisiertes Schema, im Browser erkundbar |
+
+GraphQL glänzt, wenn mehrere Clients – eine Website, eine mobile App – nicht dieselben Felder brauchen. REST ist für den Einstieg einfacher, und dabei bleibt auch der restliche Kurs.
+
+<Exercices partie={5} de={22} a={24}>
+
+<Exercice numero="5.22" titre="Eine GraphQL-API für den Marktplatz">
+Installiere die Pakete, aktiviere `GraphQLModule` im Modus code-first und schreibe die Typen `Vendeur` und `Produit` (`@ObjectType`). Füge einen Resolver mit einer Query `vendeurs` hinzu, die alle Verkäufer zurückgibt, und verwende dafür deinen TypeORM-Service wieder. Frage sie mit `curl` ab und öffne dann GraphiQL im Browser.
+</Exercice>
+
+<Exercice numero="5.23" titre="Felder auswählen">
+Füge eine Query `vendeur(id)` mit `ParseIntPipe` hinzu, die einen Verkäufer und seine Produkte zurückgibt (die Relation lädt dein Service, Abschnitt c). Vergleiche die Antworten, wenn du nur `nom` anfragst und dann `nom` und die Produkte. Frage ein Feld an, das es nicht gibt, und notiere die Fehlermeldung.
+</Exercice>
+
+<Exercice numero="5.24" titre="Eine validierte Mutation">
+Füge eine Mutation `creerVendeur(entree)` hinzu, mit einem `@InputType`, dessen `nom` validiert wird (`@IsString() @IsNotEmpty()`). Prüfe, dass ein gültiger Name den Verkäufer erstellt und ein leerer Name mit dem Code `BAD_REQUEST` abgelehnt wird. Füge dem `@InputType` ein zweites, optionales Feld ohne Decorator von `class-validator` hinzu: Stelle fest, dass es scheitert, und behebe es dann mit `@IsOptional()`.
+</Exercice>
+
+</Exercices>

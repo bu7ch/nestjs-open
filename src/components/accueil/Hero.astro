@@ -3,6 +3,7 @@
 // Titre, sous-titre et boutons viennent du frontmatter `hero` de index.mdx ;
 // la ligne de prérequis et la légende du panneau viennent des traductions.
 import PanneauApi from './PanneauApi.astro';
+import { codeDe, prefixeDe } from '../../langues.mjs';
 import { avecBase } from '../../base.ts';
 
 const { data } = Astro.locals.starlightRoute.entry;
@@ -11,6 +12,10 @@ const t = Astro.locals.t;
 // Gabarit complété côté client si une page de leçon a déjà été visitée (voir le script
 // plus bas) : __CONTEXTE__ devient « Partie 7 · c Protéger les routes ».
 const gabaritReprise = t('accueil.reprendre', { contexte: '__CONTEXTE__', interpolation: { escapeValue: false } });
+// Page lue dans une autre langue : son titre mémorisé n'est pas traduit, on affiche
+// « Partie 7, section c » et on mène à la même page dans la langue de l'accueil.
+const racine = avecBase(`${prefixeDe(codeDe(Astro.currentLocale))}/`);
+const gabaritContexte = t('lecon.contexte', { n: '__N__', lettre: '__LETTRE__' });
 ---
 
 <div class="accueil-hero not-content">
@@ -26,6 +31,8 @@ const gabaritReprise = t('accueil.reprendre', { contexte: '__CONTEXTE__', interp
 							class:list={['action', variant === 'minimal' ? 'secondaire' : 'principale']}
 							id={i === 0 && variant !== 'minimal' ? 'nj-cta-principale' : undefined}
 							data-gabarit-reprise={i === 0 && variant !== 'minimal' ? gabaritReprise : undefined}
+							data-gabarit-contexte={gabaritContexte}
+							data-racine={racine}
 						>
 							{text}
 						</a>
@@ -45,8 +52,14 @@ const gabaritReprise = t('accueil.reprendre', { contexte: '__CONTEXTE__', interp
 	const gabarit = cta?.dataset.gabaritReprise;
 	const derniere = gabarit ? derniereVue() : null;
 	if (cta instanceof HTMLAnchorElement && gabarit && derniere) {
-		cta.href = derniere.href;
-		cta.textContent = gabarit.replace('__CONTEXTE__', derniere.libelle);
+		const { racine = '', gabaritContexte = '' } = cta.dataset;
+		const page = /partie-(\d+)\/([a-z])-.*$/.exec(derniere.href);
+		const memeLangue = !page || derniere.href === racine + page[0];
+		cta.href = memeLangue ? derniere.href : racine + page[0];
+		const contexte = memeLangue
+			? derniere.libelle
+			: gabaritContexte.replace('__N__', page[1] ?? '').replace('__LETTRE__', page[2] ?? '');
+		cta.textContent = gabarit.replace('__CONTEXTE__', contexte);
 	}
 </script>
 

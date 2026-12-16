@@ -1,0 +1,192 @@
+---
+title: "e · 일관된 에러와 고정된 계약"
+description: "필드별로 활용할 수 있는 검증 에러를 문서화하고, API의 모든 변경을 드러내는 기준 파일을 만들어요."
+projet: loup-garou
+duree: 50
+prerequis: "섹션 a(문서화), 그리고 파트 8, 섹션 e(전역 예외 필터)."
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+깔끔한 API는 성공 응답만큼이나 에러 응답에서도 드러나요. 파트 8에서 **모든** 에러의 형식을 통일했어요.
+
+```json
+{ "statusCode": 404, "message": "Village 9999 introuvable", "chemin": "/api/villages/9999", "horodatage": "…", "requeteId": "abc-1" }
+```
+
+아직 두 가지가 부족해요. 검증에 실패하면 `message`는 영어 문장의 배열이에요(`"limite must not be greater than 100"`). 프런트엔드의 폼은 **어떤 필드**를 빨갛게 표시해야 할지 알 수 없어요. 그리고 이 모든 것이 문서에 없어서, 클라이언트는 어떤 에러를 예상해야 할지 몰라요.
+
+## 어떤 필드가 문제인지 알려 주기
+
+`ValidationPipe`에는 에러 목록으로 예외를 만드는 함수 `exceptionFactory`를 넘길 수 있어요. 파트 8의 단순한 배열은 (아무것도 망가뜨리지 않도록) 그대로 두고, **필드별** 세부 정보를 추가해요.
+
+```ts title="src/commun/erreurs.ts"
+export function erreursDeValidation(erreurs: ValidationError[]) {
+	const champs = erreurs.map((e) => ({ champ: e.property, erreurs: Object.values(e.constraints ?? {}) }));
+	return new BadRequestException({ message: champs.flatMap((c) => c.erreurs), champs });
+}
+```
+
+```ts title="src/configurer-app.ts" {2}
+app.useGlobalPipes(new ValidationPipe({
+	whitelist: true, forbidNonWhitelisted: true, exceptionFactory: erreursDeValidation,
+}));
+```
+
+파트 8의 필터는 `message`만 복사해요. 예외에 `champs`(필드 목록)가 있으면 함께 전달하도록 고쳐야 해요.
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {6,9,10}
+export interface ErreurDeChamp {
+	champ: string;
+	erreurs: string[];
+}
+
+private decrire(exception: unknown): { statut: number; message: string | string[]; champs?: ErreurDeChamp[] } {
+	if (exception instanceof HttpException) {
+		const corps = exception.getResponse();
+		const objet = typeof corps === 'string' ? { message: corps } : (corps as { message?: string | string[]; champs?: ErreurDeChamp[] });
+		return { statut: exception.getStatus(), message: objet.message ?? exception.message, champs: objet.champs };
+	}
+	// … 데이터베이스 에러와 예상치 못한 에러, 바뀐 것 없음
+}
+```
+
+그리고 `catch`에서는 `champs`가 **있을 때만** 응답에 추가해요.
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {3}
+reponse.status(statut).json({
+	statusCode: statut, message, chemin: requete.originalUrl, horodatage: new Date().toISOString(), requeteId: requete.requeteId,
+	...(champs && { champs }),
+});
+```
+
+이제 `?limite=500&page=0` 요청은 이런 응답을 받아요.
+
+```json
+{
+  "statusCode": 400,
+  "message": ["page must not be less than 1", "limite must not be greater than 100"],
+  "champs": [
+    { "champ": "page", "erreurs": ["page must not be less than 1"] },
+    { "champ": "limite", "erreurs": ["limite must not be greater than 100"] }
+  ],
+  "chemin": "/v2/api/villages?limite=500&page=0",
+  "horodatage": "…",
+  "requeteId": "abc-1"
+}
+```
+
+검증 에러가 아니면(`404`, `401`) `champs` 필드가 **없어요**. 그래서 `404`의 본문을 정확히 비교하는 파트 8의 테스트는 계속 통과해요. 예상하지 않은 매개변수에도 활용할 수 있는 세부 정보가 나와요. `?colonne=x`는 `{ champ: 'colonne', erreurs: ['property colonne should not exist'] }`(`champ`은 '필드', `erreurs`는 '에러 목록')를 반환해요.
+
+다른 형식을 쓸 수도 있어요. 자체 필드 이름을 정해 둔 `application/problem+json`(RFC 9457)이라는 표준이 있거든요. 직접 만든 형식은 파트 8부터 써 왔다는 장점이 있어요. 중요한 것은 어디서나 형식이 **하나뿐**이어야 한다는 점이에요.
+
+## 에러 문서화하기
+
+에러 응답을 위한 스키마 하나와, 라우트가 반환할 수 있는 상태 코드에 맞춰 그 스키마를 연결하는 데코레이터를 만들어요.
+
+```ts title="src/commun/erreurs.ts"
+export class ErreurDto {
+	@ApiProperty({ example: 404 }) statusCode: number;
+	@ApiProperty({ oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], example: 'Village 9 introuvable' })
+	message: string | string[];
+	@ApiProperty({ example: '/api/villages/9' }) chemin: string;
+	@ApiProperty({ type: String, format: 'date-time' }) horodatage: string;
+	@ApiPropertyOptional({ description: 'Identifiant à communiquer pour retrouver l\'erreur dans les journaux' }) requeteId?: string;
+	@ApiPropertyOptional({ type: [ErreurDeChampDto], description: 'Présent pour les erreurs de validation : une entrée par champ' }) champs?: ErreurDeChampDto[];
+}
+
+const DESCRIPTIONS: Record<number, string> = {
+	400: 'Requête invalide (paramètre ou corps refusé)',
+	401: 'Jeton manquant, invalide ou expiré',
+	403: 'Action interdite',
+	404: 'Ressource introuvable',
+	409: 'Conflit avec l\'état actuel (doublon, ressource liée)',
+};
+
+export const ApiErreurs = (...statuts: number[]) =>
+	applyDecorators(
+		ApiExtraModels(ErreurDto),
+		...statuts.map((status) => ApiResponse({ status, description: DESCRIPTIONS[status], schema: { $ref: getSchemaPath(ErreurDto) } })),
+	);
+```
+
+(`ErreurDeChampDto`(필드 에러 DTO)는 같은 파일에 있는 작은 클래스 `{ champ, erreurs }`예요.) `message`는 `oneOf`로 문서화해요. 대부분의 에러에서는 문자열이고 검증 에러에서는 배열이기 때문이에요. 라우트에는 이렇게 써요.
+
+```ts
+@Get(':id')
+@ApiOperation({ summary: 'Détail d\'un village' })
+@ApiOkResponse({ type: VillageReponseDto })
+@ApiErreurs(400, 401, 404)
+trouver(@Param('id', ParseIntPipe) id: number) { /* … */ }
+```
+
+상태 코드는 **실제로** 나올 수 있을 때만 적으세요. 여기서 `400`은 `ParseIntPipe`가 숫자가 아닌 `id`를 거부하기 때문에, `401`은 전역 가드 때문에, `404`는 서비스가 던지기 때문에 적었어요.
+
+## 테스트
+
+```ts title="test/erreurs.e2e-spec.ts"
+it('validation : message à plat ET détail par champ', async () => {
+	const r = await http().get('/v2/api/villages?limite=500&page=0').set('Authorization', entete).set('X-Request-Id', 'abc-1').expect(400);
+	expect(r.body).toMatchObject({ statusCode: 400, requeteId: 'abc-1' });
+	expect(r.body.champs).toEqual(expect.arrayContaining([
+		{ champ: 'page', erreurs: ['page must not be less than 1'] },
+		{ champ: 'limite', erreurs: ['limite must not be greater than 100'] },
+	]));
+});
+
+it('paramètre inconnu : rejeté avec le nom du champ', async () => {
+	const r = await http().get('/v2/api/villages?tri=nom&colonne=x').set('Authorization', entete).expect(400);
+	expect(r.body.champs).toEqual([{ champ: 'colonne', erreurs: ['property colonne should not exist'] }]);
+});
+
+it('un 404 n\'a pas de champs', async () => {
+	const r = await http().get('/api/villages/9999').set('Authorization', entete).expect(404);
+	expect(r.body.champs).toBeUndefined();
+});
+
+it('la documentation annonce ces erreurs', () => {
+	const reponses = document.paths['/api/villages/{id}']?.get?.responses as Record<string, unknown>;
+	expect(Object.keys(reponses)).toEqual(expect.arrayContaining(['200', '400', '401', '404']));
+	expect(document.components?.schemas).toHaveProperty('ErreurDto');
+});
+```
+
+## 계약 고정하기
+
+이제 생성된 문서가 있어요. 하지만 위험이 하나 남았어요. 누군가 필드 이름을 바꾸거나 매개변수를 없애면, 어느 날 클라이언트가 망가질 때까지 **아무도 모르는 사이에 문서가 바뀌어요**. 대비책은 문서 전체를 기준 파일에 저장해 두고, 달라지는 순간 테스트가 실패하게 하는 거예요.
+
+```ts title="test/swagger.e2e-spec.ts"
+it('le contrat est figé dans un fichier : toute modification de l\'API doit y être visible', async () => {
+	await expect(JSON.stringify(document, null, 2)).toMatchFileSnapshot('./openapi.snapshot.json');
+});
+```
+
+처음 실행하면 `test/openapi.snapshot.json`이 만들어지고(우리 API는 12KB), 이 파일을 커밋해요. 그다음부터는 실행할 때마다 비교해요. 시험해 보니 `VillageReponseDto`에서 `id`를 `identifiant`(식별자)로 바꾸자 이 테스트가 실패했고(`Snapshot … mismatched`), `id`로 되돌리자 다시 통과했어요. **의도한** 변경이라면 `-u`를 붙여 테스트를 다시 실행해요. 그러면 파일을 다시 써요.
+
+```bash
+npx vitest run --config vitest.config.e2e.ts -u
+```
+
+진짜 이점은 코드 리뷰에 있어요. 이제 API 변경은 풀 리퀘스트의 diff에 `openapi.snapshot.json`의 수정으로 또렷하게 나타나요. 사라지는 필드, 바뀌는 상태 코드, 필수가 되는 매개변수가 모두 보여요. 리뷰어는 코드를 읽으며 추측할 필요가 없어요. 그리고 **바로 이때 "이것은 기존 클라이언트를 망가뜨리는 변경인가요?"라고 물어봐야 해요**(섹션 b의 표). 즉 "새 버전이 필요한가요?"라는 질문이에요.
+
+이 방법이 통하려면 조건이 하나 있어요. 테스트에서 만든 문서와 실행할 때 만든 문서가 **같아야** 해요. CLI 플러그인 대신 직접 작성한 `@ApiProperty`를 선택한 이유예요(섹션 a). Vitest에서는 플러그인이 실행되지 않아서, 기준 파일에 빈 스키마가 적히게 돼요.
+
+<Exercices partie={9} de={13} a={15}>
+
+<Exercice numero="9.13" titre="필드별 세부 정보">
+`ValidationPipe`에 `exceptionFactory`를 추가하고 필터가 `champs`를 전달하게 하세요. 테스트를 작성하세요. 요청 하나에 잘못된 필드가 두 개 있으면 `champs`에 항목이 두 개 나오고, 모르는 매개변수의 이름이 `champs`에 나오고, `404`에는 `champs`가 없어야 해요. 파트 8의 테스트(연습 문제 8.14)가 여전히 통과하는지 확인하세요. `400` 에러의 키를 정확히 비교하는 테스트가 있다면 조건을 느슨하게 바꾸세요. 이제 거기에 `champs`가 들어가니까요.
+</Exercice>
+
+<Exercice numero="9.14" titre="에러 문서화하기">
+마켓플레이스에 `ErreurDto`(에러 DTO)와 `ApiErreurs`(API 에러)를 작성하고, 라우트 세 개에 적용하세요. 실제로 나올 수 있는 상태 코드만 적어요. 문서에 대한 테스트를 작성하세요. 예상한 상태 코드가 있고, `ErreurDto`가 `components.schemas`에 있어야 해요. 데코레이터에서 `ApiExtraModels`를 빼고 `/docs-json`에서 스키마가 어떻게 되는지 적으세요.
+</Exercice>
+
+<Exercice numero="9.15" titre="계약 고정하기">
+마켓플레이스 문서에 `toMatchFileSnapshot` 테스트를 추가하고 파일을 커밋하세요. 응답 DTO의 필드 이름을 하나 바꾸세요. 테스트가 실패해야 해요. `-u`로 다시 실행하고 파일의 diff를 읽은 다음, 기존 클라이언트를 망가뜨리는 변경인지, 그렇다면 어떻게 할지(섹션 b) 한 문장으로 적으세요.
+</Exercice>
+
+</Exercices>

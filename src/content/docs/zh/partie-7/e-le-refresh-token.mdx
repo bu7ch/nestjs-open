@@ -1,0 +1,189 @@
+---
+title: "e · Refresh token"
+description: "一个有效期很短的访问令牌，再加上第二个可续期、可撤销的令牌，用来获取新令牌。"
+projet: loup-garou
+duree: 70
+prerequis: "d 节（角色与归属）。"
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+b 节的令牌有效期为 15 分钟，在此之前无法作废。这么短的有效期是有意为之：如果有人偷走它，也用不了多久。但这带来了使用上的问题：难道要让玩家每 15 分钟重新输入一次密码吗？延长有效期固然方便了，安全性却毁了。
+
+解决办法是在登录时签发**两个**令牌：
+
+- 一个**访问令牌**（*access token*），有效期短（15 分钟），每次请求都要出示；
+- 一个 **refresh token**（刷新令牌），有效期长（7 天），只用来在访问令牌过期时**换取一对新令牌**。它很少在网络上传输（只在登录和续期时，从不随每次请求发送），而且最重要的是，**服务器会记住它**，以指纹的形式保存，因此可以撤销它。
+
+## 第二个密钥
+
+Refresh token 和另一个令牌一样也是 JWT，但用**另一个密钥**签名。这样，访问令牌就无法冒充 refresh token，反过来也不行：两者各用各的密钥验证。在 `.env` 中添加 `JWT_REFRESH_SECRET`，并在环境变量校验中设置与 `JWT_SECRET` 相同的长度要求。
+
+Refresh token 的指纹存放在实体中：
+
+```ts title="src/utilisateurs/utilisateur.entity.ts"
+@Column({ type: 'varchar', nullable: true, select: false })
+refreshTokenHache: string | null;
+```
+
+`nullable: true` 有两个用处。一是这一列要添加到已经有数据的表中（回顾第 5 部分 d 节：必填列会让迁移失败）。二是 `null` 恰好可以表示“没有打开的会话”。`type: 'varchar'` 之所以必要，原因和角色那一列相同：TypeORM 猜不出 `string | null` 这种联合类型对应的列类型。服务新增两个方法：
+
+```ts title="src/utilisateurs/utilisateurs.service.ts"
+definirRefreshToken(id: number, hache: string | null) {
+	return this.utilisateurs.update(id, { refreshTokenHache: hache });
+}
+
+trouverAvecRefreshToken(id: number) {
+	return this.utilisateurs.findOne({
+		where: { id },
+		select: { id: true, pseudo: true, role: true, refreshTokenHache: true },
+	});
+}
+```
+
+## 签发、续期、撤销
+
+`AuthService` 还要注入 `ConfigService`（用来读取第二个密钥）。一切都经由一个私有方法完成，它生成这对令牌，并记住 refresh token 的指纹：
+
+```ts title="src/auth/auth.service.ts" {10,16,17,32,35}
+async connecter(dto: ConnexionDto) {
+	// … 验证密码，与 b 节相同
+	return this.emettreJetons(utilisateur);
+}
+
+async rafraichir(refreshToken: string) {
+	const invalide = new UnauthorizedException('Jeton de rafraîchissement invalide');
+	let payload: { sub: number };
+	try {
+		payload = await this.jwt.verifyAsync<{ sub: number }>(refreshToken, { secret: this.config.get<string>('JWT_REFRESH_SECRET') });
+	} catch {
+		throw invalide;
+	}
+
+	const utilisateur = await this.utilisateurs.trouverAvecRefreshToken(payload.sub);
+	if (!utilisateur?.refreshTokenHache || !(await argon2.verify(utilisateur.refreshTokenHache, refreshToken))) {
+		if (utilisateur) await this.utilisateurs.definirRefreshToken(utilisateur.id, null);
+		throw invalide;
+	}
+	return this.emettreJetons(utilisateur);
+}
+
+deconnecter(id: number) {
+	return this.utilisateurs.definirRefreshToken(id, null);
+}
+
+private async emettreJetons(utilisateur: { id: number; pseudo: string; role: Role }) {
+	const [accessToken, refreshToken] = await Promise.all([
+		this.jwt.signAsync({ sub: utilisateur.id, pseudo: utilisateur.pseudo, role: utilisateur.role }),
+		this.jwt.signAsync(
+			{ sub: utilisateur.id },
+			{ secret: this.config.get<string>('JWT_REFRESH_SECRET'), expiresIn: '7d', jwtid: randomUUID() },
+		),
+	]);
+	await this.utilisateurs.definirRefreshToken(utilisateur.id, await argon2.hash(refreshToken));
+	return { accessToken, refreshToken };
+}
+```
+
+- 第 10 行：refresh token 的签名和过期时间用**它自己的**密钥来验证。用另一个密钥签名的访问令牌在这里会被拒绝。
+- 第 16 行：接着，服务器把收到的令牌与自己保存的指纹作比较。如果一个 refresh token 签名正确，却不是该用户**当前的**那个 refresh token，就会被拒绝。
+- 第 17 行：这是**重用检测**。如果已经签发了更新的 refresh token，却有人出示旧的，说明令牌可能被盗了。为谨慎起见，我们清除指纹：这个用户的所有 refresh token 都不再有效，他必须重新登录。
+- 第 32 行：`expiresIn: '7d'` 设定有效期，`jwtid: randomUUID()` 让每个令牌独一无二（见下文）。
+- 第 35 行：我们只存储 refresh token 的**指纹**，像密码一样用 argon2 计算。即使数据库被盗，对方也拿不到可用的令牌。
+
+这种机制叫做**轮换**（rotation）：每次续期都会产生一对新令牌，旧的 refresh token 随即失效。控制器再提供两个路由：
+
+```ts title="src/auth/auth.controller.ts"
+@Public()
+@Post('rafraichir')
+@HttpCode(200)
+rafraichir(@Body() dto: RafraichirDto) {
+	return this.authService.rafraichir(dto.refreshToken);
+}
+
+@Post('deconnexion')
+@HttpCode(204)
+async deconnecter(@UtilisateurCourant() utilisateur: UtilisateurCourantDonnees) {
+	await this.authService.deconnecter(utilisateur.id);
+}
+```
+
+`rafraichir`（刷新）是公开的：它的调用者恰恰已经没有有效的访问令牌了，refresh token 就充当了身份凭证。`deconnexion`（登出）则要求访问令牌：它会清除指纹，refresh token 就再也无法兑换。而已经签发的访问令牌在过期之前依然有效：这是无状态 JWT 的代价，也是它有效期短的原因。
+
+## 相同令牌的陷阱
+
+为什么要用 `jwtid`？JWT 的时间 `iat` 和 `exp` 以**秒**为单位。同一秒内为同一用户签发的两个 refresh token 内容相同，因此签名也相同：它们会**完全一样**。我们实测过：连续两次 `jwt.sign({ sub: 1 }, …)` 得到同一个字符串，而加上随机的 `jwtid` 后，就得到两个不同的字符串。可是，轮换的前提正是新的 refresh token 与旧的不同。去掉 `jwtid`，测试就会失败：
+
+```text
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…'
+```
+
+更糟的是，续期后本该被拒绝的旧 refresh token，变得和新的一模一样：重用检测就什么也发现不了了。
+
+## 测试
+
+b 节的单元测试也要跟着更新：`AuthService` 多了一个依赖。如果忘记在测试模块中提供它，就会看到和第 6 部分一样的消息：
+
+```text
+Error: Nest can't resolve dependencies of the AuthService (UtilisateursService, JwtService, ?). Please make sure that the argument ConfigService at index [2] is available in the RootTestModule module.
+```
+
+在测试模块中添加 `{ provide: ConfigService, useValue: config }`，其中 `config = { get: vi.fn() }` 是一个返回密钥的假对象，并在 `UtilisateursService` 的模拟方法中加上 `definirRefreshToken`（设置 refresh token）。然后用端到端测试覆盖整个流程：
+
+```ts title="test/refresh.e2e-spec.ts"
+it('échange un refresh token contre une nouvelle paire', async () => {
+	const jetons = await connecter();
+	const reponse = await rafraichir(jetons.refreshToken).expect(200);
+	expect(reponse.body.refreshToken).not.toBe(jetons.refreshToken);
+
+	await http().get('/api/auth/moi').set('Authorization', `Bearer ${reponse.body.accessToken}`).expect(200);
+});
+
+it('refuse de réutiliser un refresh token déjà échangé, et révoque la session', async () => {
+	const jetons = await connecter();
+	const suite = await rafraichir(jetons.refreshToken).expect(200);
+
+	await rafraichir(jetons.refreshToken).expect(401);
+	await rafraichir(suite.body.refreshToken).expect(401);
+});
+
+it('refuse un jeton d\'accès à la place d\'un refresh token, et l\'inverse', async () => {
+	const jetons = await connecter();
+	await rafraichir(jetons.accessToken).expect(401);
+	await http().get('/api/auth/moi').set('Authorization', `Bearer ${jetons.refreshToken}`).expect(401);
+});
+
+it('invalide le refresh token à la déconnexion', async () => {
+	const jetons = await connecter();
+	await http().post('/api/auth/deconnexion').set('Authorization', `Bearer ${jetons.accessToken}`).expect(204);
+	await rafraichir(jetons.refreshToken).expect(401);
+});
+```
+
+第二个测试说明重用检测是很**严厉**的：有人用旧令牌尝试之后，就连合法的新 refresh token 也不能用了。
+
+## 这个机制的局限
+
+我们为每个用户只保存**一个**指纹，这有两个后果。在第二台设备上登录会覆盖第一台设备的指纹，第一台设备就失去了会话。而如果第一台设备接着尝试用旧令牌续期，重用检测就会清除指纹：第二台设备也随之被登出。我们验证过：登录两次之后，如果先尝试第一个 refresh token，再尝试第二个，两次都返回 `401`。要支持多台设备，就需要一张会话表，每台设备一个指纹：这道设计题就留给你自己思考了。
+
+还有一个问题：refresh token 在客户端存放在哪里？在 Web 应用中，如果把它放在页面 JavaScript 可以读取的地方（`localStorage`），就可能因 XSS 之类的漏洞而被盗。常见的做法是使用页面无法读取的 `HttpOnly` cookie；这属于前端话题，不在本课程的范围内。
+
+<Exercices partie={7} de={15} a={17}>
+
+<Exercice numero="7.15" titre="两个令牌">
+添加 `JWT_REFRESH_SECRET`（要校验，至少 32 个字符）和 `refreshTokenHache`（哈希后的 refresh token）列（`nullable`、`select: false`、`type: 'varchar'`），以及相应的迁移。让登录返回 `{ accessToken, refreshToken }`，只保存 refresh token 的指纹，并编写 `POST /api/auth/rafraichir`，用来续期这对令牌。更新服务的单元测试：先故意不提供 `ConfigService`，记下错误消息，再修正。
+</Exercice>
+
+<Exercice numero="7.16" titre="重用与登出">
+检测旧 refresh token 的重用（返回 `401`，并清除指纹），并添加 `POST /api/auth/deconnexion`（`204`）。编写 e2e 测试：已经兑换过的令牌会被拒绝，并且连新的令牌也一起撤销；访问令牌不能当作 refresh token 使用，refresh token 也不能当作 `Bearer` 使用；登出之后，refresh token 会被拒绝。在数据库中确认只存储了指纹（它以 `$argon2id$` 开头）。
+</Exercice>
+
+<Exercice numero="7.17" titre="故意去掉 jwtid">
+在签发 refresh token 时去掉 `jwtid: randomUUID()`，重新运行 e2e 测试：记下哪些测试失败，并用一句话解释为什么同一秒内签发的两个令牌是相同的。恢复 `jwtid`。接着验证“只有一个会话”的局限：用同一个账户连续登录两次，先用第一个 refresh token 续期，再用第二个，记下两次的状态码。
+</Exercice>
+
+</Exercices>

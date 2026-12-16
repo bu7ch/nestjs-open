@@ -1,0 +1,113 @@
+---
+title: "a · 安装 NestJS"
+description: "NestJS CLI、生成的项目，以及每个文件的作用。"
+duree: 35
+prerequis: "已完成第 2 部分：http 模块、npm、Express、中间件。"
+exercices: 3
+sidebar:
+  order: 1
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+**NestJS** 是一个用 TypeScript 编写的后端框架，默认建立在 Express 之上：你在第 2 部分学到的一切，依然在底层运行着。它的 CLI（命令行工具）会生成一个完整的项目，并规定好代码的组织方式。正是这种结构，让你的代码比只用 Express 时更容易扩展。
+
+## 创建项目
+
+```bash
+npx @nestjs/cli new nom-du-projet
+```
+
+CLI 会问你用哪个包管理器：选择 `npm`。安装完成后：
+
+```bash
+cd nom-du-projet
+npm run start:dev
+```
+
+访问 `http://localhost:3000`：你应该会看到 `Hello World!`。`start:dev` 会在每次修改后重启服务器，就像第 2 部分的 `node --watch`，只不过这次由 NestJS CLI 自己负责。
+
+## 生成的项目
+
+```
+src/
+  main.ts            入口：启动服务器
+  app.module.ts       根模块
+  app.controller.ts   “Hello World!” 路由
+  app.service.ts       这个路由背后的逻辑
+```
+
+```ts title="src/main.ts"
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	await app.listen(process.env.PORT ?? 3000);
+}
+await bootstrap();
+```
+
+`NestFactory.create(AppModule)` 从**根模块** `AppModule` 开始构建你的应用，它是 NestJS 加载一切内容的起点。
+
+```ts title="src/app.module.ts"
+import { Module } from '@nestjs/common';
+import { AppController } from './app.controller.js';
+import { AppService } from './app.service.js';
+
+@Module({
+	imports: [],
+	controllers: [AppController],
+	providers: [AppService],
+})
+export class AppModule {}
+```
+
+你会发现导入路径以 `.js` 结尾，而文件却是 `.ts`：这是 NestJS 默认采用的模块解析约定（`nodenext`）。照着写就好，目前不需要深究。
+
+```ts title="src/app.controller.ts"
+import { Controller, Get } from '@nestjs/common';
+import { AppService } from './app.service.js';
+
+@Controller()
+export class AppController {
+	constructor(private readonly appService: AppService) {}
+
+	@Get()
+	getHello(): string {
+		return this.appService.getHello();
+	}
+}
+```
+
+```ts title="src/app.service.ts"
+import { Injectable } from '@nestjs/common';
+
+@Injectable()
+export class AppService {
+	getHello(): string {
+		return 'Hello World!';
+	}
+}
+```
+
+认出来了吗？这里有第 1 部分讲过的构造函数简写（`private readonly appService: AppService`），还有 `@Injectable()` 装饰器。在第 1 部分 d 节，你自己也写过装饰器，而这里是真正派上用场了。本部分的 b 节、c 节和 d 节会分别详细讲解这三个文件。
+
+最后一个细节，已经替你设置好了：打开 `tsconfig.json`，你会看到 `"experimentalDecorators": true` 和 `"emitDecoratorMetadata": true`，正是我在第 1 部分 d 节提到的那两个选项。
+
+<Exercices partie={3} de={1} a={3}>
+
+<Exercice numero="3.1" titre="安装并启动">
+创建一个 NestJS 项目（或者 fork 练习仓库，里面已经有一个项目：见“关于本课程”），用 `npm run start:dev` 启动它，再用 `curl http://localhost:3000` 检查你得到的是 `Hello World!`。
+</Exercice>
+
+<Exercice numero="3.2" titre="修改现有的路由">
+在 `start:dev` 运行期间，修改 `AppService.getHello()` 返回的消息。保存，然后重新发出 `curl` 请求，不要自己重启服务器：新消息应该会出现。
+</Exercice>
+
+<Exercice numero="3.3" titre="更换端口">
+`app.listen(process.env.PORT ?? 3000)` 会使用环境变量 `PORT`，如果它不存在就用 `3000`。用 `PORT=4000 npm run start:dev` 重新启动服务器，检查它在 `http://localhost:4000` 上有响应，而在 `3000` 上不再响应。
+</Exercice>
+
+</Exercices>

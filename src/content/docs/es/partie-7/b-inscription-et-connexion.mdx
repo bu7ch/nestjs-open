@@ -1,0 +1,306 @@
+---
+title: "b · Registro e inicio de sesión"
+description: "Crear una cuenta, iniciar sesión y recibir un token JWT que el cliente presentará en cada petición."
+projet: loup-garou
+duree: 65
+prerequis: "Sección a (hashear las contraseñas)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Un jugador envía su apodo y su contraseña **una sola vez**, al iniciar sesión. Después tiene que poder demostrar su identidad en cada petición sin volver a enviar la contraseña: ese es el papel de un **token**. El servidor emite uno al iniciar sesión, el cliente lo reenvía en la cabecera `Authorization` de cada petición, y el servidor lo verifica.
+
+## Qué es un JWT
+
+El formato más habitual es el **JWT** (*JSON Web Token*). Es una cadena de tres trozos separados por puntos:
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsInBzZXVkbyI6IkxvdXZlR3Jpc2UiLC…4TQP-QDcU8PX3qa9ALH2CUAldZoozSFRPcqjrJVtn6Y
+   cabecera (algoritmo)                   contenido (los «claims»)              firma
+```
+
+Los dos primeros trozos son JSON codificado en base64: cualquiera puede decodificarlos, sin ningún secreto. Con Node:
+
+```bash
+node -e "console.log(JSON.parse(Buffer.from(process.argv[1].split('.')[1], 'base64url')))" LE_JETON
+```
+
+```text
+{ sub: 1, pseudo: 'LouveGrise', role: 'joueur', iat: 1790281066, exp: 1790281966 }
+```
+
+- `sub` (*subject*) es el identificador del usuario, `iat` (*issued at*) el instante de emisión y `exp` (*expiration*) el instante en que el token deja de ser válido, en segundos desde 1970. `pseudo` («apodo») y `role` son datos que hemos decidido incluir.
+- El contenido es **legible, no secreto**. No pongas nunca en él una contraseña ni nada confidencial.
+- El tercer trozo, la **firma**, se calcula a partir de los dos primeros **y de un secreto que solo conoce el servidor**. Es la firma la que garantiza que el contenido no se ha modificado: cambiar `joueur` («jugador») por `admin` en el contenido invalidaría la firma, y el servidor rechazaría el token.
+
+El servidor no guarda ningún rastro de los tokens emitidos: para verificar uno, recalcula la firma y mira `exp`. Eso es lo que hace práctico el JWT. Pero también es su límite: **no se puede anular un token antes de que expire**. De ahí la vida corta (15 minutos aquí), y el refresh token de la sección e.
+
+## El secreto
+
+La firma vale lo que vale el secreto: si es corto o alguien lo adivina, cualquiera puede fabricar tokens falsos. Genera uno largo y aleatorio, ponlo en el `.env` (nunca en el código, nunca en Git) y exige una longitud mínima en la validación de la parte 4:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+```bash title=".env"
+JWT_SECRET=colle-ici-la-chaine-de-64-caracteres-generee-par-la-commande
+```
+
+```ts title="src/config/variables-environnement.ts"
+@IsString()
+@MinLength(32)
+JWT_SECRET: string;
+```
+
+## El servicio de autenticación
+
+`@nestjs/jwt` firma y verifica los tokens:
+
+```bash
+npm install @nestjs/jwt
+```
+
+```ts title="src/auth/auth.module.ts" {12,15,16}
+import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
+import { UtilisateursModule } from '../utilisateurs/utilisateurs.module.js';
+import { AuthController } from './auth.controller.js';
+import { AuthService } from './auth.service.js';
+
+@Module({
+	imports: [
+		UtilisateursModule,
+		JwtModule.registerAsync({
+			global: true,
+			inject: [ConfigService],
+			useFactory: (config: ConfigService) => ({
+				secret: config.get<string>('JWT_SECRET'),
+				signOptions: { expiresIn: '15m' },
+			}),
+		}),
+	],
+	controllers: [AuthController],
+	providers: [AuthService],
+})
+export class AuthModule {}
+```
+
+`global: true` permite inyectar `JwtService` en todas partes, sin volver a importar el módulo. El secreto viene de `ConfigService`, como la conexión a la base de datos en la parte 5, y `expiresIn` fija la duración de todos los tokens.
+
+```ts title="src/auth/auth.service.ts" {11,19,24,33,34,38}
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import * as argon2 from 'argon2';
+import { QueryFailedError } from 'typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { ConnexionDto } from './dto/connexion.dto.js';
+import { InscriptionDto } from './dto/inscription.dto.js';
+
+@Injectable()
+export class AuthService {
+	private readonly hacheFactice = argon2.hash('mot de passe factice');
+
+	constructor(
+		private readonly utilisateurs: UtilisateursService,
+		private readonly jwt: JwtService,
+	) {}
+
+	async inscrire(dto: InscriptionDto) {
+		const motDePasseHache = await argon2.hash(dto.motDePasse);
+		try {
+			const utilisateur = await this.utilisateurs.creer(dto.pseudo, motDePasseHache);
+			return { id: utilisateur.id, pseudo: utilisateur.pseudo };
+		} catch (erreur) {
+			if (erreur instanceof QueryFailedError && (erreur.driverError as { code?: string }).code === '23505') {
+				throw new ConflictException('Ce pseudo est déjà pris');
+			}
+			throw erreur;
+		}
+	}
+
+	async connecter(dto: ConnexionDto) {
+		const utilisateur = await this.utilisateurs.trouverAvecMotDePasse(dto.pseudo);
+		const hache = utilisateur?.motDePasseHache ?? (await this.hacheFactice);
+		const valide = await argon2.verify(hache, dto.motDePasse);
+		if (!utilisateur || !valide) {
+			throw new UnauthorizedException('Identifiants invalides');
+		}
+		const accessToken = await this.jwt.signAsync({ sub: utilisateur.id, pseudo: utilisateur.pseudo, role: utilisateur.role });
+		return { accessToken };
+	}
+}
+```
+
+Varios detalles importan:
+
+- **El registro** (línea 19) hashea la contraseña antes que nada, y solo devuelve el `id` y el apodo: nunca la entidad completa, que contiene el hash.
+- **El duplicado** (línea 24): el código SQL `23505` es el de una violación de restricción de unicidad, igual que `23503` para una clave foránea en la parte 5. Lo transformamos en un `409 Conflict`. Comprobar primero «¿existe este apodo?» y después crear no bastaría: dos registros simultáneos pasarían los dos la comprobación. Solo la restricción de la base de datos decide.
+- **El rechazo es siempre el mismo**, `Identifiants invalides` («credenciales no válidas»), tanto si el apodo no existe como si la contraseña es incorrecta. Decir «este apodo no existe» permitiría a un atacante elaborar la lista de las cuentas.
+- **El hash falso** (líneas 11, 33 y 34) cierra una fuga más sutil. Si el apodo es desconocido, podríamos responder enseguida; pero entonces la respuesta llegaría mucho más rápido que para una cuenta real, cuyo hash sí se verifica. En nuestras mediciones: unos 6 ms para un apodo desconocido, frente a 32 ms para un apodo real con una contraseña incorrecta. Basta con cronometrar para saber qué apodos existen. Al verificar, en todos los casos, una contraseña contra un hash (real o ficticio), las dos respuestas tardan lo mismo: 35 ms frente a 33 ms después de la corrección.
+- **El token** (línea 38) contiene el identificador, el apodo y el rol. `signAsync` añade `iat` y `exp` por su cuenta.
+
+El controlador expone dos rutas. El inicio de sesión responde `200`, no el `201` que NestJS pone por defecto en un `POST`: no crea nada.
+
+```ts title="src/auth/auth.controller.ts"
+@Controller('api/auth')
+export class AuthController {
+	constructor(private readonly authService: AuthService) {}
+
+	@Post('inscription')
+	inscrire(@Body() dto: InscriptionDto) {
+		return this.authService.inscrire(dto);
+	}
+
+	@Post('connexion')
+	@HttpCode(200)
+	connecter(@Body() dto: ConnexionDto) {
+		return this.authService.connecter(dto);
+	}
+}
+```
+
+`InscriptionDto` (el registro) valida un `pseudo` de 3 a 20 caracteres (`@MinLength(3)`, `@MaxLength(20)`) y un `motDePasse` («contraseña») de 8 como mínimo; `ConnexionDto` (el inicio de sesión) se limita a exigir dos cadenas no vacías. Con `curl`:
+
+```text
+POST /api/auth/inscription {"pseudo":"LouveGrise","motDePasse":"MotDePasse!42"}
+→ 201 {"id":1,"pseudo":"LouveGrise"}
+
+(la misma petición, por segunda vez)
+→ 409 {"message":"Ce pseudo est déjà pris","error":"Conflict","statusCode":409}
+
+POST /api/auth/inscription {"pseudo":"Bob","motDePasse":"abc"}
+→ 400 {"message":["motDePasse must be longer than or equal to 8 characters"], …}
+
+POST /api/auth/connexion {"pseudo":"LouveGrise","motDePasse":"MotDePasse!42"}
+→ 200 {"accessToken":"eyJhbGciOiJIUzI1NiIs…"}
+
+POST /api/auth/connexion {"pseudo":"LouveGrise","motDePasse":"faux"}
+→ 401 {"message":"Identifiants invalides","error":"Unauthorized","statusCode":401}
+```
+
+## Cuando la verificación falla
+
+Un token puede rechazarse por varios motivos, y la biblioteca lo indica con precisión. Esto es lo que lanza `jwt.verify` (la biblioteca `jsonwebtoken`, que utiliza `@nestjs/jwt`) en cada caso:
+
+| Situación | Error |
+|---|---|
+| Token válido | ninguno |
+| Fecha `exp` superada | `TokenExpiredError: jwt expired` |
+| Firmado con otro secreto | `JsonWebTokenError: invalid signature` |
+| Contenido modificado después de la firma (`role: 'admin'`) | `JsonWebTokenError: invalid signature` |
+| No es un JWT | `JsonWebTokenError: jwt malformed` |
+
+El contenido falsificado da el mismo error que un secreto incorrecto: la firma ya no corresponde, y no hace falta saber nada más.
+
+## Probar
+
+El servicio se prueba como en la parte 6, con dobles de prueba para el acceso a los datos y para `JwtService`. El hash, en cambio, sigue siendo el de verdad: es lo que queremos comprobar.
+
+```ts title="src/auth/auth.service.spec.ts"
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import * as argon2 from 'argon2';
+import { QueryFailedError } from 'typeorm';
+import { UtilisateursService } from '../utilisateurs/utilisateurs.service.js';
+import { AuthService } from './auth.service.js';
+
+describe('AuthService', () => {
+	let service: AuthService;
+	const utilisateurs = { creer: vi.fn(), trouverAvecMotDePasse: vi.fn() };
+	const jwt = { signAsync: vi.fn() };
+
+	beforeEach(async () => {
+		vi.resetAllMocks();
+		const module = await Test.createTestingModule({
+			providers: [
+				AuthService,
+				{ provide: UtilisateursService, useValue: utilisateurs },
+				{ provide: JwtService, useValue: jwt },
+			],
+		}).compile();
+		service = module.get(AuthService);
+	});
+
+	describe('inscrire', () => {
+		it('ne transmet jamais le mot de passe en clair, seulement son hachage', async () => {
+			utilisateurs.creer.mockResolvedValue({ id: 1, pseudo: 'LouveGrise' });
+
+			await service.inscrire({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' });
+
+			const [pseudo, hache] = utilisateurs.creer.mock.calls[0];
+			expect(pseudo).toBe('LouveGrise');
+			expect(hache).not.toBe('MotDePasse!42');
+			expect(hache).toMatch(/^\$argon2id\$/);
+			await expect(argon2.verify(hache, 'MotDePasse!42')).resolves.toBe(true);
+		});
+
+		it('renvoie 409 quand le pseudo existe déjà', async () => {
+			const doublon = new QueryFailedError('INSERT', [], Object.assign(new Error('doublon'), { code: '23505' }));
+			utilisateurs.creer.mockRejectedValue(doublon);
+
+			await expect(service.inscrire({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' })).rejects.toThrow(ConflictException);
+		});
+	});
+
+	describe('connecter', () => {
+		it('donne le même refus pour un pseudo inconnu et pour un mauvais mot de passe', async () => {
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValueOnce(null);
+			const inconnu = await service.connecter({ pseudo: 'Fantome', motDePasse: 'faux' }).catch((e) => e);
+
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValueOnce({
+				id: 1,
+				pseudo: 'LouveGrise',
+				role: 'joueur',
+				motDePasseHache: await argon2.hash('MotDePasse!42'),
+			});
+			const mauvais = await service.connecter({ pseudo: 'LouveGrise', motDePasse: 'faux' }).catch((e) => e);
+
+			expect(inconnu).toBeInstanceOf(UnauthorizedException);
+			expect(mauvais).toBeInstanceOf(UnauthorizedException);
+			expect(inconnu.message).toBe(mauvais.message);
+		});
+
+		it('signe un jeton pour les bons identifiants', async () => {
+			utilisateurs.trouverAvecMotDePasse.mockResolvedValue({
+				id: 1,
+				pseudo: 'LouveGrise',
+				role: 'joueur',
+				motDePasseHache: await argon2.hash('MotDePasse!42'),
+			});
+			jwt.signAsync.mockResolvedValue('jeton-signe');
+
+			await expect(service.connecter({ pseudo: 'LouveGrise', motDePasse: 'MotDePasse!42' })).resolves.toEqual({ accessToken: 'jeton-signe' });
+			expect(jwt.signAsync).toHaveBeenCalledWith({ sub: 1, pseudo: 'LouveGrise', role: 'joueur' });
+		});
+	});
+});
+```
+
+El test del duplicado fabrica él mismo una `QueryFailedError` con el código `23505`: no necesita una base de datos para comprobar que el servicio la traduce en un `409`.
+
+<Exercices partie={7} de={4} a={7}>
+
+<Exercice numero="7.4" titre="Registrar a los compradores">
+Añade `POST /api/auth/inscription` a tu marketplace: un `email` (`@IsEmail()`) y un `motDePasse` de 8 caracteres como mínimo, una cuenta creada con el rol `acheteur` («comprador»), y una respuesta `201` con solo `{ id, email }`. Un email ya registrado responde `409`, capturando la violación de unicidad (`23505`). Escribe el test unitario del servicio, siguiendo el modelo de la sección: el hash transmitido no es la contraseña, y el duplicado da un `409`.
+</Exercice>
+
+<Exercice numero="7.5" titre="Iniciar sesión y leer tu token">
+Añade `POST /api/auth/connexion` (`200`), que devuelve `{ accessToken }`, un JWT de 15 minutos que contiene `sub`, `email` y `role`. Exige un `JWT_SECRET` de 32 caracteres como mínimo en tu validación de entorno: prueba con un secreto más corto y anota el error al arrancar. Después decodifica a mano el contenido de un token con el comando de la sección, y localiza `sub`, `iat` y `exp`.
+</Exercice>
+
+<Exercice numero="7.6" titre="No revelar nada, ni siquiera por el tiempo">
+Haz que se responda `Identifiants invalides` en los dos casos de fallo. Luego mide, con diez peticiones de cada tipo, el tiempo medio de un inicio de sesión con un email desconocido y con un email real y una contraseña incorrecta. Debes encontrar una diferencia de varias veces el tiempo más corto. Añade el hash falso de la sección y vuelve a medir: los dos tiempos deben quedar muy próximos.
+</Exercice>
+
+<Exercice numero="7.7" titre="Romper un token a propósito">
+Escribe un pequeño script con `jsonwebtoken` que firme un token con tu secreto y luego intente verificarlo en cuatro casos: válido, expirado (`expiresIn: -10`), verificado con otro secreto, y con el contenido sustituido por `{"sub":1,"role":"admin"}` conservando la firma antigua. Anota los cuatro resultados y comprueba que corresponden a la tabla de la sección.
+</Exercice>
+
+</Exercices>

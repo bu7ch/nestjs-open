@@ -1,0 +1,215 @@
+---
+title: "e · Los filtros de excepciones"
+description: "Un formato de error único para toda la API, y errores de base de datos traducidos de una vez por todas."
+projet: loup-garou
+duree: 55
+prerequis: "Secciones a y b (el ciclo de vida, los middlewares)."
+exercices: 3
+sidebar:
+  order: 5
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Desde la parte 3, lanzas excepciones (`NotFoundException`, `BadRequestException`…) y NestJS las convierte en respuestas JSON. Esa transformación es el trabajo de un **filtro de excepciones**, que usas sin saberlo: el que NestJS trae integrado. Da esto:
+
+```json
+{ "message": "Village 9 introuvable", "error": "Not Found", "statusCode": 404 }
+```
+
+y, para un error que no reconoce (una caída de la base de datos, un bug), un mensaje genérico:
+
+```json
+{ "statusCode": 500, "message": "Internal server error" }
+```
+
+Con un proyecto real aparecen dos límites. Primero, este formato no tiene todo lo que querría un cliente, o tú en producción: ni identificador de petición para encontrar el error en los logs, ni ruta, ni hora. Segundo, has escrito en varios sitios el mismo tipo de código: en la parte 5 (ejercicio 5.13) y en la parte 7 (el registro), un `try/catch` alrededor de una violación de restricción SQL para transformarla en `409`. Un filtro permite hacer las dos cosas **una sola vez**.
+
+## Un filtro para capturarlo todo
+
+Un filtro es una clase que implementa `ExceptionFilter`, con un método `catch`. El decorador `@Catch()` dice **qué** excepciones trata: sin argumento, todas.
+
+```ts title="src/commun/toutes-exceptions.filter.ts" {6,16,17,30,35,40}
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import type { Response } from 'express';
+import { QueryFailedError } from 'typeorm';
+import type { RequeteAvecId } from './requete-id.middleware.js';
+
+@Catch()
+export class ToutesExceptionsFilter implements ExceptionFilter {
+	private readonly logger = new Logger('Erreurs');
+
+	catch(exception: unknown, hote: ArgumentsHost) {
+		const contexte = hote.switchToHttp();
+		const requete = contexte.getRequest<RequeteAvecId>();
+		const reponse = contexte.getResponse<Response>();
+		const { statut, message } = this.decrire(exception);
+
+		if (statut >= 500) {
+			this.logger.error(`${requete.method} ${requete.originalUrl} [${requete.requeteId}]`, exception instanceof Error ? exception.stack : String(exception));
+		}
+
+		reponse.status(statut).json({
+			statusCode: statut,
+			message,
+			chemin: requete.originalUrl,
+			horodatage: new Date().toISOString(),
+			requeteId: requete.requeteId,
+		});
+	}
+
+	private decrire(exception: unknown): { statut: number; message: string | string[] } {
+		if (exception instanceof HttpException) {
+			const corps = exception.getResponse();
+			const message = typeof corps === 'string' ? corps : ((corps as { message?: string | string[] }).message ?? exception.message);
+			return { statut: exception.getStatus(), message };
+		}
+		if (exception instanceof QueryFailedError) {
+			const code = (exception.driverError as { code?: string }).code;
+			if (code === '23505') return { statut: 409, message: 'Cette ressource existe déjà' };
+			if (code === '23503') return { statut: 409, message: 'Cette ressource est liée à d\'autres données' };
+		}
+		return { statut: 500, message: 'Erreur interne du serveur' };
+	}
+}
+```
+
+- Línea 6: `@Catch()` sin argumento: este filtro recibe **todas** las excepciones, incluidas las que no son `HttpException`.
+- Líneas 16 y 17: los errores del **servidor** (`500` o más) se registran en los logs con su pila de llamadas y el identificador de la petición, el que el middleware de la sección b guardó en la petición. Los errores del cliente (`404`, `400`…) no: son casos normales, no incidentes.
+- Línea 30: una `HttpException` conserva su estado y su mensaje. En una validación (`BadRequestException` del `ValidationPipe`), el mensaje es un **array** de reglas incumplidas, que el filtro conserva tal cual.
+- Línea 35: un error de base de datos. Los códigos SQL `23505` (unicidad) y `23503` (clave foránea) son los de las partes 5 y 7; se convierten en un `409` **en todas partes**, sin que cada servicio tenga que ocuparse de ello.
+- Línea 40: todo lo demás es un `500` con un mensaje **pobre a propósito**. El mensaje real (un nombre de tabla, una consulta, una contraseña en una cadena de conexión) se queda en los logs, nunca en la respuesta.
+
+Igual que las piezas globales de la sección a, se declara en un módulo, con un token especial, para que exista también en los tests:
+
+```ts title="src/app.module.ts"
+providers: [{ provide: APP_FILTER, useClass: ToutesExceptionsFilter }],
+```
+
+## Quién captura qué
+
+También podemos aplicar un filtro a una ruta o a un controlador, con `@UseFilters(...)`, y restringir lo que captura pasándole clases a `@Catch`. Cuando hay varios filtros posibles, **gana el más preciso**, y solo responde uno. Lo hemos comprobado con un filtro global y un filtro de ruta `@Catch(NotFoundException)`:
+
+| Ruta | Excepción lanzada | Quién responde |
+|---|---|---|
+| `/t/a` (filtro de ruta) | `NotFoundException` | el filtro de la ruta, no se llama al global |
+| `/t/b` (filtro de ruta) | otra `HttpException` (418) | el filtro global, porque el de la ruta no la reconoce |
+
+La sección a mostró que incluso los errores lanzados en un guard, un pipe o un middleware, y las rutas desconocidas (`NotFoundException`), pasan por los filtros: por eso **un solo** filtro global da un formato uniforme a toda la API.
+
+## Probar
+
+El filtro es una clase con un método: lo llamamos con un falso `ArgumentsHost`, que proporciona una petición falsa y una respuesta falsa.
+
+```ts title="src/commun/toutes-exceptions.filter.spec.ts"
+const hoteDe = () => {
+	const json = vi.fn();
+	const status = vi.fn(() => ({ json }));
+	const requete = { method: 'POST', originalUrl: '/api/villages', requeteId: 'abc-123' };
+	const hote = { switchToHttp: () => ({ getRequest: () => requete, getResponse: () => ({ status }) }) } as unknown as ArgumentsHost;
+	return { hote, status, json };
+};
+
+const erreurSql = (code: string) => new QueryFailedError('INSERT …', [], Object.assign(new Error('détail SQL'), { code }));
+
+describe('ToutesExceptionsFilter', () => {
+	const filtre = new ToutesExceptionsFilter();
+
+	beforeEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('reprend le statut et le message d\'une HttpException', () => {
+		const { hote, status, json } = hoteDe();
+		filtre.catch(new NotFoundException('Village 9 introuvable'), hote);
+		expect(status).toHaveBeenCalledWith(404);
+		expect(json).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 404, message: 'Village 9 introuvable', chemin: '/api/villages', requeteId: 'abc-123' }));
+	});
+
+	it('garde la liste des règles violées par une validation', () => {
+		const { hote, json } = hoteDe();
+		filtre.catch(new BadRequestException(['nom should not be empty', 'phase must be a string']), hote);
+		expect(json).toHaveBeenCalledWith(expect.objectContaining({ message: ['nom should not be empty', 'phase must be a string'] }));
+	});
+
+	it.each([
+		['23505', 'Cette ressource existe déjà'],
+		['23503', 'Cette ressource est liée à d\'autres données'],
+	])('traduit le code SQL %s en 409', (code, message) => {
+		const { hote, status, json } = hoteDe();
+		filtre.catch(erreurSql(code), hote);
+		expect(status).toHaveBeenCalledWith(409);
+		expect(json).toHaveBeenCalledWith(expect.objectContaining({ message }));
+	});
+
+	it('répond 500 sans rien révéler d\'une erreur inattendue, et la journalise', () => {
+		const { hote, status, json } = hoteDe();
+		const journaliser = vi.spyOn(filtre['logger'], 'error').mockImplementation(() => {});
+
+		filtre.catch(new Error('mot de passe de la base : hunter2'), hote);
+
+		expect(status).toHaveBeenCalledWith(500);
+		const corps = json.mock.calls[0]?.[0];
+		expect(corps.message).toBe('Erreur interne du serveur');
+		expect(JSON.stringify(corps)).not.toContain('hunter2');
+		expect(journaliser).toHaveBeenCalledWith('POST /api/villages [abc-123]', expect.stringContaining('hunter2'));
+	});
+
+	it('ne journalise pas les erreurs du client (4xx)', () => {
+		const { hote } = hoteDe();
+		const journaliser = vi.spyOn(filtre['logger'], 'error').mockImplementation(() => {});
+		filtre.catch(new NotFoundException(), hote);
+		expect(journaliser).not.toHaveBeenCalled();
+	});
+});
+```
+
+El test del `500` comprueba las dos caras de la regla: el secreto (`hunter2`) **no** aparece en la respuesta, pero sí en los logs, que es donde debe estar. El `beforeEach` con `vi.restoreAllMocks()` no es un detalle: sin él, el espía del test anterior conserva su historial, y el último test (el que comprueba que un 4xx no se registra en los logs) falla con `expected "Mock" to not be called at all, but actually been called 1 times`, el defecto de la parte 6, sección b.
+
+Los tests de extremo a extremo comprueban el conjunto con la base de datos real:
+
+```ts title="test/erreurs.e2e-spec.ts"
+it('met toutes les erreurs au même format, avec l\'identifiant de la requête', async () => {
+	const reponse = await http().get('/api/introuvable').set('Authorization', entete).set('X-Request-Id', 'abc-123').expect(404);
+	expect(reponse.body).toEqual({
+		statusCode: 404,
+		message: 'Cannot GET /api/introuvable',
+		chemin: '/api/introuvable',
+		horodatage: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+		requeteId: 'abc-123',
+	});
+	expect(reponse.headers['x-request-id']).toBe('abc-123');
+});
+
+it('garde le détail de chaque règle violée pour une validation (400)', async () => {
+	const reponse = await http().post('/api/villages').set('Authorization', entete).send({ nom: '' }).expect(400);
+	expect(reponse.body.message).toEqual(['nom should not be empty']);
+});
+
+it('transforme une violation d\'unicité de la base en 409, sans try/catch dans le service', async () => {
+	await http().post('/api/villages').set('Authorization', entete).send({ nom: 'Lune Rousse' }).expect(201);
+	const reponse = await http().post('/api/villages').set('Authorization', entete).send({ nom: 'Lune Rousse' }).expect(409);
+	expect(reponse.body.message).toBe('Cette ressource existe déjà');
+});
+```
+
+Para que el último test tenga sentido, el nombre de una aldea ahora es único (`@Column({ unique: true })`, con su migración, parte 5, sección d): dos aldeas no llevan el mismo nombre. El servicio `creer` («crear») no tiene **ningún** `try/catch` y, aun así, la respuesta es un `409` limpio.
+
+Un compromiso que debes conocer: el filtro da un mensaje genérico (`Cette ressource existe déjà`, «este recurso ya existe»), mientras que el registro de la parte 7 decía `Ce pseudo est déjà pris` («este apodo ya está en uso»). Si un mensaje preciso es importante para el usuario, podemos conservar el `try/catch` en ese servicio concreto, o hacer que lance una `ConflictException` más explícita: el filtro sigue siendo la red de seguridad para todos los casos que no hemos tratado a mano.
+
+<Exercices partie={8} de={14} a={16}>
+
+<Exercice numero="8.14" titre="Un formato de error único">
+Escribe `ToutesExceptionsFilter` («todas las excepciones») para tu marketplace, con `statusCode`, `message`, `chemin` («ruta»), `horodatage` («fecha y hora») y `requeteId`, y decláralo con `APP_FILTER`. Escribe los tests de extremo a extremo: una ruta desconocida (formato completo, con el identificador enviado en `X-Request-Id`), y una validación fallida que conserva su array de mensajes.
+</Exercice>
+
+<Exercice numero="8.15" titre="Traducir los errores de la base de datos">
+Haz que el filtro traduzca los códigos SQL `23505` y `23503` a `409`. Quita el `try/catch` de la eliminación de un vendedor con pedidos (ejercicio 5.13) y el del registro de un email ya usado (ejercicio 7.4), y comprueba que los tests **de extremo a extremo** de esas rutas siguen pasando (los tests unitarios de los servicios que comprobaban la conversión a `409` ya no tienen razón de ser: la conversión se prueba ahora en el filtro). ¿Qué ha cambiado en el mensaje que recibe el cliente, y es aceptable?
+</Exercice>
+
+<Exercice numero="8.16" titre="No revelar nada">
+Escribe el test unitario del filtro con un falso `ArgumentsHost`: un error inesperado que contiene un secreto ficticio devuelve un `500` con el mensaje genérico, sin el secreto, y el secreto aparece en la llamada a `logger.error`. Añade el caso de un error `4xx`, que no debe registrarse en los logs. Olvida a propósito `vi.restoreAllMocks()` y anota el test que falla.
+</Exercice>
+
+</Exercices>

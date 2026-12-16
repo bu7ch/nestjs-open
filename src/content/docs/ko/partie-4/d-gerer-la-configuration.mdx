@@ -1,0 +1,113 @@
+---
+title: "d · 설정 관리하기"
+description: ".env, ConfigService, 그리고 시작할 때 환경 변수 검증하기."
+projet: loup-garou
+duree: 35
+prerequis: "섹션 c (파이프)."
+exercices: 3
+sidebar:
+  order: 4
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+파트 3부터 `main.ts`는 `process.env.PORT`를 직접 읽어 왔어요. 동작은 하지만, 애플리케이션에 어떤 환경 변수가 필요한지 어디에도 나와 있지 않고, 하나가 빠져도 아무도 알려 주지 않아요. `@nestjs/config`가 이 부분을 체계적으로 정리해 줘요.
+
+```bash
+npm install @nestjs/config
+```
+
+```bash title=".env"
+PORT=3000
+NOMBRE_MAX_VILLAGES=50
+```
+
+`ConfigModule.forRoot({ isGlobal: true })`는 시작할 때 이 파일을 읽고, 애플리케이션 어디서나 `ConfigService`를 주입할 수 있게 해요.
+
+```ts title="src/app.module.ts" {2,6}
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+
+@Module({
+	imports: [ConfigModule.forRoot({ isGlobal: true }), /* … */],
+})
+export class AppModule {}
+```
+
+```ts title="src/main.ts" {3,7,8}
+import { NestFactory } from '@nestjs/core';
+import { ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { AppModule } from './app.module.js';
+
+async function bootstrap() {
+	const app = await NestFactory.create(AppModule);
+	app.useGlobalPipes(new ValidationPipe());
+	const config = app.get(ConfigService);
+	await app.listen(config.get('PORT') ?? 3000);
+}
+await bootstrap();
+```
+
+`ConfigService`는 다른 프로바이더와 똑같이 서비스에도 주입할 수 있어요. 이제 코드 어디에서도 `process.env`를 건드릴 필요가 없어요.
+
+```ts title="src/villages/villages.service.ts" {3,6}
+@Injectable()
+export class VillagesService {
+	constructor(private readonly config: ConfigService) {}
+
+	creer(dto: CreerVillageDto) {
+		const maximum = this.config.get<number>('NOMBRE_MAX_VILLAGES');
+		// …
+	}
+}
+```
+
+## 환경 변수 검증하기
+
+`.env`에 빠진 값이 있으면 시작할 때는 조용하다가, 한참 뒤 예상치 못한 `undefined`를 처음 만나는 순간 문제가 터져요. `ConfigModule.forRoot`의 `validate` 옵션은 섹션 b의 데코레이터로 모든 값을 **미리** 확인해요.
+
+```ts title="src/config/variables-environnement.ts"
+import { IsNumber, Min } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+
+class VariablesEnvironnement {
+	@IsNumber()
+	PORT: number = 3000;
+
+	@IsNumber()
+	@Min(1)
+	NOMBRE_MAX_VILLAGES: number;
+}
+
+export function validerEnvironnement(config: Record<string, unknown>) {
+	const validees = plainToInstance(VariablesEnvironnement, config, { enableImplicitConversion: true });
+	const erreurs = validateSync(validees, { skipMissingProperties: false });
+	if (erreurs.length > 0) throw new Error(erreurs.toString());
+	return validees;
+}
+```
+
+```ts title="src/app.module.ts" {2}
+ConfigModule.forRoot({ isGlobal: true, validate: validerEnvironnement }),
+```
+
+`.env`에서 `NOMBRE_MAX_VILLAGES`("최대 마을 수")를 빼면 서버가 시작을 거부해요. 정상적으로 시작했다가 한참 뒤 요청을 처리하던 중에 실패하는 것보다 나아요.
+
+<Exercices partie={4} de={11} a={13}>
+
+<Exercice numero="4.11" titre="마켓플레이스용 .env">
+`@nestjs/config`를 설치하고 `AppModule`에 `ConfigModule.forRoot({ isGlobal: true })`를 추가하세요. `PORT`와 `NOMBRE_MAX_PRODUITS`("최대 상품 수")가 들어 있는 `.env`를 만드세요. `main.ts`가 `process.env.PORT`를 직접 읽는 대신 `ConfigService`로 `PORT`를 읽게 하세요.
+</Exercice>
+
+<Exercice numero="4.12" titre="상품 생성 제한하기">
+`ProduitsService`에 `ConfigService`를 주입하세요. 상품을 만드는 메서드에서, 이미 있는 상품 수가 `NOMBRE_MAX_PRODUITS`에 도달했다면 생성을 거부하세요(`BadRequestException`). 작은 값(예: `1`)으로 제한에 도달하자마자 생성이 실패하는지 확인하세요. 마켓플레이스에는 이미 상품이 몇 개 있으니, 두 번째가 아니라 바로 다음번 생성이 실패해요.
+</Exercice>
+
+<Exercice numero="4.13" titre="일부러 검증 실패시키기">
+위에 나온 `validerEnvironnement`("환경 검증하기")를 `ConfigModule.forRoot`에 추가하세요(`NOMBRE_MAX_VILLAGES` 대신 `NOMBRE_MAX_PRODUITS`를 쓰세요). `.env`에서 `NOMBRE_MAX_PRODUITS`를 잠시 빼고 서버를 다시 실행한 다음, 시작할 때 나오는 정확한 오류 메시지를 적어 두세요. 변수를 되돌려 애플리케이션이 다시 정상적으로 시작되게 하세요.
+</Exercice>
+
+</Exercices>

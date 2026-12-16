@@ -1,0 +1,170 @@
+---
+title: "g · Para ir más lejos: Passport"
+description: "La biblioteca de autenticación más extendida en torno a NestJS, para reconocer su estilo."
+duree: 40
+prerequis: "Sección c (proteger las rutas). Sección extra, no necesaria para el resto del curso."
+exercices: 3
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+El guard de las secciones anteriores lo has escrito tú: lee la cabecera, verifica el token, guarda la identidad en la petición. En muchos proyectos NestJS, y en la documentación oficial, no se escribe a mano: se usa **Passport**, una biblioteca que divide la autenticación en **estrategias**. Una estrategia sabe verificar una forma de autenticarse: un token JWT, una contraseña, una cuenta de Google, una cuenta de GitHub. Esta sección rehace la verificación del JWT con Passport, para que reconozcas este estilo cuando te lo encuentres.
+
+```bash
+npm install @nestjs/passport passport passport-jwt
+npm install --save-dev @types/passport-jwt
+```
+
+## La estrategia
+
+```ts title="src/passport/jwt.strategy.ts" {11,13,17,18}
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import type { PayloadJwt } from '../auth/types.js';
+
+@Injectable()
+export class JwtStrategy extends PassportStrategy(Strategy) {
+	constructor(config: ConfigService) {
+		super({
+			jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+			ignoreExpiration: false,
+			secretOrKey: config.getOrThrow<string>('JWT_SECRET'),
+		});
+	}
+
+	validate(payload: PayloadJwt) {
+		return { id: payload.sub, pseudo: payload.pseudo, role: payload.role };
+	}
+}
+```
+
+- Línea 11: dónde encontrar el token. Aquí, en `Authorization: Bearer …`, lo que tu guard hacía a mano.
+- Línea 13: el secreto que sirve para verificar la firma (`getOrThrow` falla al arrancar si no está, en lugar de devolver `undefined`). Passport verifica también la expiración, ya que `ignoreExpiration` está en `false`.
+- Líneas 17 y 18: `validate` solo se ejecuta **si el token es válido**. Lo que devuelve se guarda en la petición, en `request.user` (y no en `request.utilisateur`, el nombre de tu versión propia).
+
+## El guard
+
+El guard que activa la estrategia se obtiene en una línea: `AuthGuard('jwt')`, que proporciona `@nestjs/passport` (no lo confundas con el tuyo, que se llamaba igual). Para recuperar el comportamiento «seguro por defecto» de la sección c, con `@Public()`, hay que sobrescribir `canActivate`:
+
+```ts title="src/passport/jwt-auth.guard.ts" {7,14}
+import { ExecutionContext, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { AuthGuard } from '@nestjs/passport';
+import { EST_PUBLIC } from '../auth/public.decorator.js';
+
+@Injectable()
+export class JwtAuthGuard extends AuthGuard('jwt') {
+	constructor(private readonly reflector: Reflector) {
+		super();
+	}
+
+	canActivate(contexte: ExecutionContext) {
+		const estPublic = this.reflector.getAllAndOverride<boolean>(EST_PUBLIC, [contexte.getHandler(), contexte.getClass()]);
+		return estPublic ? true : super.canActivate(contexte);
+	}
+}
+```
+
+Se declara como el tuyo, con `PassportModule` y la estrategia entre los proveedores:
+
+```ts
+@Module({
+	imports: [PassportModule /* , JwtModule, ConfigModule… */],
+	providers: [JwtStrategy, { provide: APP_GUARD, useClass: JwtAuthGuard }],
+})
+export class AuthModule {}
+```
+
+Después, las rutas se escriben exactamente igual que antes, con `@Public()` para abrirlas. Solo cambia el nombre con el que se lee la identidad:
+
+```ts
+@Get('moi')
+moi(@Req() requete: { user: unknown }) {
+	return requete.user;
+}
+```
+
+## Probar
+
+Los mismos casos que en la sección c, en un pequeño módulo de test aislado, sin base de datos: Passport solo verifica el token.
+
+```ts title="test/passport.e2e-spec.ts"
+@Controller('api/passport')
+class DemoController {
+	@Public()
+	@Get('ouverte')
+	ouverte() {
+		return 'ouverte à tous';
+	}
+
+	@Get('moi')
+	moi(@Req() requete: { user: unknown }) {
+		return requete.user;
+	}
+}
+
+@Module({
+	imports: [
+		ConfigModule.forRoot({ ignoreEnvFile: true, load: [() => ({ JWT_SECRET: SECRET })] }),
+		PassportModule,
+		JwtModule.register({ secret: SECRET }),
+	],
+	controllers: [DemoController],
+	providers: [JwtStrategy, { provide: APP_GUARD, useClass: JwtAuthGuard }],
+})
+class DemoModule {}
+
+it('laisse passer un jeton valide et expose req.user', async () => {
+	const jeton = await jwt.signAsync(payload, { expiresIn: '15m' });
+	const reponse = await http().get('/api/passport/moi').set('Authorization', `Bearer ${jeton}`).expect(200);
+	expect(reponse.body).toEqual({ id: 1, pseudo: 'LouveGrise', role: 'joueur' });
+});
+
+it('refuse sans jeton', async () => {
+	const reponse = await http().get('/api/passport/moi').expect(401);
+	expect(reponse.body).toEqual({ message: 'Unauthorized', statusCode: 401 });
+});
+
+it('refuse un jeton expiré ou signé avec un autre secret', async () => {
+	const expire = await jwt.signAsync(payload, { expiresIn: -10 });
+	await http().get('/api/passport/moi').set('Authorization', `Bearer ${expire}`).expect(401);
+
+	const etranger = await jwt.signAsync(payload, { secret: 'un-autre-secret-de-plus-de-32-caracteres-xyz' });
+	await http().get('/api/passport/moi').set('Authorization', `Bearer ${etranger}`).expect(401);
+});
+```
+
+Un test puede definir su propio controlador y su propio módulo: aquí, `DemoController` solo existe para la demostración.
+
+## Entonces, ¿cuál elegir?
+
+| | Tu guard | Passport |
+|---|---|---|
+| Dependencias | ninguna aparte de `@nestjs/jwt` | `@nestjs/passport`, `passport`, `passport-jwt` |
+| Dónde está la identidad | `request.utilisateur`, un nombre que eliges tú | `request.user`, el valor que devuelve `validate` |
+| Mensaje de un `401` | el tuyo (`Jeton manquant`, «falta el token»; `Jeton invalide ou expiré`, «token no válido o expirado») | genérico: `Unauthorized` |
+| Añadir otra forma de iniciar sesión (Google, GitHub…) | hay que escribirla | una estrategia más, ya escrita por la comunidad |
+
+Para una autenticación solo con JWT, tu guard es más corto y te dice exactamente lo que hace. Passport resulta muy valioso en cuanto quieres **varias formas** de autenticarse en la misma API: esa es su razón de ser, y la razón por la que lo verás en todas partes.
+
+<Exercices partie={7} de={21} a={23}>
+
+<Exercice numero="7.21" titre="La estrategia JWT">
+Instala `@nestjs/passport`, `passport`, `passport-jwt` y `@types/passport-jwt`. Escribe `JwtStrategy` (token leído en `Authorization: Bearer`, secreto leído con `getOrThrow`) y un `JwtAuthGuard` que extiende `AuthGuard('jwt')`. Protege una ruta de demostración que devuelve `request.user`, y comprueba con un token real de tu inicio de sesión que devuelve `{ id, email, role }`.
+</Exercice>
+
+<Exercice numero="7.22" titre="Seguro por defecto, con Passport">
+Sobrescribe `canActivate` en tu guard para respetar `@Public()`, y regístralo con `APP_GUARD` en un módulo de test aislado que contenga una ruta abierta y una ruta protegida. Comprueba que una ruta `@Public()` responde `200` sin token, y que una ruta sin marca responde `401`.
+</Exercice>
+
+<Exercice numero="7.23" titre="Comparar los dos guards">
+Pasa tus tests de autenticación (token válido, ausente, expirado, firmado con otro secreto) sobre el guard de Passport. Compara los cuerpos de respuesta de los `401` con los de tu guard propio: ¿cuál ayuda más a un cliente que intenta entender su error, y cuál le da menos información a un atacante?
+</Exercice>
+
+</Exercices>

@@ -1,0 +1,97 @@
+---
+title: "b · Lo asíncrono: callbacks, promesas y async/await"
+description: "Por qué JavaScript es asíncrono, las promesas y luego async/await."
+duree: 45
+prerequis: "Sección a (el JavaScript moderno)."
+exercices: 4
+sidebar:
+  order: 2
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+Leer un archivo, consultar una base de datos, llamar a otra API: estas operaciones llevan tiempo. Un servidor backend no puede quedarse bloqueado esperando: tiene que poder atender otras peticiones mientras tanto. Por eso estas operaciones son **asíncronas**.
+
+## Los callbacks y su problema
+
+La primera forma de gestionar lo asíncrono en JavaScript: pasar una función que se ejecutará cuando el resultado esté listo.
+
+```js
+chargerJoueur(id, (joueur) => {
+	console.log(joueur.pseudo);
+});
+```
+
+Funciona, pero encadenar varias llamadas asíncronas unas dentro de otras pronto se vuelve ilegible: es lo que se llama *callback hell*. El JavaScript moderno tiene una solución mejor.
+
+## Las promesas
+
+Una **promesa** (`Promise`) representa un valor que estará disponible más tarde. Tiene tres estados: pendiente, cumplida (*fulfilled*, con un valor) o rechazada (*rejected*, con un error).
+
+Reescribamos `chargerJoueur` (cargar un jugador) para que devuelva una promesa en lugar de esperar un callback:
+
+```js
+function chargerJoueur(id) {
+	return new Promise((resolve, reject) => {
+		setTimeout(() => {
+			if (id) resolve({ id, pseudo: 'Clémence' });
+			else reject(new Error('id manquant'));
+		}, 100);
+	});
+}
+
+chargerJoueur(1)
+	.then((joueur) => console.log(joueur.pseudo))
+	.catch((erreur) => console.error(erreur.message));
+```
+
+`.then()` se ejecuta si la promesa se cumple, `.catch()` si se rechaza.
+
+## `async`/`await`
+
+`async`/`await` es una sintaxis que hace que el código asíncrono sea tan legible como el síncrono. Una función `async` siempre devuelve una promesa, y `await` espera a que una promesa se cumpla antes de continuar.
+
+```js
+async function afficherJoueur(id) {
+	try {
+		const joueur = await chargerJoueur(id);
+		console.log(joueur.pseudo);
+	} catch (erreur) {
+		console.error(erreur.message);
+	}
+}
+```
+
+`await` solo se puede usar dentro de una función `async`. Los errores se gestionan con un simple `try`/`catch`, como en el código síncrono.
+
+## Lanzar varias promesas en paralelo
+
+Si esperas varias promesas independientes, no las encadenes con varios `await`: se esperarían una tras otra. `Promise.all` las lanza al mismo tiempo.
+
+```js
+async function chargerVillage(idsJoueurs) {
+	const joueurs = await Promise.all(idsJoueurs.map((id) => chargerJoueur(id)));
+	return joueurs;
+}
+```
+
+<Exercices partie={1} de={4} a={7}>
+
+<Exercice numero="1.4" titre="Una promesa simulada">
+Escribe una función `attendre(ms)` (esperar) que devuelva una promesa que se cumple después de `ms` milisegundos (usa `setTimeout` y `resolve`, sin valor). Úsala con `.then()` para mostrar un mensaje después de un segundo.
+</Exercice>
+
+<Exercice numero="1.5" titre="async/await y Promise.all">
+Reescribe el ejercicio anterior con `async`/`await`. Luego escribe una función que espere *dos* retardos distintos (por ejemplo, 500 ms y 800 ms) **en paralelo** con `Promise.all` y muestre el tiempo total transcurrido: debe estar cerca de 800 ms, no de 1300 ms.
+</Exercice>
+
+<Exercice numero="1.6" titre="Promisificar un callback">
+Escribe una función con callback `chargerJoueur(id, callback)`, siguiendo el ejemplo del principio de la sección: simula un retardo con `setTimeout` y luego llama a `callback(joueur)`. Después escribe `chargerJoueurPromesse(id)`, que hace lo mismo pero devuelve una `Promise` en lugar de recibir un callback: a esto se le llama *promisificar*. Úsala con `await`.
+</Exercice>
+
+<Exercice numero="1.7" titre="Gestionar un error">
+Escribe una función `async` llamada `chargerJoueurAvecRepli(id)` (cargar un jugador con un valor de reserva) que llame a `chargerJoueurPromesse` del ejercicio anterior. Si la promesa se rechaza (por ejemplo, porque falta `id`), captura el error con `try`/`catch` y devuelve `{ pseudo: 'Invité' }` (invitado) en su lugar, en vez de dejar que el programa falle.
+</Exercice>
+
+</Exercices>

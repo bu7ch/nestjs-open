@@ -61,7 +61,7 @@ The `scripts` section of `package.json` names commands to run with `npm run <nam
 }
 ```
 
-`npm start` is a shortcut for `npm run start`, the only script that has this shortcut. For development, `node --watch` (built into Node, nothing to install) restarts the server every time a file changes:
+`npm start` is a shortcut for `npm run start`. Only a few names have this shortcut (`start`, `test`, `stop` and `restart`): other scripts are run with `npm run`. For development, `node --watch` (built into Node, nothing to install) restarts the server every time a file changes:
 
 ```json title="package.json"
 {

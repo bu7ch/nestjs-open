@@ -1,0 +1,190 @@
+---
+title: "g · 더 알아보기: GraphQL"
+description: "API를 제공하는 또 다른 방법: URL은 하나, 필드는 클라이언트가 고르기."
+duree: 60
+prerequis: "섹션 c (관계). 보너스 섹션이라 이후 강좌를 따라가는 데 꼭 필요하지는 않아요."
+exercices: 3
+bonus: true
+sidebar:
+  order: 7
+---
+
+import Exercices from '../../../../components/Exercices.astro';
+import Exercice from '../../../../components/Exercice.astro';
+
+REST에서는 라우트마다 응답의 모양이 정해져 있어요. `GET /api/villages/1`은 클라이언트에 필요하든 아니든 항상 같은 필드를 돌려줘요. 마을의 참가 목록을 얻으려면 요청을 한 번 더 보내야 할 때도 있어요. **GraphQL**은 이 방식을 뒤집어요. **URL은 단 하나**이고, 클라이언트가 원하는 **필드를 정확히** 요청에 적어요. 이 섹션에서는 섹션 c의 늑대인간 게임에 REST API와 나란히 GraphQL API를 추가해요.
+
+```bash
+npm install @nestjs/graphql @nestjs/apollo @apollo/server graphql @as-integrations/express5
+```
+
+`@as-integrations/express5`는 Apollo(GraphQL 서버)를 NestJS가 쓰는 Express에 연결해요. 이게 없으면 서버가 시작을 거부하고 패키지가 없다고 알려 줘요. `AppModule`에서 모듈을 **code-first** 모드로 켜세요. 클래스를 작성하면 NestJS가 거기서 GraphQL 스키마를 **추론해요**.
+
+```ts title="src/app.module.ts" {1,2,7}
+import { GraphQLModule } from '@nestjs/graphql';
+import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
+
+@Module({
+	imports: [
+		// … ConfigModule, TypeOrmModule과 다른 모듈들
+		GraphQLModule.forRoot<ApolloDriverConfig>({ driver: ApolloDriver, autoSchemaFile: true }),
+	],
+})
+export class AppModule {}
+```
+
+## 요청할 수 있는 것 설명하기
+
+스키마의 타입은 데코레이터를 붙인 클래스예요. 이번에도 파트 1의 원리예요. `@ObjectType`은 타입을, `@Field`는 그 타입의 필드를 하나씩 선언해요.
+
+```ts title="src/graphql/village.type.ts"
+import { Field, ID, ObjectType } from '@nestjs/graphql';
+
+@ObjectType('Utilisateur')
+export class UtilisateurType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	pseudo: string;
+}
+
+@ObjectType('Participation')
+export class ParticipationType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	role: string;
+
+	@Field()
+	vivant: boolean;
+
+	@Field(() => UtilisateurType)
+	utilisateur: UtilisateurType;
+}
+
+@ObjectType('Village')
+export class VillageType {
+	@Field(() => ID)
+	id: number;
+
+	@Field()
+	nom: string;
+
+	@Field(() => [ParticipationType])
+	participations: ParticipationType[];
+}
+```
+
+이 클래스들은 테이블이 아니라 **API의 모양**을 설명해요. TypeORM 엔티티와 닮았지만 별개의 타입이에요. 클라이언트가 **보낼** 수 있는 것은 `@InputType`으로 작성해요. 파트 4에서 배운 `class-validator`의 데코레이터도 여기서 동작해요.
+
+```ts title="src/graphql/creer-village.input.ts"
+import { Field, InputType } from '@nestjs/graphql';
+import { IsNotEmpty, IsString } from 'class-validator';
+
+@InputType()
+export class CreerVillageInput {
+	@Field()
+	@IsString()
+	@IsNotEmpty()
+	nom: string;
+}
+```
+
+## 리졸버
+
+**리졸버**(resolver)는 GraphQL에서 컨트롤러에 해당해요. 리졸버의 메서드가 클라이언트의 질문에 답해요. 다른 프로바이더처럼 생성자로 의존성을 받고, 섹션 c의 서비스를 그대로 다시 써요. 비즈니스 로직은 바뀌지 않아요.
+
+```ts title="src/graphql/villages.resolver.ts" {7,11,12,16,17}
+import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
+import { ParseIntPipe } from '@nestjs/common';
+import { VillagesService } from '../villages/villages.service.js';
+import { VillageType } from './village.type.js';
+import { CreerVillageInput } from './creer-village.input.js';
+
+@Resolver(() => VillageType)
+export class VillagesResolver {
+	constructor(private readonly villagesService: VillagesService) {}
+
+	@Query(() => VillageType)
+	village(@Args('id', { type: () => ID }, ParseIntPipe) id: number) {
+		return this.villagesService.trouverUn(id);
+	}
+
+	@Mutation(() => VillageType)
+	async creerVillage(@Args('entree') entree: CreerVillageInput) {
+		const village = await this.villagesService.creer(entree.nom);
+		return { ...village, participations: [] };
+	}
+}
+```
+
+`@Query`는 **읽고**, `@Mutation`은 **수정해요**. REST의 `GET`과 `POST`/`PATCH`/`DELETE`의 구분에 해당해요. `@Args`는 `@Param`과 `@Body`를 대신하고 같은 파이프를 쓸 수 있어요. `ParseIntPipe`가 다시 나왔죠? 뮤테이션에 `participations: []`가 있는 이유는, `VillageType`에서 `participations`가 필수인데 `creer`("만들기")는 관계를 하나도 불러오지 않기 때문이에요.
+
+리졸버는 프로바이더처럼 모듈에 선언해요. 이 모듈은 `VillagesModule`을 가져오니, `VillagesModule`은 `VillagesService`를 **내보내야** 해요.
+
+```ts title="src/graphql/graphql-api.module.ts"
+@Module({
+	imports: [VillagesModule],
+	providers: [VillagesResolver],
+})
+export class GraphqlApiModule {}
+```
+
+## API에 질문하기
+
+브라우저에서 `http://localhost:3000/graphql`을 여세요. 탐색 페이지(GraphiQL)에서 요청을 작성하고 보낼 수 있어요. `curl`을 쓴다면, 요청은 JSON 본문에 `query` 키가 들어 있는 `POST`예요.
+
+```bash
+curl localhost:3000/graphql -H 'Content-Type: application/json' \
+  -d '{"query":"{ village(id: 1) { nom participations { role utilisateur { pseudo } } } }"}'
+```
+
+```json
+{"data":{"village":{"nom":"Lune Rousse","participations":[{"role":"loup-garou","utilisateur":{"pseudo":"LouveGrise"}}, …]}}}
+```
+
+클라이언트는 마을의 이름, 각 참가의 역할, 각 플레이어의 닉네임을 요청했고, **정확히** 그것만 받았어요. `{ village(id: 1) { nom } }`으로 요청했다면 `{"data":{"village":{"nom":"Lune Rousse"}}}`만 받았을 거예요. 리졸버도 데이터베이스도 같아요. 요청만 달라져요.
+
+뮤테이션은 `mutation` 키워드로 쓰고, 인자는 괄호 안에 넣어요.
+
+```graphql
+mutation {
+  creerVillage(entree: { nom: "Bois-Dormant" }) { id nom }
+}
+```
+
+## 오류
+
+스키마에는 **타입**이 있고, 서버가 이를 지키게 해요. 없는 필드를 요청하면 응답에 `Cannot query field "salaire" on type "Village".`가 들어 있어요. 빈 `nom`을 보내면 파트 4에서 전역으로 켠 `ValidationPipe`가 요청을 거부하고, 오류에는 `BAD_REQUEST` 코드가 붙어요. 오류를 알려고 HTTP 상태 코드를 볼 필요는 없어요. 응답 본문의 `errors` 배열에 나열되어 있어요.
+
+함정이 하나 있어요. `whitelist`와 `forbidNonWhitelisted`를 켰다면 **`@InputType`의 모든 필드에 `class-validator` 데코레이터가 적어도 하나** 있어야 해요. `@Field()`만 있는 필드는 남는 필드로 취급되어, 요청 전체가 `Bad Request Exception`으로 실패해요. 선택적인 필드라면 `@IsOptional()`로 충분해요.
+
+## REST냐, GraphQL이냐?
+
+| | REST | GraphQL |
+|---|---|---|
+| 진입점 | 리소스마다 URL 하나(`GET /api/villages/1`) | 하나뿐(`/graphql`) |
+| 응답의 모양 | 라우트마다 서버가 결정 | 필드 하나하나 클라이언트가 선택 |
+| 읽기와 수정 | HTTP 메서드(`GET`, `POST`, `DELETE`…) | `query` 또는 `mutation` |
+| 오류 | HTTP 코드(`404`, `409`…) | 응답 안의 `errors` 배열 |
+| API 설명 | 따로 문서화(Swagger, 파트 9) | 브라우저에서 탐색할 수 있는, 타입이 있는 스키마 |
+
+웹사이트와 모바일 앱처럼 여러 클라이언트에 필요한 필드가 서로 다를 때 GraphQL이 빛나요. REST는 시작하기가 더 간단하고, 강좌의 나머지도 REST로 진행해요.
+
+<Exercices partie={5} de={22} a={24}>
+
+<Exercice numero="5.22" titre="마켓플레이스용 GraphQL API">
+패키지를 설치하고, `GraphQLModule`을 code-first 모드로 켜고, `Vendeur` 타입과 `Produit` 타입(`@ObjectType`)을 작성하세요. 모든 판매자를 돌려주는 쿼리 `vendeurs`가 있는 리졸버를 추가하고, 기존 TypeORM 서비스를 다시 쓰세요. `curl`로 질문해 본 다음 브라우저에서 GraphiQL을 열어 보세요.
+</Exercice>
+
+<Exercice numero="5.23" titre="필드 고르기">
+`ParseIntPipe`를 쓰는 쿼리 `vendeur(id)`를 추가해 판매자와 그 상품을 돌려주세요(관계는 서비스가 불러와요. 섹션 c 참고). `nom`만 요청했을 때와 `nom`과 상품을 함께 요청했을 때의 응답을 비교하세요. 없는 필드를 요청하고 오류 메시지를 적어 두세요.
+</Exercice>
+
+<Exercice numero="5.24" titre="검증되는 뮤테이션">
+`nom`을 검증하는(`@IsString() @IsNotEmpty()`) `@InputType`을 써서 뮤테이션 `creerVendeur(entree)`("판매자 만들기(입력)")를 추가하세요. 올바른 이름은 판매자를 만들고, 빈 이름은 `BAD_REQUEST` 코드로 거부되는지 확인하세요. `@InputType`에 `class-validator` 데코레이터 없이 선택적인 필드를 하나 더 추가해 실패하는 것을 보고, `@IsOptional()`로 고치세요.
+</Exercice>
+
+</Exercices>
