@@ -1,0 +1,29 @@
+---
+// Schéma de la partie 7, section e : la vie des deux jetons.
+import Schema from './Schema.astro';
+import Echange from './Echange.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.refreshToken?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<Echange
+		acteurs={[t.client, 'API']}
+		etapes={[
+			{ titre: t.momentConnexion },
+			{ de: 1, vers: 0, ton: 'retour', code: 'accessToken + refreshToken', texte: t.durees },
+			{ chez: 1, texte: t.garde },
+			{ titre: t.momentValable },
+			{ de: 0, vers: 1, ton: 'aller', code: 'accessToken', texte: t.chaqueRequete },
+			{ de: 1, vers: 0, ton: 'retour', code: '200' },
+			{ titre: t.momentExpire },
+			{ de: 0, vers: 1, ton: 'aller', code: 'accessToken', texte: t.expire },
+			{ de: 1, vers: 0, ton: 'refus', code: '401' },
+			{ de: 0, vers: 1, ton: 'aller', code: 'POST /api/auth/rafraichir', texte: t.envoieRefresh },
+			{ chez: 1, texte: t.compare },
+			{ de: 1, vers: 0, ton: 'retour', code: 'accessToken + refreshToken', texte: t.nouvellePaire },
+		]}
+	/>
+</Schema>

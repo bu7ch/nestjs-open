@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import RefreshToken from '../../../../components/schemas/RefreshToken.astro';
 
 The token from section b lives for 15 minutes, and there is no way to cancel it before then. That short lifetime is deliberate: if someone steals the token, they can't use it for long. But it creates a usability problem: do you really ask a player for their password every 15 minutes? Making the lifetime longer fixes the comfort and ruins the security.
 
@@ -18,6 +19,8 @@ The solution is to issue **two** tokens at login:
 
 - an **access token**, short-lived (15 minutes), sent with every request;
 - a **refresh token**, long-lived (7 days), whose only job is to **get a new pair of tokens** when the access token expires. It travels rarely (at login and at renewal, never on every request) and, above all, **the server remembers it**, as a hash, so it can revoke it.
+
+<RefreshToken />
 
 ## A second secret
 

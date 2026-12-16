@@ -1,0 +1,119 @@
+---
+// Schéma de la partie 11, section c : le village tourne tout seul, de jour en nuit.
+import Schema from './Schema.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.phases?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<div class="cycle">
+		<p class="etape jour"><strong>{t.jour}</strong> <span>{t.attendJour}</span> <code>fin-jour-12</code></p>
+		<div class="bascules">
+			<p><span>{t.bascule}</span><span class="trait" aria-hidden="true"></span></p>
+			<p class="retour"><span class="trait" aria-hidden="true"></span><span>{t.bascule}</span></p>
+		</div>
+		<p class="etape nuit"><strong>{t.nuit}</strong> <span>{t.attendNuit}</span> <code>fin-nuit-12</code></p>
+	</div>
+	<div class="enveloppe">
+		<p><strong>{t.titreWorker}</strong></p>
+		<ol>
+			{[t.verifie, t.change, t.annonce, t.programme].map((texte, i) => <li><strong>{i + 1}.</strong> {texte}</li>)}
+		</ol>
+	</div>
+</Schema>
+
+<style>
+	.cycle {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 7rem minmax(0, 1fr);
+		align-items: stretch;
+	}
+	.jour {
+		border: 2px solid #ffc27a !important;
+	}
+	:global(:root[data-theme='light']) .jour {
+		border-color: #a85f00 !important;
+	}
+	.nuit {
+		border: 2px solid var(--aller) !important;
+	}
+	.bascules {
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0.75rem;
+		font-size: 0.9375rem;
+		text-align: center;
+	}
+	.bascules p {
+		display: grid;
+		justify-items: center;
+		gap: 0.25rem;
+	}
+	.trait {
+		position: relative;
+		width: calc(100% - 1rem);
+		height: 2px;
+		background: var(--nj-text);
+	}
+	.trait::after {
+		content: '';
+		position: absolute;
+		top: 50%;
+		right: 1px;
+		width: 0.5rem;
+		height: 0.5rem;
+		border: solid var(--nj-text);
+		border-width: 2px 2px 0 0;
+		transform: translateY(-50%) rotate(45deg);
+	}
+	.retour .trait::after {
+		right: auto;
+		left: 1px;
+		transform: translateY(-50%) rotate(-135deg);
+	}
+	.enveloppe {
+		margin-top: 1.25rem;
+		padding: 0.875rem 1.125rem;
+	}
+	ol {
+		display: grid;
+		gap: 0.25rem;
+		margin-top: 0.5rem;
+	}
+	@media (max-width: 50rem) {
+		.cycle {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		/* Côte à côte : une flèche descend, l'autre remonte. */
+		.bascules {
+			flex-direction: row;
+			justify-content: space-around;
+			padding-block: 0.5rem;
+		}
+		.bascules p {
+			grid-auto-flow: column;
+			align-items: center;
+			gap: 0.625rem;
+		}
+		.trait {
+			width: 2px;
+			height: 2.25rem;
+		}
+		.trait::after,
+		.retour .trait::after {
+			top: auto;
+			right: auto;
+			bottom: 1px;
+			left: 50%;
+			transform: translateX(-50%) rotate(135deg);
+		}
+		.retour .trait::after {
+			top: 1px;
+			bottom: auto;
+			transform: translateX(-50%) rotate(-45deg);
+		}
+	}
+</style>

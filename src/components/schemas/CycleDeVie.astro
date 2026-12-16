@@ -1,0 +1,110 @@
+---
+// Schéma de la partie 8, section a : le trajet d'une requête, aller à gauche, retour à droite.
+// Tout est du vrai texte, dans l'ordre du trajet : lisible par un lecteur d'écran, traduit
+// dans textes.mjs. Les flèches sont décoratives.
+import Schema from './Schema.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.cycleDeVie?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<div class="trajet">
+		<p class="borne aller" style="grid-area: 1 / 1">{t.requete}</p>
+		<span class="fleche bas" style="grid-area: 2 / 1" aria-hidden="true"></span>
+		<p class="etape" style="grid-area: 3 / 1"><strong>{t.middleware}</strong> <span>{t.middlewareRole}</span></p>
+		<span class="fleche bas" style="grid-area: 4 / 1" aria-hidden="true"></span>
+		<p class="etape" style="grid-area: 5 / 1"><strong>{t.guard}</strong> <span>{t.guardRole}</span></p>
+		<span class="fleche bas" style="grid-area: 6 / 1" aria-hidden="true"></span>
+
+		<div class="enveloppe" style="grid-area: 7 / 1 / auto / -1">
+			<p class="nom" style="grid-area: 1 / 1 / auto / -1"><strong>{t.interceptor}</strong></p>
+			<p class="etape passage aller" style="grid-area: 2 / 1"><strong>{t.avant}</strong> <span>{t.avantRole}</span></p>
+			<span class="fleche bas" style="grid-area: 3 / 1" aria-hidden="true"></span>
+			<p class="etape" style="grid-area: 4 / 1"><strong>{t.pipe}</strong> <span>{t.pipeRole}</span></p>
+			<span class="fleche bas" style="grid-area: 5 / 1" aria-hidden="true"></span>
+			<p class="etape handler" style="grid-area: 6 / 1"><strong>{t.handler}</strong> <span>{t.handlerRole}</span></p>
+			<span class="coude" style="grid-area: 6 / 2" aria-hidden="true"></span>
+			<span class="fleche haut" style="grid-area: 3 / 2 / 6 / 2" aria-hidden="true"></span>
+			<p class="etape passage retour" style="grid-area: 2 / 2"><strong>{t.apres}</strong> <span>{t.apresRole}</span></p>
+		</div>
+
+		<span class="fleche haut" style="grid-area: 2 / 2 / 7 / 2" aria-hidden="true"></span>
+		<p class="borne retour" style="grid-area: 1 / 2">{t.reponse}</p>
+	</div>
+
+	<div class="erreur">
+		<p>{t.exception}</p>
+		<span class="vers" aria-hidden="true">→</span>
+		<p><strong>{t.filtre}</strong></p>
+		<span class="vers" aria-hidden="true">→</span>
+		<p>{t.reponseErreur}</p>
+	</div>
+</Schema>
+
+<style>
+	.trajet,
+	.enveloppe {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(6rem, 0.45fr);
+		column-gap: 1rem;
+	}
+	/* L'interceptor déborde de son cadre : ses deux colonnes restent alignées sur le trajet. */
+	.enveloppe {
+		margin-inline: -1rem;
+		padding: 0.75rem calc(1rem - 2px) 1rem;
+	}
+	.nom {
+		margin-bottom: 0.625rem;
+		text-align: center;
+	}
+	.passage.aller {
+		border-color: var(--aller) !important;
+	}
+	.passage.retour {
+		border-color: var(--retour) !important;
+	}
+	.handler {
+		border: 2px solid var(--nj-text) !important;
+	}
+	.enveloppe .fleche.haut {
+		margin-bottom: 0;
+	}
+	/* Du handler vers le retour : part à droite, puis remonte. */
+	.coude {
+		width: calc(50% + 1rem + 1px);
+		height: 50%;
+		margin-left: -1rem;
+		border: solid var(--retour);
+		border-width: 0 2px 2px 0;
+		border-bottom-right-radius: 10px;
+	}
+	.erreur {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem 0.875rem;
+		margin-top: 1.5rem;
+		padding: 0.75rem 1rem;
+		border-radius: 10px;
+		background: var(--sl-color-accent-low);
+		text-align: center;
+	}
+	.vers {
+		color: var(--refus);
+		font-weight: 700;
+	}
+	@media (max-width: 50rem) {
+		.trajet,
+		.enveloppe {
+			grid-template-columns: minmax(0, 1fr) minmax(6rem, 0.5fr);
+		}
+		.erreur {
+			flex-direction: column;
+		}
+		.vers {
+			transform: rotate(90deg);
+		}
+	}
+</style>

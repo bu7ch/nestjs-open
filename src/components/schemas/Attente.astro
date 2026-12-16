@@ -1,0 +1,83 @@
+---
+// Schéma de la partie 1, section b : le serveur avance pendant qu'une requête attend.
+import Schema from './Schema.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.attente?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<div class="frise">
+		{
+			[t.requeteA, t.requeteB].map((nom, i) => (
+				<p class={i === 0 ? 'a' : 'b'}>
+					<strong>{nom}</strong>
+					<span class="code"><span class="sr-only">{t.code}</span></span>
+					<span class="attend">{t.attend}</span>
+					<span class="code fin"><span class="sr-only">{t.code}</span></span>
+				</p>
+			))
+		}
+		<p class="temps">{t.temps} <span aria-hidden="true">→</span></p>
+	</div>
+	<p class="cle"><span class="carre" aria-hidden="true"></span>{t.code}</p>
+</Schema>
+
+<style>
+	.frise {
+		display: grid;
+		gap: 1rem;
+	}
+	.frise p:not(.temps) {
+		display: grid;
+		grid-template-columns: repeat(11, minmax(0, 1fr));
+		row-gap: 0.375rem;
+		align-items: stretch;
+	}
+	strong {
+		grid-column: 1 / -1;
+	}
+	.code,
+	.attend {
+		min-height: 2.5rem;
+		border-radius: 6px;
+	}
+	.code,
+	.carre {
+		background: var(--aller);
+	}
+	.attend {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		margin-inline: 3px;
+		border: 2px dashed var(--nj-text-muted);
+		color: var(--nj-text-2);
+		font-size: 0.9375rem;
+		text-align: center;
+	}
+	.a .code { grid-column: 1; }
+	.a .attend { grid-column: 2 / 8; }
+	.a .fin { grid-column: 8; }
+	.b .code { grid-column: 3; }
+	.b .attend { grid-column: 4 / 10; }
+	.b .fin { grid-column: 10; }
+	.temps {
+		color: var(--nj-text-muted);
+		text-align: end;
+		border-top: 2px solid var(--nj-control-border);
+		padding-top: 0.375rem;
+	}
+	.cle {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-size: 0.9375rem;
+	}
+	.carre {
+		width: 1rem;
+		height: 1rem;
+		border-radius: 4px;
+	}
+</style>

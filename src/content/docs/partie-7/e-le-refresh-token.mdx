@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import RefreshToken from '../../../components/schemas/RefreshToken.astro';
 
 Le jeton de la section b vit 15 minutes, et il est impossible de l'annuler avant. Cette durée courte est voulue : si quelqu'un le vole, il ne servira pas longtemps. Mais elle pose un problème d'usage : faut-il redemander son mot de passe à un joueur toutes les 15 minutes ? Allonger la durée de vie règle le confort et ruine la sécurité.
 
@@ -18,6 +19,8 @@ La solution consiste à émettre **deux** jetons à la connexion :
 
 - un **jeton d'accès** (*access token*), court (15 minutes), présenté à chaque requête ;
 - un **refresh token**, long (7 jours), qui ne sert qu'à **obtenir une nouvelle paire de jetons** quand l'accès expire. Il voyage rarement (à la connexion et au renouvellement, jamais à chaque requête) et, surtout, **le serveur le garde en mémoire**, sous forme d'empreinte, donc il peut le révoquer.
+
+<RefreshToken />
 
 ## Un second secret
 

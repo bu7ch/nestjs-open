@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import RefreshToken from '../../../../components/schemas/RefreshToken.astro';
 
 Das Token aus Abschnitt b lebt 15 Minuten und lässt sich vorher nicht für ungültig erklären. Diese kurze Dauer ist gewollt: Wird es gestohlen, nützt es nicht lange. Im Alltag ist sie aber unbequem: Soll ein Spieler alle 15 Minuten sein Passwort neu eingeben? Eine längere Lebensdauer wäre bequem, würde aber die Sicherheit ruinieren.
 
@@ -18,6 +19,8 @@ Die Lösung besteht darin, bei der Anmeldung **zwei** Tokens auszustellen:
 
 - ein kurzlebiges **Access-Token** („Zugriffstoken“, 15 Minuten), das bei jeder Anfrage vorgelegt wird;
 - ein langlebiges **Refresh-Token** (7 Tage), das nur dazu dient, **ein neues Token-Paar zu bekommen**, wenn das Access-Token abläuft. Es ist selten unterwegs (bei der Anmeldung und der Erneuerung, nie bei jeder Anfrage), und vor allem: **Der Server merkt es sich**, in Form eines Hashes, und kann es deshalb widerrufen.
+
+<RefreshToken />
 
 ## Ein zweites Geheimnis
 

@@ -11,8 +11,11 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import Connexion from '../../../components/schemas/Connexion.astro';
 
 Un joueur envoie son pseudo et son mot de passe **une seule fois**, à la connexion. Il faut ensuite qu'il puisse prouver son identité à chaque requête suivante sans renvoyer le mot de passe : c'est le rôle d'un **jeton**. Le serveur en émet un à la connexion, le client le renvoie dans l'en-tête `Authorization` de chaque requête, et le serveur le vérifie.
+
+<Connexion />
 
 ## Ce qu'est un JWT
 

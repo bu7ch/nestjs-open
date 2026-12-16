@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import CycleDeVie from '../../../../components/schemas/CycleDeVie.astro';
 
 请求到达时，并不会直接进入你的控制器方法。它要穿过一系列的层，每一层都有明确的职责，而响应在返回途中会再次经过其中的几层。下面按请求经过的顺序列出这六层：
 
@@ -24,6 +25,8 @@ import Exercice from '../../../../components/Exercice.astro';
 | **拦截器**，之后 | 处理函数返回的值 | 转换响应、记录日志 |
 
 如果抛出了异常，不管在哪里，都会被**异常过滤器**接住，由它生成错误响应。
+
+<CycleDeVie />
 
 ## 三个应用级别
 

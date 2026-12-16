@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import CycleDeVie from '../../../../components/schemas/CycleDeVie.astro';
 
 요청이 도착해도 컨트롤러 메서드로 바로 가지 않아요. 저마다 역할이 뚜렷한 여러 층을 지나고, 응답은 돌아가는 길에 그중 일부를 다시 지나요. 요청이 만나는 순서대로 여섯 층을 정리하면 이래요.
 
@@ -24,6 +25,8 @@ import Exercice from '../../../../components/Exercice.astro';
 | **인터셉터**, 이후 | 핸들러가 반환한 값 | 응답 변환, 로그 |
 
 그리고 어디서든 예외가 던져지면 **예외 필터**가 받아서 에러 응답을 만들어요.
+
+<CycleDeVie />
 
 ## 세 가지 적용 수준
 

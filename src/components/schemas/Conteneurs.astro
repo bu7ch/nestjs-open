@@ -1,0 +1,70 @@
+---
+// Schéma de la partie 10, section c : les quatre services, leur ordre et qui parle à qui.
+import Schema from './Schema.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.conteneurs?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<div class="colonne">
+		<p class="borne aller">{t.machine}</p>
+		<p class="port"><span class="fleche bas" aria-hidden="true"></span><code>localhost:3000</code></p>
+		<div class="enveloppe">
+			<p class="nom"><strong>{t.reseau}</strong></p>
+			<p class="etape api"><strong>3. <code>api</code></strong> <span>{t.api}</span></p>
+			<span class="fleche bas" style="grid-area: 3 / 1" aria-hidden="true"></span>
+			<span class="fleche bas" style="grid-area: 3 / 2" aria-hidden="true"></span>
+			<p class="etape" style="grid-area: 4 / 1"><strong>1. <code>db</code></strong> <span>{t.db}</span></p>
+			<p class="etape" style="grid-area: 4 / 2"><strong>1. <code>redis</code></strong> <span>{t.redis}</span></p>
+			<span class="fleche haut" style="grid-area: 5 / 1" aria-hidden="true"></span>
+			<p class="etape passagere" style="grid-area: 6 / 1"><strong>2. <code>migrations</code></strong> <span>{t.migrations}</span></p>
+			<p class="ordre" style="grid-area: 6 / 2">{t.ordre}</p>
+		</div>
+	</div>
+</Schema>
+
+<style>
+	.colonne {
+		display: grid;
+	}
+	.port {
+		display: grid;
+		grid-template-columns: 1fr auto 1fr;
+		align-items: center;
+		gap: 0.625rem;
+	}
+	.port .fleche {
+		grid-column: 2;
+		height: 1.75rem;
+	}
+	.enveloppe {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 1rem;
+		padding: 0.75rem 1rem 1rem;
+	}
+	.nom,
+	.api {
+		grid-column: 1 / -1;
+		text-align: center;
+	}
+	.nom {
+		margin-bottom: 0.625rem;
+	}
+	.api {
+		border: 2px solid var(--nj-text) !important;
+	}
+	.passagere {
+		border-style: dashed !important;
+	}
+	.ordre {
+		align-self: center;
+		color: var(--nj-text-2);
+		font-size: 0.9375rem;
+	}
+	.enveloppe .fleche.haut {
+		color: var(--aller) !important;
+	}
+</style>

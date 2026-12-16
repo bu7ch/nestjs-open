@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Tables from '../../../../components/schemas/Tables.astro';
 
 Una aldea tiene jugadores, y cada uno tiene un rol. En lugar de meterlo todo en una sola tabla, creamos una para las **aldeas**, otra para los **usuarios** y una tercera, `participations` (participaciones), que dice «este usuario juega en esta aldea, con este rol, y está vivo o muerto». Cada fila de `participations` contiene dos **claves foráneas**: el número de una aldea y el número de un usuario.
 
@@ -18,6 +19,8 @@ Una clave foránea es una columna cuyo valor debe corresponder al `id` de una fi
 
 - `@ManyToOne`: el lado «muchos». **Es el que lleva la columna**: varias participaciones para una aldea.
 - `@OneToMany`: el lado «uno», el inverso. No crea ninguna columna, solo permite leer las participaciones desde una aldea.
+
+<Tables />
 
 ```ts title="src/villages/village.entity.ts" {2,12,13}
 import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';

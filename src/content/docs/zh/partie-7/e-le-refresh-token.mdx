@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import RefreshToken from '../../../../components/schemas/RefreshToken.astro';
 
 b 节的令牌有效期为 15 分钟，在此之前无法作废。这么短的有效期是有意为之：如果有人偷走它，也用不了多久。但这带来了使用上的问题：难道要让玩家每 15 分钟重新输入一次密码吗？延长有效期固然方便了，安全性却毁了。
 
@@ -18,6 +19,8 @@ b 节的令牌有效期为 15 分钟，在此之前无法作废。这么短的�
 
 - 一个**访问令牌**（*access token*），有效期短（15 分钟），每次请求都要出示；
 - 一个 **refresh token**（刷新令牌），有效期长（7 天），只用来在访问令牌过期时**换取一对新令牌**。它很少在网络上传输（只在登录和续期时，从不随每次请求发送），而且最重要的是，**服务器会记住它**，以指纹的形式保存，因此可以撤销它。
+
+<RefreshToken />
 
 ## 第二个密钥
 

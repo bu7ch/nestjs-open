@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Phases from '../../../../components/schemas/Phases.astro';
 
 Un día en la aldea dura cinco minutos; una noche, dos. Pasado ese tiempo, la fase debe cambiar **sola**, y cada jugador debe enterarse en menos de un segundo. Lo primero que se nos ocurre es un `setTimeout`:
 
@@ -145,6 +146,8 @@ export class PhasesProcessor extends WorkerHost {
 - Líneas 24 a 26: el cambio en sí, en la base de datos; luego el anuncio a los jugadores de la sala de la aldea (`diffuserPhase` hace `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)`); y después la programación de la fase siguiente. Así la aldea funciona sola, del día a la noche y de la noche al día.
 
 `changerPhase` es un simple `update` en `VillagesService`. Cuando empieza una partida, el servicio que la lanza es quien llama a `programmerFin` para el primer día.
+
+<Phases />
 
 ### Por qué `fin-jour-12` y no `fin-12`
 

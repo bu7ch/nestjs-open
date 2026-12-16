@@ -10,8 +10,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import EchangeHttp from '../../../../components/schemas/EchangeHttp.astro';
 
 Wenn du eine Adresse in deinen Browser eingibst, schickt er eine **HTTP-Anfrage** an einen Server. Der Server antwortet mit einer **HTTP-Antwort**. Der ganze Kurs beruht auf diesem Austausch.
+
+<EchangeHttp />
 
 ```http
 GET /api/villages HTTP/1.1

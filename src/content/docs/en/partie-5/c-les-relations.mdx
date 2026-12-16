@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Tables from '../../../../components/schemas/Tables.astro';
 
 A village has players, each with a role. Rather than putting everything in a single table, we create one for **villages**, one for **users** (`utilisateurs`), and a third, `participations`, that says "this user plays in this village, with this role, and is alive or dead". Each row of `participations` contains two **foreign keys**: the number of a village, and the number of a user.
 
@@ -18,6 +19,8 @@ A foreign key is a column whose value must match the `id` of a row in another ta
 
 - `@ManyToOne`: the "many" side. **It carries the column**: many participations for one village.
 - `@OneToMany`: the "one" side, the inverse. It creates no column; it only lets you read the participations from a village.
+
+<Tables />
 
 ```ts title="src/villages/village.entity.ts" {2,12,13}
 import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';

@@ -10,8 +10,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Attente from '../../../../components/schemas/Attente.astro';
 
 读取文件、查询数据库、调用别的 API：这些操作都要花时间。后端服务器不能卡在那里干等，它必须能在这段时间里处理其他请求。所以这些操作都是**异步**的。
+
+<Attente />
 
 ## 回调，以及它的问题
 

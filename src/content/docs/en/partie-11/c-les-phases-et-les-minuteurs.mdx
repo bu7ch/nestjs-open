@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Phases from '../../../../components/schemas/Phases.astro';
 
 A village day lasts five minutes, a night two. In the end, the phase has to change **on its own**, and every player has to find out within a second. The first reflex is a `setTimeout`:
 
@@ -145,6 +146,8 @@ export class PhasesProcessor extends WorkerHost {
 - Lines 24 to 26: the switch itself, in the database (`changerPhase`, "change phase"), then the announcement to the players in the village's room (`diffuserPhase`, "broadcast phase", does `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)`), then the scheduling of the next phase. The village thus runs on its own, from day to night.
 
 `changerPhase` is a simple `update` in `VillagesService`. When a game starts, the service that launches it calls `programmerFin` for the first day.
+
+<Phases />
 
 ### Why `fin-jour-12` and not `fin-12`
 

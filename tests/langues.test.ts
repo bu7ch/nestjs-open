@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codeDe, langues, separerLangue } from '../src/langues.mjs';
 import { etapes, parties } from '../src/parties.mjs';
+import { textes } from '../src/components/schemas/textes.mjs';
 import { comparerCode } from '../src/verifierCode.ts';
 import { numerosDExercices } from '../src/verifierExercices.ts';
 import { verifierReferences, type PageReference } from '../src/verifierReferences.ts';
@@ -61,6 +62,18 @@ test('chaque langue a toutes les chaînes d’interface, avec les mêmes variabl
 	}
 });
 
+test('chaque schéma a tous ses textes dans chaque langue', () => {
+	for (const [schema, parLangue] of Object.entries(textes)) {
+		for (const { code } of langues) {
+			assert.deepEqual(Object.keys(parLangue[code] ?? {}), Object.keys(parLangue.fr!), `${schema} : ${code}`);
+			assert.ok(Object.values(parLangue[code]!).every(Boolean), `${schema} : texte vide en ${code}`);
+		}
+	}
+});
+
+/** Composants de schéma d'une page, dans l'ordre (« <CycleDeVie /> »). */
+const schemasDe = (body: string) => [...body.matchAll(/^import (\w+) from '[^']*\/schemas\//gm)].map((m) => m[1]).filter((nom) => body.includes(`<${nom} />`));
+
 for (const { code, nom } of langues) {
 	test(`${nom} : renvois valides dans tout le cours`, () => {
 		const pages = pagesDuCours(code);
@@ -75,6 +88,7 @@ for (const { code, nom } of traductions) {
 		assert.deepEqual([...francais.keys()].filter((k) => !pages.has(k)), [], 'pages sans traduction');
 		assert.deepEqual([...pages.keys()].filter((k) => !francais.has(k)), [], 'pages sans version française');
 		for (const [cle, page] of francais) {
+			assert.deepEqual(schemasDe(pages.get(cle)!.body), schemasDe(page.body), `schémas différents dans ${cle}`);
 			assert.deepEqual(numerosDExercices(pages.get(cle)!.body), numerosDExercices(page.body), `exercices différents dans ${cle}`);
 		}
 		assert.deepEqual([...francais].flatMap(([cle, page]) => comparerCode(`${code}/${cle}`, page.body, pages.get(cle)!.body)), []);

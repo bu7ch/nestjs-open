@@ -10,8 +10,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Attente from '../../../../components/schemas/Attente.astro';
 
 파일 읽기, 데이터베이스 조회, 다른 API 호출 같은 작업에는 시간이 걸려요. 백엔드 서버가 멈춰 서서 기다리기만 할 수는 없어요. 그동안 다른 요청도 처리해야 하니까요. 그래서 이런 작업은 **비동기**로 이루어져요.
+
+<Attente />
 
 ## 콜백과 그 문제점
 

@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Salles from '../../../../components/schemas/Salles.astro';
 
 At the end of section a, anyone can connect, enter any village and speak in it under an anonymous identifier. For a Werewolf game, that is worse than a flaw: the game rests on what everyone **doesn't know**. The wolves confer at night without the village hearing them, a player only knows their own role, and a dead player no longer whispers anything to the living. A single misrouted message, and the game is ruined.
 
@@ -133,6 +134,8 @@ Each connected player enters rooms, according to what they are **allowed** to re
 | `village:12` | all participants | the day chat, phase changes, deaths |
 | `village:12:loups` | the **living** wolves | the night chat |
 | `village:12:joueur:5` | this player's sockets (they may have two tabs open) | what concerns only them |
+
+<Salles />
 
 ```ts title="src/jeu/jeu.gateway.ts"
 export const salleDuVillage = (villageId: number) => `village:${villageId}`;

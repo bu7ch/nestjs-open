@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Phases from '../../../../components/schemas/Phases.astro';
 
 Ein Tag im Dorf dauert fünf Minuten, eine Nacht zwei. Danach muss die Phase **von allein** wechseln, und jeder Spieler muss es innerhalb einer Sekunde erfahren. Der erste Reflex ist ein `setTimeout`:
 
@@ -145,6 +146,8 @@ export class PhasesProcessor extends WorkerHost {
 - Zeilen 24 bis 26: der Wechsel selbst in der Datenbank, dann die Meldung an die Spieler im Raum des Dorfs (`diffuserPhase` ruft `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)` auf), dann die Planung der nächsten Phase. So läuft das Dorf ganz von allein, vom Tag in die Nacht und zurück.
 
 `changerPhase` („Phase wechseln“) ist ein einfaches `update` im `VillagesService`. Wenn eine Spielrunde beginnt, ruft der Service, der sie startet, `programmerFin` („Ende planen“) für den ersten Tag auf.
+
+<Phases />
 
 ### Warum `fin-jour-12` und nicht `fin-12`
 

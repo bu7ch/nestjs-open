@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Injection from '../../../../components/schemas/Injection.astro';
 
 到目前为止，`VillagesController` 包办了一切：既保存数据，*又*响应请求。**服务**（service）把两者分开：逻辑（和数据）放在一个带 `@Injectable()` 的类里，控制器通过构造函数直接拿到现成的服务。
 
@@ -76,6 +77,8 @@ export class VillagesModule {}
 ```
 
 默认情况下，对于每个服务，NestJS 在整个应用中**只创建一个实例**（这叫*单例*，singleton）：它的状态在请求之间会一直保留。所以在某次请求中对 `this.villages` 执行的 `push`，下一次请求也能看到。
+
+<Injection />
 
 ## 服务也可以注入另一个服务
 

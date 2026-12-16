@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import RefreshToken from '../../../../components/schemas/RefreshToken.astro';
 
 섹션 b의 토큰은 수명이 15분이고, 그 전에는 취소할 수 없어요. 일부러 짧게 정한 거예요. 누가 훔쳐 가도 오래 쓰지 못하니까요. 하지만 쓰기에는 불편해요. 플레이어에게 15분마다 비밀번호를 다시 물어봐야 할까요? 수명을 늘리면 편해지지만 보안이 무너져요.
 
@@ -18,6 +19,8 @@ import Exercice from '../../../../components/Exercice.astro';
 
 - **액세스 토큰**(*access token*): 수명이 짧고(15분), 요청마다 제시해요.
 - **리프레시 토큰**(*refresh token*): 수명이 길고(7일), 액세스 토큰이 만료됐을 때 **새 토큰 한 쌍을 받는** 데만 써요. 전송되는 일이 드물고(로그인과 갱신 때만, 요청마다 보내지 않아요), 무엇보다 **서버가 기억해 둬요**. 해시값 형태로 저장하기 때문에 서버가 무효화할 수 있어요.
+
+<RefreshToken />
 
 ## 두 번째 비밀 키
 

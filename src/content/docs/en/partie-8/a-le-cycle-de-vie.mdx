@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import CycleDeVie from '../../../../components/schemas/CycleDeVie.astro';
 
 When a request arrives, it does not go straight to your controller method. It goes through a series of layers, each with a precise role, and the response passes back through some of them on the way out. Here are the six layers, in the order the request meets them:
 
@@ -24,6 +25,8 @@ When a request arrives, it does not go straight to your controller method. It go
 | **Interceptor**, after | the value returned by the handler | transform the response, log |
 
 And if an exception is thrown, anywhere, an **exception filter** catches it and builds the error response.
+
+<CycleDeVie />
 
 ## Three levels of application
 
