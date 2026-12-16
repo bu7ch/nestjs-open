@@ -40,6 +40,7 @@ Cours en ligne gratuit pour apprendre NestJS en partant de zéro, sur le modèle
 
 ## Conventions
 
+- README : `README.md` (français, fait foi) et `README.{en,es,de,ko,zh}.md`, à modifier ensemble ; chacun commence par les liens vers les autres.
 - Textes du site en français, tutoiement, phrases courtes, pas de jargon non expliqué.
 - Toute chaîne d'interface existe dans les six langues (`src/content/i18n/*.json`).
 - Accessibilité : cibles tactiles ≥ 44 px, contraste texte ≥ 4.5:1, vrais `<button>` / `<a>` / `<label>`.
