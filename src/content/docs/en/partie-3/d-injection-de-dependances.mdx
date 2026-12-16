@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Injection from '../../../../components/schemas/Injection.astro';
 
 So far, `VillagesController` does everything: it holds the data *and* answers requests. A **service** separates the two: the logic (and the data) live in an `@Injectable()` class, which the controller receives ready-made through its constructor.
 
@@ -76,6 +77,8 @@ export class VillagesModule {}
 ```
 
 By default, NestJS creates **only one instance** of a service for the whole application (we say it is a *singleton*): its state survives from one request to the next. A `push` into `this.villages` during one request will therefore be visible in the next request.
+
+<Injection />
 
 ## A service can inject another
 

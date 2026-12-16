@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import Salles from '../../../components/schemas/Salles.astro';
 
 À la fin de la section a, n'importe qui peut se connecter, entrer dans n'importe quel village et y parler sous un identifiant anonyme. Pour un Loup-Garou, c'est pire qu'un défaut : le jeu repose sur ce que chacun **ne sait pas**. Les loups se concertent la nuit sans que le village les entende, un joueur ne connaît que son propre rôle, et un mort ne souffle plus rien aux vivants. Un seul message mal aiguillé, et la partie est gâchée.
 
@@ -133,6 +134,8 @@ Chaque joueur connecté entre dans des salles, selon ce qu'il a **le droit** de 
 | `village:12` | tous les participants | le chat du jour, les changements de phase, les morts |
 | `village:12:loups` | les loups **vivants** | le chat de la nuit |
 | `village:12:joueur:5` | les sockets de ce joueur (il peut avoir deux onglets ouverts) | ce qui ne concerne que lui |
+
+<Salles />
 
 ```ts title="src/jeu/jeu.gateway.ts"
 export const salleDuVillage = (villageId: number) => `village:${villageId}`;

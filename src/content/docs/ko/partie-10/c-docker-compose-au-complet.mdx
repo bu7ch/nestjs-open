@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Conteneurs from '../../../../components/schemas/Conteneurs.astro';
 
 파트 5의 `docker-compose.yml`은 서비스 하나, 데이터베이스만 실행해요. API는 그 옆에서 `npm run start:dev`로 돌아가죠. 프로덕션에서는 모두가 올바른 순서로 함께 시작해야 해요. 먼저 데이터베이스, 다음에 마이그레이션, 그다음에 API예요. 그것도 의존하는 것이 **준비된** 다음에만요. 이제 파일에 서비스 세 개, 즉 Redis, 마이그레이션, API를 추가해요.
 
@@ -123,6 +124,8 @@ beforeEach(async () => {
 ```
 
 ## 완성된 파일
+
+<Conteneurs />
 
 ```yaml title="docker-compose.yml" {1-6,20,37,41,53-59,61}
 x-connexion-base: &connexion-base

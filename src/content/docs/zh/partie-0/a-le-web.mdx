@@ -10,8 +10,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import EchangeHttp from '../../../../components/schemas/EchangeHttp.astro';
 
 当你在浏览器里输入一个地址时，浏览器会向服务器发送一个 **HTTP 请求**。服务器则返回一个 **HTTP 响应**。整门课程都建立在这一来一回之上。
+
+<EchangeHttp />
 
 ```http
 GET /api/villages HTTP/1.1

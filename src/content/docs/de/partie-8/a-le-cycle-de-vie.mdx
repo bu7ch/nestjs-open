@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import CycleDeVie from '../../../../components/schemas/CycleDeVie.astro';
 
 Wenn eine Anfrage eintrifft, geht sie nicht direkt an deine Controller-Methode. Sie durchläuft eine Reihe von Schichten, jede mit einer klaren Aufgabe, und die Antwort kommt auf dem Rückweg an einigen davon wieder vorbei. Hier sind die sechs Schritte, in der Reihenfolge, in der die Anfrage sie erreicht:
 
@@ -24,6 +25,8 @@ Wenn eine Anfrage eintrifft, geht sie nicht direkt an deine Controller-Methode. 
 | **Interceptor**, danach | den Rückgabewert des Handlers | die Antwort umwandeln, protokollieren |
 
 Und wenn irgendwo eine Exception geworfen wird, fängt ein **Exception-Filter** sie auf und baut daraus die Fehlerantwort.
+
+<CycleDeVie />
 
 ## Drei Ebenen der Anwendung
 

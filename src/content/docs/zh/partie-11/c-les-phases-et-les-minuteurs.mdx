@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Phases from '../../../../components/schemas/Phases.astro';
 
 村庄的白天持续五分钟，夜晚两分钟。时间一到，阶段必须**自动**切换，每个玩家都要在一秒之内知道。第一反应往往是用 `setTimeout`：
 
@@ -145,6 +146,8 @@ export class PhasesProcessor extends WorkerHost {
 - 第 24 至 26 行：先在数据库里完成切换，然后通知村庄房间里的玩家（`diffuserPhase`，“广播阶段”，执行的是 `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)`），最后安排下一个阶段的结束。这样，村庄就会自己昼夜交替地运转下去。
 
 `changerPhase` 只是 `VillagesService` 里的一个简单的 `update`。对局开始时，由启动对局的服务为第一个白天调用 `programmerFin`（“安排结束”）。
+
+<Phases />
 
 ### 为什么是 `fin-jour-12`，而不是 `fin-12`
 

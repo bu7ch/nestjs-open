@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import Conteneurs from '../../../components/schemas/Conteneurs.astro';
 
 Ton `docker-compose.yml` de la partie 5 ne lance qu'un service : la base. L'API tourne à côté, avec `npm run start:dev`. En production, tout doit démarrer ensemble, dans le bon ordre : la base d'abord, puis les migrations, puis l'API, et seulement quand ce dont elle dépend est **prêt**. On complète le fichier avec trois services : Redis, les migrations et l'API elle-même.
 
@@ -123,6 +124,8 @@ beforeEach(async () => {
 ```
 
 ## Le fichier complet
+
+<Conteneurs />
 
 ```yaml title="docker-compose.yml" {1-6,20,37,41,53-59,61}
 x-connexion-base: &connexion-base

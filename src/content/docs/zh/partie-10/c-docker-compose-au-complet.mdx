@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Conteneurs from '../../../../components/schemas/Conteneurs.astro';
 
 第 5 部分的 `docker-compose.yml` 只启动一个服务：数据库。API 在旁边用 `npm run start:dev` 运行。到了生产环境，一切都要一起启动，而且顺序要对：先是数据库，然后是迁移，最后是 API，并且要等它所依赖的东西**准备就绪**才行。我们给这个文件再加三个服务：Redis、迁移和 API 本身。
 
@@ -123,6 +124,8 @@ beforeEach(async () => {
 ```
 
 ## 完整的文件
+
+<Conteneurs />
 
 ```yaml title="docker-compose.yml" {1-6,20,37,41,53-59,61}
 x-connexion-base: &connexion-base

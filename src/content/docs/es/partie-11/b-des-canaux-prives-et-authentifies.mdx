@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Salles from '../../../../components/schemas/Salles.astro';
 
 Al final de la sección a, cualquiera puede conectarse, entrar en cualquier aldea y hablar en ella con un identificador anónimo. Para un juego de Hombres Lobo, es peor que un defecto: el juego se basa en lo que cada uno **no sabe**. Los lobos se ponen de acuerdo por la noche sin que la aldea los oiga, un jugador solo conoce su propio rol, y un muerto ya no les sopla nada a los vivos. Un solo mensaje mal dirigido y la partida se echa a perder.
 
@@ -135,6 +136,8 @@ Cada jugador conectado entra en unas salas u otras, según lo que tiene **derech
 | `village:12` | todos los participantes | el chat del día, los cambios de fase, las muertes |
 | `village:12:loups` | los lobos **vivos** | el chat de la noche |
 | `village:12:joueur:5` | los sockets de ese jugador (puede tener dos pestañas abiertas) | lo que solo le concierne a él |
+
+<Salles />
 
 ```ts title="src/jeu/jeu.gateway.ts"
 export const salleDuVillage = (villageId: number) => `village:${villageId}`;

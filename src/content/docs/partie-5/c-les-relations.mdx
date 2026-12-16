@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import Tables from '../../../components/schemas/Tables.astro';
 
 Un village a des joueurs, qui ont chacun un rôle. Plutôt que de tout mettre dans une seule table, on en crée une pour les **villages**, une pour les **utilisateurs**, et une troisième — `participations` — qui dit « cet utilisateur joue dans ce village, avec ce rôle, et il est vivant ou mort ». Chaque ligne de `participations` contient deux **clés étrangères** : le numéro d'un village, et le numéro d'un utilisateur.
 
@@ -18,6 +19,8 @@ Une clé étrangère est une colonne dont la valeur doit correspondre à l'`id` 
 
 - `@ManyToOne` : le côté « plusieurs ». **C'est lui qui porte la colonne** : plusieurs participations pour un village.
 - `@OneToMany` : le côté « un », l'inverse. Il ne crée aucune colonne, il permet seulement de lire les participations depuis un village.
+
+<Tables />
 
 ```ts title="src/villages/village.entity.ts" {2,12,13}
 import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'typeorm';

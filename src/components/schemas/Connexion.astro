@@ -1,0 +1,27 @@
+---
+// Schéma de la partie 7, section b : du mot de passe au jeton.
+import Schema from './Schema.astro';
+import Echange from './Echange.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.connexion?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<Echange
+		acteurs={[t.client, 'API', t.base]}
+		etapes={[
+			{ titre: t.momentConnexion },
+			{ de: 0, vers: 1, ton: 'aller', code: 'POST /api/auth/connexion', texte: t.identifiants },
+			{ de: 1, vers: 2, ton: 'aller', texte: t.cherche },
+			{ de: 2, vers: 1, ton: 'retour', texte: t.empreinte },
+			{ chez: 1, texte: t.signe },
+			{ de: 1, vers: 0, ton: 'retour', code: 'accessToken', texte: t.duree },
+			{ titre: t.momentSuite },
+			{ de: 0, vers: 1, ton: 'aller', code: 'Authorization: Bearer …', texte: t.sansMotDePasse },
+			{ chez: 1, texte: t.verifie },
+			{ de: 1, vers: 0, ton: 'retour', texte: t.reponse },
+		]}
+	/>
+</Schema>

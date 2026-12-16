@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Salles from '../../../../components/schemas/Salles.astro';
 
 Am Ende von Abschnitt a kann sich jeder verbinden, jedes beliebige Dorf betreten und dort unter einer anonymen Kennung sprechen. Für Werwolf ist das schlimmer als ein Schönheitsfehler: Das Spiel lebt von dem, was jeder **nicht weiß**. Die Werwölfe beraten sich nachts, ohne dass das Dorf sie hört, ein Spieler kennt nur seine eigene Rolle, und ein Toter flüstert den Lebenden nichts mehr zu. Eine einzige fehlgeleitete Nachricht, und die Spielrunde ist verdorben.
 
@@ -133,6 +134,8 @@ Jeder verbundene Spieler betritt Räume, je nachdem, was er bekommen **darf**:
 | `village:12` | alle Teilnehmer | der Chat am Tag, die Phasenwechsel, die Toten |
 | `village:12:loups` | die **lebenden** Werwölfe | der Chat in der Nacht |
 | `village:12:joueur:5` | die Sockets dieses Spielers (er kann zwei Tabs offen haben) | was nur ihn betrifft |
+
+<Salles />
 
 ```ts title="src/jeu/jeu.gateway.ts"
 export const salleDuVillage = (villageId: number) => `village:${villageId}`;

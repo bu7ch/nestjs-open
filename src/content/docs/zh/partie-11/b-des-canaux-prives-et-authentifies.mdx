@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Salles from '../../../../components/schemas/Salles.astro';
 
 到 a 节结束时，任何人都能连接进来，进入任何一个村庄，并用匿名标识在里面说话。对狼人杀来说，这不只是个缺陷：这个游戏靠的就是每个人**不知道**什么。狼人在夜里商量，村庄听不到；玩家只知道自己的角色；死者不能再给活人任何提示。只要有一条消息送错了地方，这场对局就毁了。
 
@@ -133,6 +134,8 @@ io(url, { auth: { jeton: <vrai jeton> } }) → connect
 | `village:12` | 所有参与者 | 白天的聊天、阶段切换、死亡 |
 | `village:12:loups` | **活着**的狼人 | 夜晚的聊天 |
 | `village:12:joueur:5` | 这个玩家的各个 socket（他可能开了两个标签页） | 只和他有关的内容 |
+
+<Salles />
 
 ```ts title="src/jeu/jeu.gateway.ts"
 export const salleDuVillage = (villageId: number) => `village:${villageId}`;

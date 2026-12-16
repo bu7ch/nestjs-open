@@ -11,8 +11,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Connexion from '../../../../components/schemas/Connexion.astro';
 
 玩家只在登录时发送**一次**昵称和密码。之后的每次请求，他都要能证明自己的身份，又不必重新发送密码：这就是**令牌**（token）的作用。服务器在登录时签发一个令牌，客户端在每次请求的 `Authorization` 头中把它带回来，由服务器验证。
+
+<Connexion />
 
 ## 什么是 JWT
 

@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import CycleDeVie from '../../../components/schemas/CycleDeVie.astro';
 
 Quand une requête arrive, elle ne va pas directement à ta méthode de contrôleur. Elle traverse une série de couches, chacune avec un rôle précis, et la réponse repasse par certaines d'entre elles au retour. Voici les six couches, dans l'ordre où la requête les rencontre :
 
@@ -24,6 +25,8 @@ Quand une requête arrive, elle ne va pas directement à ta méthode de contrôl
 | **Interceptor**, après | la valeur renvoyée par le handler | transformer la réponse, journaliser |
 
 Et si une exception est levée, où que ce soit, elle est récupérée par un **filtre d'exceptions**, qui fabrique la réponse d'erreur.
+
+<CycleDeVie />
 
 ## Trois niveaux d'application
 

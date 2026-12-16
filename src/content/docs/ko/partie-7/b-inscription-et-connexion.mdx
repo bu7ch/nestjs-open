@@ -11,8 +11,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Connexion from '../../../../components/schemas/Connexion.astro';
 
 플레이어는 닉네임과 비밀번호를 로그인할 때 **딱 한 번** 보내요. 그 뒤로는 비밀번호를 다시 보내지 않고도 요청마다 자신의 신원을 증명할 수 있어야 해요. 이것이 **토큰**의 역할이에요. 로그인하면 서버가 토큰을 발급하고, 클라이언트는 요청마다 `Authorization` 헤더에 토큰을 담아 보내고, 서버는 그것을 확인해요.
+
+<Connexion />
 
 ## JWT란
 

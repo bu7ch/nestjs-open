@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import RefreshToken from '../../../../components/schemas/RefreshToken.astro';
 
 El token de la sección b vive 15 minutos, y es imposible anularlo antes. Esa duración corta es intencionada: si alguien lo roba, no le servirá mucho tiempo. Pero plantea un problema de uso: ¿hay que volver a pedirle la contraseña a un jugador cada 15 minutos? Alargar la vida del token resuelve la comodidad y arruina la seguridad.
 
@@ -18,6 +19,8 @@ La solución consiste en emitir **dos** tokens al iniciar sesión:
 
 - un **token de acceso** (*access token*), corto (15 minutos), que se presenta en cada petición;
 - un **refresh token**, largo (7 días), que solo sirve para **obtener un nuevo par de tokens** cuando el de acceso expira. Viaja pocas veces (al iniciar sesión y al renovar, nunca en cada petición) y, sobre todo, **el servidor guarda constancia de él**, en forma de hash, así que puede revocarlo.
+
+<RefreshToken />
 
 ## Un segundo secreto
 

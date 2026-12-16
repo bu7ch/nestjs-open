@@ -10,8 +10,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Attente from '../../../../components/schemas/Attente.astro';
 
 Reading a file, querying a database, calling another API: these operations take time. A backend server can't stay stuck waiting. It has to be able to handle other requests in the meantime. That is why these operations are **asynchronous**.
+
+<Attente />
 
 ## Callbacks, and their problem
 

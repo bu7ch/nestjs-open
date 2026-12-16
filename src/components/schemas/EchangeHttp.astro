@@ -1,0 +1,20 @@
+---
+// Schéma de la partie 0, section a : une requête, une réponse.
+import Schema from './Schema.astro';
+import Echange from './Echange.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.echangeHttp?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<Echange
+		acteurs={[t.navigateur, t.serveur]}
+		etapes={[
+			{ de: 0, vers: 1, ton: 'aller', code: 'GET /api/villages', texte: t.requete },
+			{ chez: 1, texte: t.travail },
+			{ de: 1, vers: 0, ton: 'retour', code: '200 OK', texte: t.reponse },
+		]}
+	/>
+</Schema>

@@ -11,8 +11,11 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import Connexion from '../../../../components/schemas/Connexion.astro';
 
 A player sends their nickname and password **just once**, at login. After that, they need to prove their identity on every following request without sending the password again: that's the job of a **token**. The server issues one at login, the client sends it back in the `Authorization` header of every request, and the server checks it.
+
+<Connexion />
 
 ## What a JWT is
 

@@ -1,0 +1,81 @@
+---
+// Schéma de la partie 5, section c : les trois tables et leurs clés étrangères.
+import Schema from './Schema.astro';
+import { codeDe } from '../../langues.mjs';
+import { textes } from './textes.mjs';
+
+const t = textes.tables?.[codeDe(Astro.currentLocale)] ?? {};
+---
+
+<Schema legende={t.legende}>
+	<div class="tables">
+		<div class="table">
+			<p class="titre"><code>villages</code></p>
+			<ul><li><code>id</code></li><li><code>nom</code></li></ul>
+		</div>
+		<p class="lien"><span>{t.unVillage}</span><span class="trait" aria-hidden="true"></span><span>{t.plusieurs}</span></p>
+		<div class="table centre">
+			<p class="titre"><code>participations</code></p>
+			<ul>
+				<li><code>id</code></li>
+				<li><code>role</code></li>
+				<li><code>vivant</code></li>
+				<li class="cle"><code>villageId</code> <span>{t.cle} <code>villages.id</code></span></li>
+				<li class="cle"><code>utilisateurId</code> <span>{t.cle} <code>utilisateurs.id</code></span></li>
+			</ul>
+		</div>
+		<p class="lien"><span>{t.plusieurs}</span><span class="trait" aria-hidden="true"></span><span>{t.unUtilisateur}</span></p>
+		<div class="table">
+			<p class="titre"><code>utilisateurs</code></p>
+			<ul><li><code>id</code></li><li><code>pseudo</code></li></ul>
+		</div>
+	</div>
+</Schema>
+
+<style>
+	.tables {
+		display: grid;
+		justify-items: center;
+	}
+	.table {
+		width: min(100%, 18rem);
+		border: 1px solid var(--nj-control-border);
+		border-radius: 10px;
+		overflow: hidden;
+	}
+	.centre {
+		border: 2px solid var(--nj-text);
+	}
+	.titre {
+		padding: 0.375rem 0.875rem;
+		background: var(--nj-badge-lg-bg);
+		color: var(--nj-badge-lg-text);
+		font-weight: 600;
+	}
+	li {
+		padding: 0.3125rem 0.875rem;
+		border-top: 1px solid var(--nj-separator);
+	}
+	.cle > code {
+		color: var(--aller);
+		font-weight: 600;
+	}
+	.cle span {
+		display: block;
+		font-size: 0.875rem;
+		color: var(--nj-text-2);
+	}
+	.lien {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.125rem;
+		padding-block: 0.375rem;
+		font-size: 0.9375rem;
+	}
+	.trait {
+		width: 2px;
+		height: 1.25rem;
+		background: var(--aller);
+	}
+</style>

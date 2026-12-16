@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../../components/Exercices.astro';
 import Exercice from '../../../../components/Exercice.astro';
+import CycleDeVie from '../../../../components/schemas/CycleDeVie.astro';
 
 Cuando llega una petición, no va directamente a tu método de controlador. Atraviesa una serie de capas, cada una con un papel preciso, y la respuesta vuelve a pasar por algunas de ellas a la vuelta. Estas son las seis capas, en el orden en que la petición las encuentra:
 
@@ -24,6 +25,8 @@ Cuando llega una petición, no va directamente a tu método de controlador. Atra
 | **Interceptor**, después | el valor que devuelve el handler | transformar la respuesta, escribir en los logs |
 
 Y si se lanza una excepción, donde sea, la recoge un **filtro de excepciones**, que fabrica la respuesta de error.
+
+<CycleDeVie />
 
 ## Tres niveles de aplicación
 

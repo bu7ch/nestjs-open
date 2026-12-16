@@ -11,6 +11,7 @@ sidebar:
 
 import Exercices from '../../../components/Exercices.astro';
 import Exercice from '../../../components/Exercice.astro';
+import Phases from '../../../components/schemas/Phases.astro';
 
 Une journée de village dure cinq minutes, une nuit deux. Au bout du compte, la phase doit changer **toute seule**, et chaque joueur doit l'apprendre dans la seconde. Le premier réflexe, c'est un `setTimeout` :
 
@@ -145,6 +146,8 @@ export class PhasesProcessor extends WorkerHost {
 - Lignes 24 à 26 : la bascule elle-même, en base, puis l'annonce aux joueurs de la salle du village (`diffuserPhase` fait `serveur.to(salleDuVillage(villageId)).emit('phase:changee', …)`), puis la programmation de la phase suivante. Le village tourne ainsi tout seul, de jour en nuit.
 
 `changerPhase` est un simple `update` dans `VillagesService`. Quand une partie commence, c'est le service qui la lance qui appelle `programmerFin` pour la première journée.
+
+<Phases />
 
 ### Pourquoi `fin-jour-12` et pas `fin-12`
 
