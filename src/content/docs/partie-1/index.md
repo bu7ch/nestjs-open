@@ -16,3 +16,7 @@ NestJS est écrit en TypeScript et s'appuie beaucoup sur les classes et les déc
 - **b.** L'asynchrone : callbacks, promesses, `async`/`await`.
 - **c.** TypeScript, les bases : installer le compilateur, types, interfaces.
 - **d.** TypeScript, classes et décorateurs.
+
+## Tes exercices
+
+Tu les écris dans le [dépôt d'exercices](https://github.com/bu7ch/nestjs-open-exercices). Clone-le (ou forke-le d'abord, pour garder ton travail sur ton compte GitHub), puis lance `npm install` dedans. Chaque consigne donne le fichier à créer dans le dossier `partie-1/` et ce qu'il doit exporter avec `export` : des tests importent tes fonctions pour les vérifier. Lance-les avec `npm run test:partie-1`, ou un seul exercice avec `npm run exo 1.3`.

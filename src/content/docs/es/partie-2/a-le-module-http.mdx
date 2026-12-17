@@ -99,11 +99,11 @@ function lireCorps(req) {
 <Exercices partie={2} de={1} a={4}>
 
 <Exercice numero="2.1" titre="Un servidor mínimo">
-Escribe `serveur.mjs`: un servidor que responde `Bonjour !` («¡Hola!») en texto plano, en cualquier URL. Ejecútalo y luego comprueba con `curl http://localhost:3000`.
+Escribe `partie-2/serveur.mjs`: un servidor que responde `Bonjour !` («¡Hola!») en texto plano, en cualquier URL. Ejecútalo y luego comprueba con `curl http://localhost:3000`.
 </Exercice>
 
 <Exercice numero="2.2" titre="Enrutar dos rutas">
-Añade una ruta `GET /api/villages` que devuelva un array de aldeas en JSON (al menos `id` y `nom`, el nombre). Cualquier otra petición debe devolver un código de estado `404` con `{ "message": "Route inconnue" }` («Ruta desconocida»), también en JSON.
+Añade una ruta `GET /api/villages` que devuelva un array de aldeas en JSON (al menos `id` y `nom`, el nombre). Mantén la respuesta `Bonjour !` para `GET /`. Cualquier otra petición debe devolver un código de estado `404` con `{ "message": "Route inconnue" }` («Ruta desconocida»), también en JSON.
 </Exercice>
 
 <Exercice numero="2.3" titre="Una aldea concreta y un orden">

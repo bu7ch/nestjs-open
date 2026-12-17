@@ -99,11 +99,11 @@ function lireCorps(req) {
 <Exercices partie={2} de={1} a={4}>
 
 <Exercice numero="2.1" titre="最小的服务器">
-写一个 `serveur.mjs`：无论访问哪个 URL，服务器都以纯文本返回 `Bonjour !`（“你好！”）。运行它，然后用 `curl http://localhost:3000` 检查。
+写一个 `partie-2/serveur.mjs`：无论访问哪个 URL，服务器都以纯文本返回 `Bonjour !`（“你好！”）。运行它，然后用 `curl http://localhost:3000` 检查。
 </Exercice>
 
 <Exercice numero="2.2" titre="处理两个路由">
-添加一个路由 `GET /api/villages`，以 JSON 返回一个村庄数组（至少包含 `id` 和 `nom`）。其他任何请求都必须返回状态码 `404` 和 `{ "message": "Route inconnue" }`（“未知路由”），同样是 JSON 格式。
+添加一个路由 `GET /api/villages`，以 JSON 返回一个村庄数组（至少包含 `id` 和 `nom`）。`GET /` 仍然返回 `Bonjour !`。其他任何请求都必须返回状态码 `404` 和 `{ "message": "Route inconnue" }`（“未知路由”），同样是 JSON 格式。
 </Exercice>
 
 <Exercice numero="2.3" titre="获取某个村庄，再加上排序">

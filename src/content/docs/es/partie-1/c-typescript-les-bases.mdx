@@ -15,7 +15,7 @@ import Exercice from '../../../../components/Exercice.astro';
 
 ## Instalar TypeScript
 
-En una carpeta cualquiera, instala el compilador:
+El repositorio de ejercicios ya lo ha instalado, con su `npm install`. En otro lugar, en una carpeta cualquiera, instala el compilador:
 
 ```bash
 npm install --save-dev typescript
@@ -28,7 +28,7 @@ npx tsc mon-fichier.ts
 node mon-fichier.js
 ```
 
-No necesitas `tsconfig.json` para estos ejercicios: sin él, `tsc` compila un solo archivo con una configuración por defecto que sirve perfectamente. Crearás uno con la CLI de NestJS, en la parte 3, y su propia configuración reemplazará a esta.
+No necesitas `tsconfig.json` para estos ejercicios: sin él, `tsc` compila un solo archivo con una configuración por defecto que sirve perfectamente. La única excepción es el repositorio de ejercicios: su carpeta `partie-1/` ya contiene un `tsconfig.json` con esta configuración, y entonces TypeScript rechaza un nombre de archivo. Colócate en esa carpeta y ejecuta simplemente `npx tsc`: compila todos tus archivos `.ts`. Luego `node mon-fichier.js`, como en cualquier otro lugar. Crearás uno con la CLI de NestJS, en la parte 3, y su propia configuración reemplazará a esta.
 
 ## Tipos básicos
 
@@ -80,11 +80,11 @@ Si llamas a `presenter({ pseudo: 'Clémence' })`, sin `role`, TypeScript se nieg
 <Exercices partie={1} de={8} a={11}>
 
 <Exercice numero="1.8" titre="Tipar una aldea">
-Escribe una interfaz `Village` (aldea) con un campo `nom` (nombre, de tipo `string`) y un campo `joueurs` (un array de `Joueur`, la interfaz de arriba). Escribe una función `compterLoups(village: Village): number` (contar los lobos) que devuelva el número de jugadores cuyo `role` sea `'loup-garou'`.
+En `partie-1/types.ts`, escribe y exporta una interfaz `Village` (aldea) con un campo `nom` (nombre, de tipo `string`) y un campo `joueurs` (un array de `Joueur`, la interfaz de arriba, que debes copiar junto con el tipo `Role`). Escribe y exporta una función `compterLoups(village: Village): number` (contar los lobos) que devuelva el número de jugadores cuyo `role` sea `'loup-garou'`. Los ejercicios 1.9 a 1.11 se hacen en el mismo archivo, y todo lo que declaran se exporta.
 </Exercice>
 
 <Exercice numero="1.9" titre="Corregir los tipos">
-Este archivo no compila. Corrige las anotaciones de tipo sin cambiar el comportamiento:
+Esta función no compila. Añádela a `partie-1/types.ts` y corrige las anotaciones de tipo sin cambiar el comportamiento:
 
 ```ts
 function ajouterVote(votes: string): number {

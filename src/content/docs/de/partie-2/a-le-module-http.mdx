@@ -99,11 +99,11 @@ function lireCorps(req) {
 <Exercices partie={2} de={1} a={4}>
 
 <Exercice numero="2.1" titre="Ein minimaler Server">
-Schreibe `serveur.mjs`: einen Server, der unter jeder URL mit `Bonjour !` als reinem Text antwortet. Starte ihn und prüfe ihn mit `curl http://localhost:3000`.
+Schreibe `partie-2/serveur.mjs`: einen Server, der unter jeder URL mit `Bonjour !` als reinem Text antwortet. Starte ihn und prüfe ihn mit `curl http://localhost:3000`.
 </Exercice>
 
 <Exercice numero="2.2" titre="Zwei Routen unterscheiden">
-Füge eine Route `GET /api/villages` hinzu, die ein Array von Dörfern als JSON zurückgibt (mindestens `id` und `nom`). Jede andere Anfrage muss den Status `404` mit `{ "message": "Route inconnue" }` zurückgeben, ebenfalls als JSON.
+Füge eine Route `GET /api/villages` hinzu, die ein Array von Dörfern als JSON zurückgibt (mindestens `id` und `nom`). Behalte die Antwort `Bonjour !` für `GET /` bei. Jede andere Anfrage muss den Status `404` mit `{ "message": "Route inconnue" }` zurückgeben, ebenfalls als JSON.
 </Exercice>
 
 <Exercice numero="2.3" titre="Ein bestimmtes Dorf und eine Sortierung">

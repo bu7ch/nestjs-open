@@ -16,3 +16,7 @@ Du wirst denselben kleinen Server mehrmals schreiben: zuerst von Hand mit dem Mo
 - **b.** npm und `package.json`: aus einem Ordner voller Skripte ein echtes Projekt machen.
 - **c.** Express: derselbe Server mit viel weniger Code.
 - **d.** Middlewares: der Baustein, den Express mit NestJS teilt.
+
+## Deine Übungen
+
+Wie in Teil 1 im Übungs-Repository, diesmal im Ordner `partie-2/`. Die Tests starten deinen Server selbst, auf Port 3000: Beende deinen eigenen (Strg+C) vor `npm run test:partie-2`.

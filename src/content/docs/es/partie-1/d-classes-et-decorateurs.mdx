@@ -102,11 +102,11 @@ Nunca verás un decorador tan sencillo en código real, pero el principio es exa
 <Exercices partie={1} de={12} a={14}>
 
 <Exercice numero="1.12" titre="Una clase Joueur">
-Escribe una interfaz `JoueurDonnees` (los datos de un jugador) con `pseudo: string` y `role: string | null`. Después escribe una clase `Joueur` que la implemente, con `pseudo` y `role` como propiedades del constructor (el atajo `public`) y un método `estVivant(): boolean` (está vivo) que devuelva `true` (por ahora, todos los jugadores están vivos).
+En `partie-1/joueur.ts`, escribe y exporta una interfaz `JoueurDonnees` (los datos de un jugador) con `pseudo: string` y `role: string | null`. Después escribe y exporta una clase `Joueur` que la implemente, con `pseudo` y `role` como propiedades del constructor (el atajo `public`) y un método `estVivant(): boolean` (está vivo) que devuelva `true` (por ahora, todos los jugadores están vivos).
 </Exercice>
 
 <Exercice numero="1.13" titre="Aplicar un decorador">
-Aplica el decorador `Journal()` de la lección a tu clase `Joueur` del ejercicio anterior. Comprueba en la consola que el mensaje aparece en cuanto se ejecuta el archivo, incluso antes de crear una instancia.
+Aplica el decorador `Journal()` de la lección a tu clase `Joueur` del ejercicio anterior. Comprueba en la consola (`npx tsc` y luego `node joueur.js`, en `partie-1/`) que el mensaje aparece en cuanto se ejecuta el archivo, incluso antes de crear una instancia.
 </Exercice>
 
 <Exercice numero="1.14" titre="Escribir tu propio decorador">

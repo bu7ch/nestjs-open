@@ -82,15 +82,15 @@ async function chargerVillage(idsJoueurs) {
 <Exercices partie={1} de={4} a={7}>
 
 <Exercice numero="1.4" titre="模拟一个 Promise">
-写一个函数 `attendre(ms)`（“等待”），返回一个在 `ms` 毫秒后兑现的 Promise（使用 `setTimeout` 和 `resolve`，不带值）。配合 `.then()` 使用它，在一秒后显示一条消息。
+在 `partie-1/asynchrone.mjs` 中，编写并导出一个函数 `attendre(ms)`（“等待”），返回一个在 `ms` 毫秒后兑现的 Promise（使用 `setTimeout` 和 `resolve`，不带值）。配合 `.then()` 使用它，在一秒后显示一条消息。练习 1.5 至 1.7 也在同一个文件里完成，每个函数都要导出。
 </Exercice>
 
 <Exercice numero="1.5" titre="async/await 与 Promise.all">
-用 `async`/`await` 改写上一个练习。然后写一个函数，用 `Promise.all` **并行**等待*两个*不同的延迟（例如 500 毫秒和 800 毫秒），并显示总耗时。结果应该接近 800 毫秒，而不是 1300 毫秒。
+用 `async`/`await` 改写上一个练习。然后写 `attendreEnParallele()`（“并行等待”），用 `Promise.all` **并行**等待*两个*不同的延迟：500 毫秒和 800 毫秒，显示总耗时并返回它（以毫秒为单位）。结果应该接近 800 毫秒，而不是 1300 毫秒。
 </Exercice>
 
 <Exercice numero="1.6" titre="把回调改造成 Promise">
-仿照本节开头的例子，写一个使用回调的函数 `chargerJoueur(id, callback)`：它用 `setTimeout` 模拟延迟，然后调用 `callback(joueur)`。接着写 `chargerJoueurPromesse(id)`，它做同样的事，但不接收回调，而是返回一个 `Promise`，这种改造叫做 *promisify*（Promise 化）。用 `await` 来调用它。
+仿照本节开头的例子，写一个使用回调的函数 `chargerJoueur(id, callback)`：它用 `setTimeout` 模拟延迟，然后调用 `callback(joueur)`。接着写 `chargerJoueurPromesse(id)`，它做同样的事，但不接收回调，而是返回一个 `Promise`，这种改造叫做 *promisify*（Promise 化）。和例子一样，如果缺少 `id`，Promise 就会被拒绝。用 `await` 来调用它。
 </Exercice>
 
 <Exercice numero="1.7" titre="处理错误">

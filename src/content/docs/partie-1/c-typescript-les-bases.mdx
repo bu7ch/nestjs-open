@@ -15,7 +15,7 @@ import Exercice from '../../../components/Exercice.astro';
 
 ## Installer TypeScript
 
-Dans un dossier de ton choix, installe le compilateur :
+Le dépôt d'exercices l'a déjà installé, avec son `npm install`. Ailleurs, dans un dossier de ton choix, installe le compilateur :
 
 ```bash
 npm install --save-dev typescript
@@ -28,7 +28,7 @@ npx tsc mon-fichier.ts
 node mon-fichier.js
 ```
 
-Pas besoin de `tsconfig.json` pour ces exercices : sans lui, `tsc` compile un seul fichier avec des réglages par défaut qui conviennent très bien. Tu en créeras un avec la CLI NestJS, en partie 3 — ses propres réglages remplaceront ceux-ci.
+Pas besoin de `tsconfig.json` pour ces exercices : sans lui, `tsc` compile un seul fichier avec des réglages par défaut qui conviennent très bien. Seule exception, le dépôt d'exercices : son dossier `partie-1/` contient déjà un `tsconfig.json` avec ces réglages, et TypeScript refuse alors un nom de fichier. Place-toi dans ce dossier et lance simplement `npx tsc` : il compile tous tes fichiers `.ts`. Puis `node mon-fichier.js`, comme ailleurs. Tu en créeras un avec la CLI NestJS, en partie 3 — ses propres réglages remplaceront ceux-ci.
 
 ## Types de base
 
@@ -80,11 +80,11 @@ Si tu appelles `presenter({ pseudo: 'Clémence' })`, sans `role`, TypeScript ref
 <Exercices partie={1} de={8} a={11}>
 
 <Exercice numero="1.8" titre="Typer un village">
-Écris une interface `Village` avec un champ `nom` (`string`) et un champ `joueurs` (un tableau de `Joueur`, l'interface ci-dessus). Écris une fonction `compterLoups(village: Village): number` qui renvoie le nombre de joueurs dont le `role` vaut `'loup-garou'`.
+Dans `partie-1/types.ts`, écris et exporte une interface `Village` avec un champ `nom` (`string`) et un champ `joueurs` (un tableau de `Joueur`, l'interface ci-dessus, à copier avec le type `Role`). Écris et exporte une fonction `compterLoups(village: Village): number` qui renvoie le nombre de joueurs dont le `role` vaut `'loup-garou'`. Les exercices 1.9 à 1.11 se font dans le même fichier, et tout ce qu'ils déclarent s'exporte.
 </Exercice>
 
 <Exercice numero="1.9" titre="Corriger les types">
-Ce fichier ne compile pas. Corrige les annotations de type sans changer le comportement :
+Cette fonction ne compile pas. Ajoute-la à `partie-1/types.ts` et corrige les annotations de type sans changer le comportement :
 
 ```ts
 function ajouterVote(votes: string): number {

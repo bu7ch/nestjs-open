@@ -82,15 +82,15 @@ async function chargerVillage(idsJoueurs) {
 <Exercices partie={1} de={4} a={7}>
 
 <Exercice numero="1.4" titre="프로미스 흉내 내기">
-`ms`밀리초 뒤에 이행되는 프로미스를 반환하는 `attendre(ms)`("기다리기") 함수를 작성하세요(`setTimeout`과 `resolve`를 쓰고, 값은 넘기지 않아요). 이 함수를 `.then()`과 함께 써서 1초 뒤에 메시지를 출력하세요.
+`partie-1/asynchrone.mjs`에서 `ms`밀리초 뒤에 이행되는 프로미스를 반환하는 `attendre(ms)`("기다리기") 함수를 작성하고 내보내세요(`setTimeout`과 `resolve`를 쓰고, 값은 넘기지 않아요). 이 함수를 `.then()`과 함께 써서 1초 뒤에 메시지를 출력하세요. 연습 문제 1.5~1.7도 같은 파일에서 풀고, 함수는 모두 내보내세요.
 </Exercice>
 
 <Exercice numero="1.5" titre="async/await와 Promise.all">
-앞의 연습 문제를 `async`/`await`로 다시 작성하세요. 그다음 서로 다른 **두** 지연 시간(예: 500ms와 800ms)을 `Promise.all`로 **동시에** 기다리고, 전체 걸린 시간을 출력하는 함수를 작성하세요. 1300ms가 아니라 800ms에 가까워야 해요.
+앞의 연습 문제를 `async`/`await`로 다시 작성하세요. 그다음 `attendreEnParallele()`("동시에 기다리기")를 작성하세요. 서로 다른 **두** 지연 시간, 500ms와 800ms를 `Promise.all`로 **동시에** 기다리고, 전체 걸린 시간을 출력한 뒤 (밀리초 단위로) 반환해요. 1300ms가 아니라 800ms에 가까워야 해요.
 </Exercice>
 
 <Exercice numero="1.6" titre="콜백을 프로미스로 바꾸기">
-이 섹션 첫 예제를 본떠 콜백을 받는 `chargerJoueur(id, callback)` 함수를 작성하세요. `setTimeout`으로 지연을 흉내 낸 다음 `callback(joueur)`를 호출해요. 이어서 `chargerJoueurPromesse(id)`를 작성하세요. 같은 일을 하지만 콜백을 받는 대신 `Promise`를 반환해요. 이런 작업을 프로미스화(promisify)라고 해요. 이 함수를 `await`와 함께 써 보세요.
+이 섹션 첫 예제를 본떠 콜백을 받는 `chargerJoueur(id, callback)` 함수를 작성하세요. `setTimeout`으로 지연을 흉내 낸 다음 `callback(joueur)`를 호출해요. 이어서 `chargerJoueurPromesse(id)`를 작성하세요. 같은 일을 하지만 콜백을 받는 대신 `Promise`를 반환해요. 이런 작업을 프로미스화(promisify)라고 해요. 예제처럼 `id`가 없으면 프로미스는 거부돼요. 이 함수를 `await`와 함께 써 보세요.
 </Exercice>
 
 <Exercice numero="1.7" titre="오류 처리하기">

@@ -99,11 +99,11 @@ function lireCorps(req) {
 <Exercices partie={2} de={1} a={4}>
 
 <Exercice numero="2.1" titre="A minimal server">
-Write `serveur.mjs`: a server that answers `Bonjour !` as plain text, on any URL. Run it, then check with `curl http://localhost:3000`.
+Write `partie-2/serveur.mjs`: a server that answers `Bonjour !` as plain text, on any URL. Run it, then check with `curl http://localhost:3000`.
 </Exercice>
 
 <Exercice numero="2.2" titre="Route two routes">
-Add a `GET /api/villages` route that returns an array of villages as JSON (at least `id` and `nom`). Any other request must return a `404` status with `{ "message": "Route inconnue" }`, also as JSON.
+Add a `GET /api/villages` route that returns an array of villages as JSON (at least `id` and `nom`). Keep the `Bonjour !` response for `GET /`. Any other request must return a `404` status with `{ "message": "Route inconnue" }`, also as JSON.
 </Exercice>
 
 <Exercice numero="2.3" titre="A specific village, and a filter">

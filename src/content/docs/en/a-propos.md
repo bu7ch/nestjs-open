@@ -36,7 +36,7 @@ The code in this course, and in the exercises repository, uses French names (`vi
 
 ## Submitting exercises
 
-An exercises repository, `nestjs-open-exercices`, holds an empty NestJS project and the exercise tests. Fork it, build your marketplace in it as you go through the parts, and check with `npm run test:partie-N` (for example `npm run test:partie-3`). GitHub Actions runs the same tests on every push to your fork.
+An exercises repository, `nestjs-open-exercices`, holds an empty NestJS project and the exercise tests. Fork it, do the exercises of parts 1 and 2 in their `partie-1/` and `partie-2/` folders, then build your marketplace in it as you go through the parts, and check with `npm run test:partie-N` (for example `npm run test:partie-3`). GitHub Actions runs the same tests on every push to your fork.
 
 The tests check your API's behavior and the structure the exercises ask for, not your style. "Manual" exercises (installing, reading an error message, breaking something on purpose) are not tested: tick them yourself on the site. For each covered part, the repository also holds a solution that GitHub Actions verifies on every change: it proves the exercises are doable, and can unblock you once you have tried. It is kept apart so that you don't read it by accident: `npm run solution 5` copies the one for part 5 next to your code, and `npm run reprendre 6` ("resume") gets your project ready to start part 6. To check a single exercise, run `npm run exo 5.7`.
 

@@ -32,7 +32,7 @@ La parte 12 retoma estos dos proyectos en su versión completa, con especificaci
 
 ## Entregar los ejercicios
 
-Un repositorio de ejercicios, `nestjs-open-exercices`, contiene un proyecto NestJS vacío y los tests de los ejercicios. Haces un fork, construyes en él tu marketplace a lo largo de las partes y compruebas el resultado con `npm run test:partie-N` (por ejemplo, `npm run test:partie-3`). GitHub Actions vuelve a ejecutar los mismos tests en cada push a tu fork.
+Un repositorio de ejercicios, `nestjs-open-exercices`, contiene un proyecto NestJS vacío y los tests de los ejercicios. Haces un fork, haces en él los ejercicios de las partes 1 y 2 en sus carpetas `partie-1/` y `partie-2/`, luego construyes en él tu marketplace a lo largo de las partes y compruebas el resultado con `npm run test:partie-N` (por ejemplo, `npm run test:partie-3`). GitHub Actions vuelve a ejecutar los mismos tests en cada push a tu fork.
 
 Los tests comprueban el comportamiento de tu API y la estructura que piden los ejercicios, no tu estilo. Los ejercicios «manuales» (instalar algo, leer un mensaje de error, romper algo a propósito) no tienen tests: los marcas tú mismo en el sitio. El repositorio también contiene, para cada parte cubierta, una solución que GitHub Actions comprueba en cada cambio: demuestra que los ejercicios se pueden hacer y te saca del apuro una vez que lo has intentado. Está guardada aparte, para que no la leas por casualidad: `npm run solution 5` copia la de la parte 5 junto a tu código, y `npm run reprendre 6` («retomar») prepara tu proyecto para empezar la parte 6. Para comprobar un solo ejercicio, ejecuta `npm run exo 5.7`.
 
