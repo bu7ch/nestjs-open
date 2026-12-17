@@ -102,11 +102,11 @@ new Village('Lune Rousse');
 <Exercices partie={1} de={12} a={14}>
 
 <Exercice numero="1.12" titre="玩家类">
-写一个接口 `JoueurDonnees`（“玩家数据”），包含 `pseudo: string` 和 `role: string | null`。然后写一个实现它的类 `Joueur`（“玩家”），用构造函数属性（`public` 简写）声明 `pseudo` 和 `role`，并加上一个方法 `estVivant(): boolean`（“是否存活”），返回 `true`（目前所有玩家都活着）。
+在 `partie-1/joueur.ts` 中，编写并导出一个接口 `JoueurDonnees`（“玩家数据”），包含 `pseudo: string` 和 `role: string | null`。然后编写并导出一个实现它的类 `Joueur`（“玩家”），用构造函数属性（`public` 简写）声明 `pseudo` 和 `role`，并加上一个方法 `estVivant(): boolean`（“是否存活”），返回 `true`（目前所有玩家都活着）。
 </Exercice>
 
 <Exercice numero="1.13" titre="使用装饰器">
-把课文里的装饰器 `Journal()` 用在上一个练习的 `Joueur` 类上。在控制台里确认：文件一运行，消息就会显示，甚至在创建实例之前。
+把课文里的装饰器 `Journal()` 用在上一个练习的 `Joueur` 类上。在控制台里确认（在 `partie-1/` 中先运行 `npx tsc`，再运行 `node joueur.js`）：文件一运行，消息就会显示，甚至在创建实例之前。
 </Exercice>
 
 <Exercice numero="1.14" titre="写一个自己的装饰器">

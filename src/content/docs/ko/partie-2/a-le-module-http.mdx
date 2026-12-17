@@ -99,11 +99,11 @@ function lireCorps(req) {
 <Exercices partie={2} de={1} a={4}>
 
 <Exercice numero="2.1" titre="최소한의 서버">
-`serveur.mjs`를 작성하세요. 어떤 URL로 요청해도 일반 텍스트 `Bonjour !`("안녕하세요!")로 응답하는 서버예요. 실행한 다음 `curl http://localhost:3000`으로 확인하세요.
+`partie-2/serveur.mjs`를 작성하세요. 어떤 URL로 요청해도 일반 텍스트 `Bonjour !`("안녕하세요!")로 응답하는 서버예요. 실행한 다음 `curl http://localhost:3000`으로 확인하세요.
 </Exercice>
 
 <Exercice numero="2.2" titre="라우트 두 개 처리하기">
-마을 배열을 JSON으로 돌려주는 라우트 `GET /api/villages`를 추가하세요(최소한 `id`와 `nom`이 있어야 해요). 그 밖의 모든 요청에는 상태 코드 `404`와 함께 `{ "message": "Route inconnue" }`("알 수 없는 라우트")를 역시 JSON으로 돌려주세요.
+마을 배열을 JSON으로 돌려주는 라우트 `GET /api/villages`를 추가하세요(최소한 `id`와 `nom`이 있어야 해요). `GET /`에는 계속 `Bonjour !`로 응답하세요. 그 밖의 모든 요청에는 상태 코드 `404`와 함께 `{ "message": "Route inconnue" }`("알 수 없는 라우트")를 역시 JSON으로 돌려주세요.
 </Exercice>
 
 <Exercice numero="2.3" titre="특정 마을 하나, 그리고 필터">

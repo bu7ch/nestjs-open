@@ -82,15 +82,15 @@ async function chargerVillage(idsJoueurs) {
 <Exercices partie={1} de={4} a={7}>
 
 <Exercice numero="1.4" titre="A simulated promise">
-Write a function `attendre(ms)` that returns a promise fulfilled after `ms` milliseconds (use `setTimeout` and `resolve`, with no value). Use it with `.then()` to print a message after one second.
+In `partie-1/asynchrone.mjs`, write and export a function `attendre(ms)` that returns a promise fulfilled after `ms` milliseconds (use `setTimeout` and `resolve`, with no value). Use it with `.then()` to print a message after one second. Exercises 1.5 to 1.7 go in the same file, and every function is exported.
 </Exercice>
 
 <Exercice numero="1.5" titre="async/await and Promise.all">
-Rewrite the previous exercise with `async`/`await`. Then write a function that waits for *two* different delays (for example 500 ms and 800 ms) **in parallel** with `Promise.all`, and prints the total elapsed time. It should be close to 800 ms, not 1300 ms.
+Rewrite the previous exercise with `async`/`await`. Then write `attendreEnParallele()` ("wait in parallel"), which waits for *two* different delays, 500 ms and 800 ms, **in parallel** with `Promise.all`, prints the total elapsed time and returns it (in milliseconds). It should be close to 800 ms, not 1300 ms.
 </Exercice>
 
 <Exercice numero="1.6" titre="Promisify a callback">
-Write a callback-style function `chargerJoueur(id, callback)`, modeled on the example at the start of the section: it simulates a delay with `setTimeout`, then calls `callback(joueur)`. Then write `chargerJoueurPromesse(id)`, which does the same thing but returns a `Promise` instead of taking a callback. This is called *promisifying*. Use it with `await`.
+Write a callback-style function `chargerJoueur(id, callback)`, modeled on the example at the start of the section: it simulates a delay with `setTimeout`, then calls `callback(joueur)`. Then write `chargerJoueurPromesse(id)`, which does the same thing but returns a `Promise` instead of taking a callback. This is called *promisifying*. As in the example, the promise is rejected if `id` is missing. Use it with `await`.
 </Exercice>
 
 <Exercice numero="1.7" titre="Handle an error">

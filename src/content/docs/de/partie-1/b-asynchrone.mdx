@@ -82,15 +82,15 @@ async function chargerVillage(idsJoueurs) {
 <Exercices partie={1} de={4} a={7}>
 
 <Exercice numero="1.4" titre="Eine simulierte Promise">
-Schreibe eine Funktion `attendre(ms)`, die eine Promise zurückgibt, die nach `ms` Millisekunden erfüllt wird (benutze `setTimeout` und `resolve`, ohne Wert). Gib damit und mit `.then()` nach einer Sekunde eine Nachricht aus.
+Schreibe und exportiere in `partie-1/asynchrone.mjs` eine Funktion `attendre(ms)`, die eine Promise zurückgibt, die nach `ms` Millisekunden erfüllt wird (benutze `setTimeout` und `resolve`, ohne Wert). Gib damit und mit `.then()` nach einer Sekunde eine Nachricht aus. Die Übungen 1.5 bis 1.7 machst du in derselben Datei, und jede Funktion wird exportiert.
 </Exercice>
 
 <Exercice numero="1.5" titre="async/await und Promise.all">
-Schreibe die vorige Übung mit `async`/`await` um. Schreibe dann eine Funktion, die mit `Promise.all` **parallel** auf *zwei* verschiedene Wartezeiten wartet (zum Beispiel 500 ms und 800 ms), und gib die insgesamt verstrichene Zeit aus – sie muss nahe bei 800 ms liegen, nicht bei 1300 ms.
+Schreibe die vorige Übung mit `async`/`await` um. Schreibe dann `attendreEnParallele()`, die mit `Promise.all` **parallel** auf *zwei* verschiedene Wartezeiten wartet, 500 ms und 800 ms, die insgesamt verstrichene Zeit ausgibt und sie (in Millisekunden) zurückgibt – sie muss nahe bei 800 ms liegen, nicht bei 1300 ms.
 </Exercice>
 
 <Exercice numero="1.6" titre="Einen Callback in eine Promise umwandeln">
-Schreibe eine Callback-Funktion `chargerJoueur(id, callback)` nach dem Vorbild des Beispiels am Anfang des Abschnitts: Sie simuliert mit `setTimeout` eine Wartezeit und ruft dann `callback(joueur)` auf. Schreibe danach `chargerJoueurPromesse(id)`, die dasselbe tut, aber eine `Promise` zurückgibt, statt einen Callback entgegenzunehmen – auf Englisch heißt das *promisify*. Verwende sie mit `await`.
+Schreibe eine Callback-Funktion `chargerJoueur(id, callback)` nach dem Vorbild des Beispiels am Anfang des Abschnitts: Sie simuliert mit `setTimeout` eine Wartezeit und ruft dann `callback(joueur)` auf. Schreibe danach `chargerJoueurPromesse(id)`, die dasselbe tut, aber eine `Promise` zurückgibt, statt einen Callback entgegenzunehmen – auf Englisch heißt das *promisify*. Wie im Beispiel wird die Promise abgelehnt, wenn `id` fehlt. Verwende sie mit `await`.
 </Exercice>
 
 <Exercice numero="1.7" titre="Einen Fehler behandeln">

@@ -15,7 +15,7 @@ import Exercice from '../../../../components/Exercice.astro';
 
 ## TypeScript installieren
 
-Installiere den Compiler in einem Ordner deiner Wahl:
+Das Übungs-Repository hat ihn mit seinem `npm install` schon installiert. Anderswo installierst du den Compiler in einem Ordner deiner Wahl:
 
 ```bash
 npm install --save-dev typescript
@@ -28,7 +28,7 @@ npx tsc mon-fichier.ts
 node mon-fichier.js
 ```
 
-Für diese Übungen brauchst du keine `tsconfig.json`: Ohne sie kompiliert `tsc` eine einzelne Datei mit Standardeinstellungen, die völlig ausreichen. In Teil 3 legst du eine mit der NestJS-CLI an – deren Einstellungen ersetzen dann diese hier.
+Für diese Übungen brauchst du keine `tsconfig.json`: Ohne sie kompiliert `tsc` eine einzelne Datei mit Standardeinstellungen, die völlig ausreichen. Einzige Ausnahme ist das Übungs-Repository: Sein Ordner `partie-1/` enthält schon eine `tsconfig.json` mit diesen Einstellungen, und TypeScript lehnt dann einen Dateinamen ab. Wechsle in diesen Ordner und führe einfach `npx tsc` aus: Es kompiliert alle deine `.ts`-Dateien. Danach `node mon-fichier.js`, wie anderswo auch. In Teil 3 legst du eine mit der NestJS-CLI an – deren Einstellungen ersetzen dann diese hier.
 
 ## Grundtypen
 
@@ -80,11 +80,11 @@ Wenn du `presenter({ pseudo: 'Clémence' })` ohne `role` aufrufst, weigert sich 
 <Exercices partie={1} de={8} a={11}>
 
 <Exercice numero="1.8" titre="Ein Dorf typisieren">
-Schreibe ein Interface `Village` mit einem Feld `nom` (`string`) und einem Feld `joueurs` (ein Array von `Joueur`, dem Interface von oben). Schreibe eine Funktion `compterLoups(village: Village): number`, die zurückgibt, wie viele Spieler als `role` den Wert `'loup-garou'` haben.
+Schreibe und exportiere in `partie-1/types.ts` ein Interface `Village` mit einem Feld `nom` (`string`) und einem Feld `joueurs` (ein Array von `Joueur`, dem Interface von oben, das du samt dem Typ `Role` kopierst). Schreibe und exportiere eine Funktion `compterLoups(village: Village): number`, die zurückgibt, wie viele Spieler als `role` den Wert `'loup-garou'` haben. Die Übungen 1.9 bis 1.11 machst du in derselben Datei, und alles, was sie deklarieren, wird exportiert.
 </Exercice>
 
 <Exercice numero="1.9" titre="Die Typen korrigieren">
-Diese Datei lässt sich nicht kompilieren. Korrigiere die Typangaben, ohne das Verhalten zu ändern:
+Diese Funktion lässt sich nicht kompilieren. Füge sie zu `partie-1/types.ts` hinzu und korrigiere die Typangaben, ohne das Verhalten zu ändern:
 
 ```ts
 function ajouterVote(votes: string): number {

@@ -32,7 +32,7 @@ description: "学习前提、课程结构和练习的使用方式。"
 
 ## 提交练习
 
-练习仓库 `nestjs-open-exercices` 里有一个空的 NestJS 项目和各个练习的测试。你 fork 这个仓库，随着课程的推进在里面搭建你的交易平台，并用 `npm run test:partie-N` 来检查（例如 `npm run test:partie-3`）。每次你 push 到自己的 fork，GitHub Actions 都会重新运行同样的测试。
+练习仓库 `nestjs-open-exercices` 里有一个空的 NestJS 项目和各个练习的测试。你 fork 这个仓库，先在 `partie-1/` 和 `partie-2/` 文件夹里分别完成第 1 部分和第 2 部分的练习，再随着课程的推进在里面搭建你的交易平台，并用 `npm run test:partie-N` 来检查（例如 `npm run test:partie-3`）。每次你 push 到自己的 fork，GitHub Actions 都会重新运行同样的测试。
 
 测试检查的是 API 的行为和练习要求的结构，而不是你的代码风格。“动手类”练习（安装工具、阅读错误信息、故意弄坏某样东西）没有测试：你在网站上自己打勾。对于每个已有测试的部分，仓库里还提供一份参考答案，每次改动后 GitHub Actions 都会验证它：这证明练习是做得出来的，也能在你尝试过之后帮你脱困。答案单独存放，以免你无意中看到：`npm run solution 5` 把第 5 部分的答案复制到你的代码旁边，`npm run reprendre 6`（“继续”）把你的项目准备好，让你开始第 6 部分。只想检查一道练习时，运行 `npm run exo 5.7`。
 

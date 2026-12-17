@@ -82,15 +82,15 @@ async function chargerVillage(idsJoueurs) {
 <Exercices partie={1} de={4} a={7}>
 
 <Exercice numero="1.4" titre="Une promesse simulée">
-Écris une fonction `attendre(ms)` qui renvoie une promesse tenue après `ms` millisecondes (utilise `setTimeout` et `resolve`, sans valeur). Utilise-la avec `.then()` pour afficher un message après une seconde.
+Dans `partie-1/asynchrone.mjs`, écris et exporte une fonction `attendre(ms)` qui renvoie une promesse tenue après `ms` millisecondes (utilise `setTimeout` et `resolve`, sans valeur). Utilise-la avec `.then()` pour afficher un message après une seconde. Les exercices 1.5 à 1.7 se font dans le même fichier, et chaque fonction s'exporte.
 </Exercice>
 
 <Exercice numero="1.5" titre="async/await et Promise.all">
-Réécris l'exercice précédent avec `async`/`await`. Puis écris une fonction qui attend *deux* délais différents (par exemple 500 ms et 800 ms) **en parallèle** avec `Promise.all`, et affiche le temps total écoulé — il doit être proche de 800 ms, pas de 1300 ms.
+Réécris l'exercice précédent avec `async`/`await`. Puis écris `attendreEnParallele()`, qui attend *deux* délais différents, 500 ms et 800 ms, **en parallèle** avec `Promise.all`, affiche le temps total écoulé et le renvoie (en millisecondes) — il doit être proche de 800 ms, pas de 1300 ms.
 </Exercice>
 
 <Exercice numero="1.6" titre="Promisifier un callback">
-Écris une fonction à callback `chargerJoueur(id, callback)`, sur le modèle de l'exemple en début de section : elle simule un délai avec `setTimeout`, puis appelle `callback(joueur)`. Écris ensuite `chargerJoueurPromesse(id)`, qui fait la même chose mais renvoie une `Promise` au lieu de prendre un callback — c'est ce qu'on appelle *promisifier*. Utilise-la avec `await`.
+Écris une fonction à callback `chargerJoueur(id, callback)`, sur le modèle de l'exemple en début de section : elle simule un délai avec `setTimeout`, puis appelle `callback(joueur)`. Écris ensuite `chargerJoueurPromesse(id)`, qui fait la même chose mais renvoie une `Promise` au lieu de prendre un callback — c'est ce qu'on appelle *promisifier*. Comme dans l'exemple, la promesse est rompue si `id` manque. Utilise-la avec `await`.
 </Exercice>
 
 <Exercice numero="1.7" titre="Gérer une erreur">

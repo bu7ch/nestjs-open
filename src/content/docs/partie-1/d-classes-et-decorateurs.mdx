@@ -102,11 +102,11 @@ Tu ne verras jamais un décorateur aussi simple dans du code réel, mais le prin
 <Exercices partie={1} de={12} a={14}>
 
 <Exercice numero="1.12" titre="Une classe Joueur">
-Écris une interface `JoueurDonnees` avec `pseudo: string` et `role: string | null`. Écris ensuite une classe `Joueur` qui l'implémente, avec `pseudo` et `role` en propriétés du constructeur (le raccourci `public`), et une méthode `estVivant(): boolean` qui renvoie `true` (pour l'instant, tous les joueurs sont vivants).
+Dans `partie-1/joueur.ts`, écris et exporte une interface `JoueurDonnees` avec `pseudo: string` et `role: string | null`. Écris et exporte ensuite une classe `Joueur` qui l'implémente, avec `pseudo` et `role` en propriétés du constructeur (le raccourci `public`), et une méthode `estVivant(): boolean` qui renvoie `true` (pour l'instant, tous les joueurs sont vivants).
 </Exercice>
 
 <Exercice numero="1.13" titre="Appliquer un décorateur">
-Applique le décorateur `Journal()` de la leçon à ta classe `Joueur` de l'exercice précédent. Vérifie dans la console que le message s'affiche dès l'exécution du fichier — même avant de créer une instance.
+Applique le décorateur `Journal()` de la leçon à ta classe `Joueur` de l'exercice précédent. Vérifie dans la console (`npx tsc`, puis `node joueur.js`, dans `partie-1/`) que le message s'affiche dès l'exécution du fichier — même avant de créer une instance.
 </Exercice>
 
 <Exercice numero="1.14" titre="Écrire son propre décorateur">

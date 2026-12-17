@@ -102,7 +102,7 @@ La extensión `.mjs` le indica explícitamente a Node que este archivo usa `impo
 <Exercices partie={1} de={1} a={3}>
 
 <Exercice numero="1.1" titre="Refactorizar a JavaScript moderno">
-Toma esta función y reescríbela con `const`, una función flecha, desestructuración y un template literal:
+En `partie-1/decrire.mjs`, toma esta función, reescríbela con `const`, una función flecha, desestructuración y un template literal, y expórtala:
 
 ```js
 function decrire(joueur) {
@@ -114,11 +114,11 @@ function decrire(joueur) {
 </Exercice>
 
 <Exercice numero="1.2" titre="Un pequeño módulo">
-Crea dos archivos `.mjs`. En `village.mjs`, exporta una función `ajouterJoueur(village, pseudo)` (añadir un jugador; `pseudo` es su apodo) que devuelva una **nueva** aldea con el jugador añadido, sin modificar la original (usa el spread en el array `joueurs`). En `main.mjs`, importa esta función y comprueba con `console.log` que la aldea original no ha cambiado.
+Crea dos archivos `.mjs` en `partie-1/`. En `village.mjs`, exporta una función `ajouterJoueur(village, pseudo)` (añadir un jugador; `pseudo` es su apodo) que devuelva una **nueva** aldea con el jugador añadido, sin modificar la original (usa el spread en el array `joueurs`). En `main.mjs`, importa esta función y comprueba con `console.log` que la aldea original no ha cambiado.
 </Exercice>
 
 <Exercice numero="1.3" titre="Rest y parámetro por defecto">
-Escribe una función `compterVotes(cible = 'personne', ...votes)` (contar los votos): `cible` (el objetivo) es un apodo con un valor por defecto, y `...votes` recoge todos los argumentos siguientes en un array (el **rest**). Devuelve el número de veces que `cible` aparece en `votes`. Comprueba que `compterVotes()`, llamada sin argumentos, no falla.
+En `partie-1/votes.mjs`, escribe y exporta una función `compterVotes(cible = 'personne', ...votes)` (contar los votos): `cible` (el objetivo) es un apodo con un valor por defecto, y `...votes` recoge todos los argumentos siguientes en un array (el **rest**). Devuelve el número de veces que `cible` aparece en `votes`. Comprueba que `compterVotes()`, llamada sin argumentos, no falla.
 </Exercice>
 
 </Exercices>

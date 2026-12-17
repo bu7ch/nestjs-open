@@ -102,11 +102,11 @@ Einen so einfachen Decorator wirst du in echtem Code nie sehen, aber das Prinzip
 <Exercices partie={1} de={12} a={14}>
 
 <Exercice numero="1.12" titre="Eine Klasse für Spieler">
-Schreibe ein Interface `JoueurDonnees` mit `pseudo: string` und `role: string | null`. Schreibe dann eine Klasse `Joueur`, die es implementiert, mit `pseudo` und `role` als Eigenschaften im Konstruktor (die Kurzschreibweise `public`) und einer Methode `estVivant(): boolean` („ist am Leben“), die `true` zurückgibt (vorerst sind alle Spieler am Leben).
+Schreibe und exportiere in `partie-1/joueur.ts` ein Interface `JoueurDonnees` mit `pseudo: string` und `role: string | null`. Schreibe und exportiere dann eine Klasse `Joueur`, die es implementiert, mit `pseudo` und `role` als Eigenschaften im Konstruktor (die Kurzschreibweise `public`) und einer Methode `estVivant(): boolean` („ist am Leben“), die `true` zurückgibt (vorerst sind alle Spieler am Leben).
 </Exercice>
 
 <Exercice numero="1.13" titre="Einen Decorator anwenden">
-Wende den Decorator `Journal()` aus der Lektion auf deine Klasse `Joueur` aus der vorigen Übung an. Prüfe in der Konsole, dass die Meldung schon beim Ausführen der Datei erscheint – noch bevor du eine Instanz erzeugst.
+Wende den Decorator `Journal()` aus der Lektion auf deine Klasse `Joueur` aus der vorigen Übung an. Prüfe in der Konsole (`npx tsc`, dann `node joueur.js`, in `partie-1/`), dass die Meldung schon beim Ausführen der Datei erscheint – noch bevor du eine Instanz erzeugst.
 </Exercice>
 
 <Exercice numero="1.14" titre="Einen eigenen Decorator schreiben">

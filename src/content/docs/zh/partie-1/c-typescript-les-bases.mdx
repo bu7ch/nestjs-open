@@ -15,7 +15,7 @@ import Exercice from '../../../../components/Exercice.astro';
 
 ## 安装 TypeScript
 
-在任意一个文件夹里安装编译器：
+练习仓库运行 `npm install` 时已经安装好了编译器。在别的地方，就在任意一个文件夹里安装编译器：
 
 ```bash
 npm install --save-dev typescript
@@ -28,7 +28,7 @@ npx tsc mon-fichier.ts
 node mon-fichier.js
 ```
 
-做这些练习不需要 `tsconfig.json`：没有它时，`tsc` 会用默认设置编译单个文件，这些设置完全够用。第 3 部分你会用 NestJS CLI 创建一个，到时它自己的设置会取代这里的默认设置。
+做这些练习不需要 `tsconfig.json`：没有它时，`tsc` 会用默认设置编译单个文件，这些设置完全够用。唯一的例外是练习仓库：它的 `partie-1/` 文件夹里已经有一个使用这些设置的 `tsconfig.json`，这时 TypeScript 不接受文件名。进入这个文件夹，直接运行 `npx tsc`：它会编译你所有的 `.ts` 文件。然后像在别处一样运行 `node mon-fichier.js`。第 3 部分你会用 NestJS CLI 创建一个，到时它自己的设置会取代这里的默认设置。
 
 ## 基本类型
 
@@ -80,11 +80,11 @@ function presenter(joueur: Joueur): string {
 <Exercices partie={1} de={8} a={11}>
 
 <Exercice numero="1.8" titre="给村庄加上类型">
-写一个接口 `Village`，包含字段 `nom`（“名称”，`string`）和字段 `joueurs`（“玩家”，由上面的接口 `Joueur` 组成的数组）。写一个函数 `compterLoups(village: Village): number`（“统计狼人”），返回 `role` 为 `'loup-garou'`（“狼人”）的玩家数量。
+在 `partie-1/types.ts` 中，编写并导出一个接口 `Village`，包含字段 `nom`（“名称”，`string`）和字段 `joueurs`（“玩家”，由上面的接口 `Joueur` 组成的数组，需要连同类型 `Role` 一起复制过来）。编写并导出一个函数 `compterLoups(village: Village): number`（“统计狼人”），返回 `role` 为 `'loup-garou'`（“狼人”）的玩家数量。练习 1.9 至 1.11 也在同一个文件里完成，其中声明的所有内容都要导出。
 </Exercice>
 
 <Exercice numero="1.9" titre="修正类型">
-这个文件无法编译。在不改变行为的前提下，修正类型标注：
+这个函数无法编译。把它加到 `partie-1/types.ts` 中，并在不改变行为的前提下修正类型标注：
 
 ```ts
 function ajouterVote(votes: string): number {

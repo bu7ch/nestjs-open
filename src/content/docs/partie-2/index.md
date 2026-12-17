@@ -16,3 +16,7 @@ Tu vas écrire deux fois le même petit serveur : à la main avec le module `htt
 - **b.** npm et `package.json` : transformer un dossier de scripts en vrai projet.
 - **c.** Express : le même serveur, en beaucoup moins de code.
 - **d.** Les middlewares : la brique qu'Express partage avec NestJS.
+
+## Tes exercices
+
+Comme en partie 1, dans le dépôt d'exercices, cette fois dans le dossier `partie-2/`. Les tests lancent eux-mêmes ton serveur, sur le port 3000 : arrête le tien (Ctrl+C) avant `npm run test:partie-2`.

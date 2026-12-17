@@ -106,7 +106,7 @@ The `.mjs` extension tells Node explicitly that this file uses `import`/`export`
 <Exercices partie={1} de={1} a={3}>
 
 <Exercice numero="1.1" titre="Refactor to modern JavaScript">
-Take this function and rewrite it with `const`, an arrow function, destructuring and a template literal:
+In `partie-1/decrire.mjs`, take this function, rewrite it with `const`, an arrow function, destructuring and a template literal, and export it:
 
 ```js
 function decrire(joueur) {
@@ -118,11 +118,11 @@ function decrire(joueur) {
 </Exercice>
 
 <Exercice numero="1.2" titre="A small module">
-Create two `.mjs` files. In `village.mjs`, export a function `ajouterJoueur(village, pseudo)` that returns a **new** village with the player added, without changing the original (use the spread operator on the `joueurs` array). In `main.mjs`, import this function and check with `console.log` that the original village has not changed.
+Create two `.mjs` files in `partie-1/`. In `village.mjs`, export a function `ajouterJoueur(village, pseudo)` that returns a **new** village with the player added, without changing the original (use the spread operator on the `joueurs` array). In `main.mjs`, import this function and check with `console.log` that the original village has not changed.
 </Exercice>
 
 <Exercice numero="1.3" titre="Rest and default parameter">
-Write a function `compterVotes(cible = 'personne', ...votes)`: `cible` is a nickname with a default value, and `...votes` collects all the following arguments into an array (the **rest** parameter). It returns the number of times `cible` appears in `votes`. Check that `compterVotes()`, called with no arguments, does not crash.
+In `partie-1/votes.mjs`, write and export a function `compterVotes(cible = 'personne', ...votes)`: `cible` is a nickname with a default value, and `...votes` collects all the following arguments into an array (the **rest** parameter). It returns the number of times `cible` appears in `votes`. Check that `compterVotes()`, called with no arguments, does not crash.
 </Exercice>
 
 </Exercices>

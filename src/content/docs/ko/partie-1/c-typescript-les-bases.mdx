@@ -15,7 +15,7 @@ import Exercice from '../../../../components/Exercice.astro';
 
 ## TypeScript 설치하기
 
-원하는 폴더에 컴파일러를 설치하세요.
+연습 문제 저장소에는 `npm install`로 이미 설치되어 있어요. 다른 곳에서는 원하는 폴더에 컴파일러를 설치하세요.
 
 ```bash
 npm install --save-dev typescript
@@ -28,7 +28,7 @@ npx tsc mon-fichier.ts
 node mon-fichier.js
 ```
 
-이번 연습 문제에는 `tsconfig.json`이 필요 없어요. 이 파일이 없으면 `tsc`는 파일 하나를 기본 설정으로 컴파일하고, 지금은 그걸로 충분해요. 파트 3에서 NestJS CLI로 프로젝트를 만들면 `tsconfig.json`도 생기고, 그 설정이 기본 설정을 대신해요.
+이번 연습 문제에는 `tsconfig.json`이 필요 없어요. 이 파일이 없으면 `tsc`는 파일 하나를 기본 설정으로 컴파일하고, 지금은 그걸로 충분해요. 단 하나의 예외는 연습 문제 저장소예요. 그 `partie-1/` 폴더에는 이 설정을 담은 `tsconfig.json`이 이미 있고, 이때 TypeScript는 파일 이름을 받지 않아요. 이 폴더로 이동해서 그냥 `npx tsc`를 실행하세요. 모든 `.ts` 파일을 컴파일해요. 그다음은 다른 곳에서처럼 `node mon-fichier.js`를 실행하면 돼요. 파트 3에서 NestJS CLI로 프로젝트를 만들면 `tsconfig.json`도 생기고, 그 설정이 기본 설정을 대신해요.
 
 ## 기본 타입
 
@@ -80,11 +80,11 @@ function presenter(joueur: Joueur): string {
 <Exercices partie={1} de={8} a={11}>
 
 <Exercice numero="1.8" titre="마을에 타입 붙이기">
-`nom`("이름") 필드(`string`)와 `joueurs` 필드(위에서 본 인터페이스 `Joueur`의 배열)가 있는 `Village` 인터페이스를 작성하세요. 그리고 `role`이 `'loup-garou'`("늑대인간")인 플레이어 수를 반환하는 함수 `compterLoups(village: Village): number`를 작성하세요.
+`partie-1/types.ts`에서 `nom`("이름") 필드(`string`)와 `joueurs` 필드(위에서 본 인터페이스 `Joueur`의 배열. `Role` 타입과 함께 복사해 오세요)가 있는 `Village` 인터페이스를 작성하고 내보내세요. 그리고 `role`이 `'loup-garou'`("늑대인간")인 플레이어 수를 반환하는 함수 `compterLoups(village: Village): number`를 작성하고 내보내세요. 연습 문제 1.9~1.11도 같은 파일에서 풀고, 거기서 선언하는 것은 모두 내보내세요.
 </Exercice>
 
 <Exercice numero="1.9" titre="타입 고치기">
-이 파일은 컴파일되지 않아요. 동작은 바꾸지 말고 타입 표기를 고치세요.
+이 함수는 컴파일되지 않아요. `partie-1/types.ts`에 추가하고, 동작은 바꾸지 말고 타입 표기를 고치세요.
 
 ```ts
 function ajouterVote(votes: string): number {

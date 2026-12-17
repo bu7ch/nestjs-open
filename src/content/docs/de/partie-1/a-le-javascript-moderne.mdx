@@ -102,7 +102,7 @@ Die Endung `.mjs` sagt Node ausdrücklich, dass diese Datei `import`/`export` ve
 <Exercices partie={1} de={1} a={3}>
 
 <Exercice numero="1.1" titre="In modernes JavaScript umschreiben">
-Nimm diese Funktion und schreibe sie mit `const`, einer Arrow-Funktion, Destructuring und einem Template Literal neu:
+Nimm in `partie-1/decrire.mjs` diese Funktion, schreibe sie mit `const`, einer Arrow-Funktion, Destructuring und einem Template Literal neu und exportiere sie:
 
 ```js
 function decrire(joueur) {
@@ -114,11 +114,11 @@ function decrire(joueur) {
 </Exercice>
 
 <Exercice numero="1.2" titre="Ein kleines Modul">
-Lege zwei `.mjs`-Dateien an. Exportiere in `village.mjs` eine Funktion `ajouterJoueur(village, pseudo)`, die ein **neues** Dorf mit dem zusätzlichen Spieler zurückgibt, ohne das Original zu verändern (benutze Spread für das Array `joueurs`). Importiere diese Funktion in `main.mjs` und prüfe mit `console.log`, dass sich das ursprüngliche Dorf nicht verändert hat.
+Lege zwei `.mjs`-Dateien in `partie-1/` an. Exportiere in `village.mjs` eine Funktion `ajouterJoueur(village, pseudo)`, die ein **neues** Dorf mit dem zusätzlichen Spieler zurückgibt, ohne das Original zu verändern (benutze Spread für das Array `joueurs`). Importiere diese Funktion in `main.mjs` und prüfe mit `console.log`, dass sich das ursprüngliche Dorf nicht verändert hat.
 </Exercice>
 
 <Exercice numero="1.3" titre="Rest und Standardwert">
-Schreibe eine Funktion `compterVotes(cible = 'personne', ...votes)`: `cible` ist ein Spitzname mit einem Standardwert, und `...votes` sammelt alle weiteren Argumente in einem Array (das ist **Rest**). Sie gibt zurück, wie oft `cible` in `votes` vorkommt. Prüfe, dass `compterVotes()` ohne Argument nicht abstürzt.
+Schreibe und exportiere in `partie-1/votes.mjs` eine Funktion `compterVotes(cible = 'personne', ...votes)`: `cible` ist ein Spitzname mit einem Standardwert, und `...votes` sammelt alle weiteren Argumente in einem Array (das ist **Rest**). Sie gibt zurück, wie oft `cible` in `votes` vorkommt. Prüfe, dass `compterVotes()` ohne Argument nicht abstürzt.
 </Exercice>
 
 </Exercices>
