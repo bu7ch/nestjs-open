@@ -28,7 +28,7 @@ Ce qu'un tutoriel NestJS gratuit voisin (documentation officielle, blog, autre c
 
 - Site statique Astro/Starlight, français à la racine (`/`), les cinq traductions sous `/en/`, `/es/`, `/de/`, `/ko/` et `/zh/` (liste dans `src/langues.mjs`).
 - Chaque partie est un dossier `partie-N/`, divisé en sections (a, b, c…) qui se terminent le plus souvent par des exercices numérotés (ex. 8.5, 8.6).
-- Deux projets fil rouge avancent en parallèle de la partie 3 à la partie 11 : le Loup-Garou (texte) et la marketplace B2B (exercices). La partie 12 contient leurs versions complètes (microservices, Kafka, Kubernetes…).
+- Deux projets fil rouge avancent en parallèle de la partie 3 à la partie 11 : le Loup-Garou (texte) et la marketplace B2B (exercices). La partie 12 contient leurs versions complètes (microservices, Kafka, Kubernetes…), puis deux projets nouveaux et plus courts : une API de reforestation et un CRM pour freelances.
 - Un second dépôt public, `nestjs-open-exercices`, fournit un projet NestJS vide et des tests par partie (`npm run test:partie-N`) que l'apprenant fork et vérifie lui-même, avec des solutions de référence validées par CI.
 - Aucun compte, aucun backend applicatif pour le cours lui-même : la progression de l'apprenant est suivie côté client (localStorage), sans synchronisation serveur à ce jour — un point identifié comme ouvert, pas comme une contrainte définitive (voir Capabilities and Constraints).
 

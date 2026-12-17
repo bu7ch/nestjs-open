@@ -30,6 +30,8 @@ You can skip them without missing anything later. Their exercises are numbered l
 
 Part 12 takes both projects to their full version, with professional specifications: microservices, message brokers, large-scale real time, payments. You get there already knowing the domain, since you built the simple version.
 
+It also offers two new, shorter projects: a reforestation API, where an API call gets a tree planted, and a lightweight CRM for freelancers.
+
 ## About the French names in the code
 
 The code in this course, and in the exercises repository, uses French names (`villages`, `RoleDeJeu`, `jour`, `nuit`…), because the tests of the exercises check them. When a French name first appears in a lesson, the text tells you what it means in English. Only the explanations, the comments and the instructions are translated.
