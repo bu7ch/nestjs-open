@@ -30,6 +30,8 @@ Tu peux les sauter sans rien perdre pour la suite. Leurs exercices sont numérot
 
 La partie 12 reprend ces deux projets dans leur version complète, avec des cahiers des charges professionnels : microservices, files de messages, temps réel à grande échelle, paiements. Tu y arrives en connaissant déjà le domaine, puisque tu l'as construit en version simple.
 
+Elle propose aussi deux projets nouveaux, plus courts : une API de reforestation, où un appel d'API fait planter un arbre, et un CRM léger pour freelances.
+
 ## Rendre ses exercices
 
 Un dépôt d'exercices, `nestjs-open-exercices`, contient un projet NestJS vide et les tests des exercices. Tu le forkes, tu y fais les exercices des parties 1 et 2 dans leurs dossiers `partie-1/` et `partie-2/`, puis tu y construis ta marketplace au fil des parties, et tu vérifies avec `npm run test:partie-N` (par exemple `npm run test:partie-3`). GitHub Actions relance les mêmes tests à chaque push sur ton fork.

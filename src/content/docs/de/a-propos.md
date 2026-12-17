@@ -30,6 +30,8 @@ Du kannst sie überspringen, ohne dass dir später etwas fehlt. Ihre Übungen si
 
 Teil 12 greift die beiden Projekte in ihrer vollständigen Version auf, mit professionellen Anforderungen: Microservices, Nachrichtenwarteschlangen, Echtzeit im großen Maßstab, Zahlungen. Wenn du dort ankommst, kennst du das Fachgebiet schon, denn du hast die einfache Version ja selbst gebaut.
 
+Außerdem gibt es zwei neue, kürzere Projekte: eine Aufforstungs-API, bei der ein API-Aufruf einen Baum pflanzen lässt, und ein schlankes CRM für Freelancer.
+
 ## Übungen abgeben
 
 Ein Übungs-Repository, `nestjs-open-exercices`, enthält ein leeres NestJS-Projekt und die Tests zu den Übungen. Du forkst es, machst darin die Übungen der Teile 1 und 2 in ihren Ordnern `partie-1/` und `partie-2/`, baust dann darin Teil für Teil deinen Marktplatz auf und prüfst ihn mit `npm run test:partie-N` (zum Beispiel `npm run test:partie-3`). GitHub Actions führt dieselben Tests bei jedem Push auf deinen Fork erneut aus.

@@ -9,7 +9,7 @@ Cours en ligne gratuit pour apprendre NestJS en partant de zéro, sur le modèle
 - Deux projets fil rouge, de la partie 3 à la partie 11 :
   - dans le texte du cours : le backend d'un **Loup-Garou** en ligne (villages, rôles, jour/nuit, votes, chat) ;
   - dans les exercices : une **marketplace B2B** (vendeurs, catalogue, panier, commandes).
-- La partie 12 contient les versions complètes des deux projets (microservices, Kafka, Kubernetes…).
+- La partie 12 contient les versions complètes des deux projets (microservices, Kafka, Kubernetes…), puis deux projets nouveaux et plus courts : une API de reforestation et un CRM pour freelances.
 - Ne jamais utiliser le nom « Thiercelieux » ni les illustrations du jeu commercial d'Asmodee : on parle du Loup-Garou traditionnel.
 - NestJS 12.
 
